@@ -103,6 +103,25 @@ constexpr bool PipelineBinariesUsable(bool maintenance5_extension, bool maintena
     return maintenance5_extension && maintenance5_feature && pipeline_binaries_feature;
 }
 
+constexpr bool NeedsLegacyColorPass(std::uint32_t vendor, std::uint32_t device,
+                                    bool intel_windows, std::uint32_t driver_version) {
+    if (vendor != 0x8086 || !intel_windows) {
+        return false;
+    }
+    constexpr auto v2115 = (101u << 14) | 2115u;
+    constexpr auto v2135 = (101u << 14) | 2135u;
+    switch (device) {
+    case 0x1912: case 0x1916: case 0x191b:
+    case 0x5912: case 0x591b:
+        return driver_version == v2115;
+    case 0x3e91: case 0x3e92: case 0x3e98: case 0x3e9b:
+    case 0x9bc5: case 0x9bc8:
+        return driver_version == v2115 || driver_version == v2135;
+    default:
+        return false;
+    }
+}
+
 /// The buffer cache binds its arenas with sparse residency: the device needs sparseBinding and
 /// sparseResidencyBuffer, and the queue it submits on needs VK_QUEUE_SPARSE_BINDING_BIT.
 constexpr bool SparseBuffersSupported(bool sparse_binding, bool sparse_residency_buffer,

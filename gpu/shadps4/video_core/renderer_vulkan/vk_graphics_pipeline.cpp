@@ -446,8 +446,19 @@ GraphicsPipeline::GraphicsPipeline(
     // In practice, we use dynamic state for all of it.
     constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
 
+    vk::RenderPass legacy_pass;
+    if (instance.UsesLegacyColorPass() && key.num_color_attachments == 1 &&
+        key.color_samples[0] && color_formats[0] != vk::Format::eUndefined && !has_depth_stencil &&
+        color_samples[0] == sdata.multisampling.rasterizationSamples) {
+        legacy_color_format = color_formats[0];
+        legacy_color_samples = color_samples[0];
+        legacy_pass = instance.GetLegacyColorPass(legacy_color_format, legacy_color_samples,
+                                                   vk::ImageLayout::eColorAttachmentOptimal,
+                                                   vk::AttachmentLoadOp::eLoad);
+    }
+
     const vk::GraphicsPipelineCreateInfo pipeline_info = {
-        .pNext = &pipeline_rendering_ci,
+        .pNext = legacy_pass ? nullptr : &pipeline_rendering_ci,
         .stageCount = static_cast<u32>(shader_stages.size()),
         .pStages = shader_stages.data(),
         .pVertexInputState = !instance.IsVertexInputDynamicState() ? &vertex_input_info : nullptr,
@@ -461,6 +472,7 @@ GraphicsPipeline::GraphicsPipeline(
         .pColorBlendState = &color_blending,
         .pDynamicState = &dynamic_info,
         .layout = *pipeline_layout,
+        .renderPass = legacy_pass,
     };
 
     const auto binary_directory = Storage::PipelineBinaryDirectory();

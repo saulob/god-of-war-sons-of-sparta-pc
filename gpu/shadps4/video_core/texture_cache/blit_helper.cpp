@@ -87,6 +87,8 @@ void BlitHelper::ReinterpretColorAsMsDepth(u32 width, u32 height, u32 num_sample
     state.depth_stencil_attachment.image_layout = vk::ImageLayout::eDepthAttachmentOptimal;
     state.depth_stencil_attachment.has_depth = true;
     state.depth_stencil_attachment.depth_clear = true;
+    state.depth_stencil_attachment.format = dst_pixel_format;
+    state.depth_stencil_attachment.samples = ToSampleCount(num_samples, instance.GetDepthSampleCounts());
     scheduler.BeginRendering(state);
 
     const auto cmdbuf = scheduler.CommandBuffer();
@@ -190,6 +192,8 @@ void BlitHelper::CopyBetweenMsImages(u32 width, u32 height, u32 num_samples,
     state.color_attachments[0].image_view = dst_view;
     state.color_attachments[0].image_layout = vk::ImageLayout::eColorAttachmentOptimal;
     state.color_attachments[0].is_clear = true;
+    state.color_attachments[0].format = pixel_format;
+    state.color_attachments[0].samples = ToSampleCount(num_samples, instance.GetColorSampleCounts());
     scheduler.BeginRendering(state);
 
     const auto cmdbuf = scheduler.CommandBuffer();

@@ -262,6 +262,27 @@ void TestRenderingTrace() {
           "the packed shape keeps every field at the device limits");
     char small[16];
     Check(trace.Describe(small, sizeof(small)) == 15 && small[15] == 0, "a short buffer stays terminated");
+
+    DcpRendering::Details details{.command_buffer = 0x1234};
+    details.colors[0] = {.format = 37, .layout = 2, .samples = 1, .clear = true};
+    trace.Begin({.colors = 1, .width = 1280, .height = 720, .layers = 1}, 8912, details, true);
+    char extended[768];
+    trace.Describe(extended, sizeof(extended));
+    Check(Contains(extended, "vkCmdBeginRenderPass #4 IN PROGRESS") &&
+              Contains(extended, "cmd=0x1234 last_completed=vkCmdBeginRendering") &&
+              Contains(extended, "c0=[format=37 layout=2 samples=1 load=clear]"),
+          "legacy begin records command buffer, attachment and last completed operation");
+    trace.End();
+    trace.BeginEnd();
+    trace.Describe(extended, sizeof(extended));
+    Check(Contains(extended, "vkCmdEndRenderPass #4 IN PROGRESS") &&
+              Contains(extended, "last_completed=vkCmdBeginRenderPass"),
+          "legacy end is reported independently from legacy begin");
+    trace.End();
+    trace.Describe(extended, sizeof(extended));
+    Check(Contains(extended, "vkCmdEndRenderPass #4 returned") &&
+              Contains(extended, "last_completed=vkCmdEndRenderPass"),
+          "legacy end completion is reported");
 }
 
 void TestUhd630Profile() {
@@ -284,18 +305,41 @@ void TestUhd630Profile() {
     Check(!PipelineBinariesUsable(true, false, true) && !PipelineBinariesUsable(true, true, false),
           "an extension without its feature does not enable pipeline binaries");
     Check(PipelineBinariesUsable(true, true, true), "pipeline binaries with maintenance5 and both features");
+
+    constexpr std::uint32_t intel = 0x8086;
+    constexpr std::uint32_t v2115 = (101u << 14) | 2115u;
+    constexpr std::uint32_t v2135 = (101u << 14) | 2135u;
+    constexpr std::uint32_t v2145 = (101u << 14) | 2145u;
+    Check(NeedsLegacyColorPass(intel, 0x1912, true, v2115), "HD 530 selects the workaround on 101.2115");
+    Check(NeedsLegacyColorPass(intel, 0x191b, true, v2115), "mobile HD 530 selects the same route");
+    Check(NeedsLegacyColorPass(intel, 0x1916, true, v2115), "HD 520 shares the reported fault signature");
+    Check(NeedsLegacyColorPass(intel, 0x5912, true, v2115) &&
+              NeedsLegacyColorPass(intel, 0x591b, true, v2115), "HD 630 selects the workaround on 101.2115");
+    Check(NeedsLegacyColorPass(intel, 0x3e92, true, v2135) &&
+              NeedsLegacyColorPass(intel, 0x9bc5, true, v2115), "UHD 630 selects it on the matched drivers");
+    Check(!NeedsLegacyColorPass(intel, 0x1912, false, v2115), "Mesa Intel stays dynamic");
+    Check(!NeedsLegacyColorPass(intel, 0x1912, true, v2135) &&
+              !NeedsLegacyColorPass(intel, 0x3e92, true, v2145), "other Intel driver builds stay dynamic");
+    Check(!NeedsLegacyColorPass(intel, 0x56a0, true, v2115), "Intel Arc stays dynamic");
+    Check(!NeedsLegacyColorPass(0x10de, 0x1912, true, v2115), "NVIDIA stays dynamic");
+    Check(!NeedsLegacyColorPass(0x1002, 0x3e92, true, v2115), "AMD stays dynamic");
+    Check(!NeedsLegacyColorPass(0x1002, 0x163f, false, v2115), "Steam Deck stays dynamic");
 }
 
 void TestWiring() {
     const std::string scheduler = Source("gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp");
-    const size_t begin = scheduler.find("trace.Begin(RenderingShape(info), Common::GpuTrace::CurrentThreadId());");
+    const size_t begin = scheduler.find("trace.Begin(RenderingShape(info), Common::GpuTrace::CurrentThreadId(),");
     const size_t call = scheduler.find("cmdbuf.beginRendering(info);", begin);
     const size_t end = scheduler.find("trace.End();", call);
     Check(begin != std::string::npos && call != std::string::npos && end != std::string::npos &&
-              call - begin < 120 && end - call < 60,
+              call - begin < 180 && end - call < 60,
           "every replayed vkCmdBeginRendering is bracketed by the rendering trace");
     Check(Contains(scheduler, "if (!info.pColorAttachments[i].imageView) {\n            shape.unbound_colors |= 1u << i;"),
           "unbound colour attachments are the ones with a null image view");
+    Check(Contains(scheduler, "DeferOperation([framebuffer = std::move(framebuffer)]") &&
+              Contains(scheduler, "cmdbuf.beginRenderPass(info, vk::SubpassContents::eInline);") &&
+              Contains(scheduler, "if (replay_legacy) {\n        cmdbuf.endRenderPass();"),
+          "legacy replay pairs its begin and end and defers framebuffer destruction");
 
     const std::string guard = Source("src/crash_guard.c");
     size_t uses = 0;
@@ -316,8 +360,15 @@ void TestWiring() {
     Check(windows != std::string::npos && thread.find("sos_thread_label_set(name);", windows) - windows < 120,
           "host threads such as dcp:VkRecorder are named in crash reports");
 
-    Check(Contains(Source("gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp"), "GpuCompat::PipelineBinariesUsable("),
-          "the device uses the tested pipeline-binary rule");
+    const std::string instance = Source("gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp");
+    Check(Contains(instance, "GpuCompat::PipelineBinariesUsable("), "the device uses the tested pipeline-binary rule");
+    Check(Contains(instance, "GpuCompat::NeedsLegacyColorPass(") &&
+              Contains(instance, "vulkan13.dynamicRendering && vulkan13.synchronization2"),
+          "device selection checks the required features and legacy driver profile");
+    Check(Contains(instance, "get<vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT>().vertexInputDynamicState &&") &&
+              Contains(instance, ".attachmentFeedbackLoopLayout &&") &&
+              Contains(instance, ".attachmentFeedbackLoopDynamicState &&"),
+          "optional rendering features are checked before enabling their extensions");
     Check(Contains(Source("CMakeLists.txt"), "src/crash_guard.c src/host_module.c"), "the game links host_module.c");
 }
 

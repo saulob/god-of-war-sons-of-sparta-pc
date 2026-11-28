@@ -112,6 +112,8 @@ try {
         @{ Name = 'a pass inside the driver reads as returned'; File = $trace; Old = '        in_driver.store(true, std::memory_order_release);'; New = '' },
         @{ Name = 'the unbound mask is not kept'; File = $trace; Old = 'std::uint64_t(s.unbound_colors & 0xff) << 4 |'; New = '' },
         @{ Name = 'the recorder never leaves the driver'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp'; Old = "    cmdbuf.beginRendering(info);`n    trace.End();"; New = '    cmdbuf.beginRendering(info);' },
+        @{ Name = 'Arc and other Intel GPUs are included by default'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = "    default:`n        return false;"; New = "    default:`n        return driver_version == v2115;" },
+        @{ Name = 'legacy rendering ends through the dynamic command'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp'; Old = '        cmdbuf.endRenderPass();'; New = '        cmdbuf.endRendering();' },
         @{ Name = 'pipeline binaries ignore the maintenance5 extension'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = 'return maintenance5_extension && maintenance5_feature && pipeline_binaries_feature;'; New = 'return maintenance5_feature && pipeline_binaries_feature;' },
         @{ Name = 'the Windows crash report omits the rendering pass'; File = 'src/loader.c'; Old = 'fprintf(stderr, "  rendering: %s\n", rendering);'; New = '' },
         @{ Name = 'host threads stay unnamed in crash reports'; File = 'gpu/shadps4/common/thread.cpp'; Old = "    SetThreadDescription(GetCurrentThread(), UTF8ToUTF16W(name).data());`n    sos_thread_label_set(name);"; New = '    SetThreadDescription(GetCurrentThread(), UTF8ToUTF16W(name).data());' }

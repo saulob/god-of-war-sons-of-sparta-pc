@@ -67,9 +67,48 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
     is_rendering = true;
     render_state = new_state;
 
-    std::array<vk::RenderingAttachmentInfo, 8> color_attachments;
-    for (u32 i = 0; i < render_state.num_color_attachments; ++i) {
-        const auto& cb = render_state.color_attachments[i];
+    if (new_state.legacy_color_format != vk::Format::eUndefined) {
+        const auto& color = new_state.color_attachments[0];
+        ASSERT(new_state.num_color_attachments == 1 && color.image_view &&
+               !new_state.depth_stencil_attachment.image_view);
+        ASSERT_MSG(color.format == new_state.legacy_color_format &&
+                       color.samples == new_state.legacy_color_samples,
+                   "Color view format/sample count {}/{} differs from pipeline {}/{}",
+                   vk::to_string(color.format), vk::to_string(color.samples),
+                   vk::to_string(new_state.legacy_color_format),
+                   vk::to_string(new_state.legacy_color_samples));
+        const auto pass = instance.GetLegacyColorPass(
+            color.format, color.samples, color.image_layout,
+            color.is_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad);
+        auto framebuffer = Check(instance.GetDevice().createFramebufferUnique({
+            .renderPass = pass,
+            .attachmentCount = 1,
+            .pAttachments = &color.image_view,
+            .width = new_state.width,
+            .height = new_state.height,
+            .layers = new_state.num_layers,
+        }));
+        const auto handle = *framebuffer;
+        DeferOperation([framebuffer = std::move(framebuffer)]() mutable { framebuffer.reset(); });
+        Record([this, state = new_state, pass, handle](vk::CommandBuffer cmdbuf) {
+            ReplayBeginLegacyColor(cmdbuf, state, pass, handle);
+        });
+        return;
+    }
+    Record([this, state = new_state](vk::CommandBuffer cmdbuf) {
+        ReplayBeginRendering(cmdbuf, state);
+    });
+}
+
+namespace {
+DcpRendering::Shape RenderingShape(const vk::RenderingInfo& info);
+DcpRendering::Details RenderingDetails(const RenderState& state, vk::CommandBuffer cmdbuf);
+} // namespace
+
+void Scheduler::ReplayBeginRendering(vk::CommandBuffer cmdbuf, const RenderState& state) {
+    std::array<vk::RenderingAttachmentInfo, 8> color_attachments{};
+    for (u32 i = 0; i < state.num_color_attachments; ++i) {
+        const auto& cb = state.color_attachments[i];
         color_attachments[i] = vk::RenderingAttachmentInfo{
             .imageView = cb.image_view,
             .imageLayout = cb.image_layout,
@@ -79,7 +118,7 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
         };
     }
 
-    const auto& db = render_state.depth_stencil_attachment;
+    const auto& db = state.depth_stencil_attachment;
     const vk::RenderingAttachmentInfo depth_attachment = {
         .imageView = db.image_view,
         .imageLayout = db.image_layout,
@@ -98,35 +137,25 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
                                          vk::ClearDepthStencilValue{.stencil = db.clear_value[1]}},
     };
 
-    const vk::RenderingInfo rendering_info = {
+    const vk::RenderingInfo info = {
         .renderArea =
             {
                 .offset = {0, 0},
-                .extent = {render_state.width, render_state.height},
+                .extent = {state.width, state.height},
             },
-        .layerCount = render_state.num_layers,
-        .colorAttachmentCount = render_state.num_color_attachments,
+        .layerCount = state.num_layers,
+        .colorAttachmentCount = state.num_color_attachments,
         .pColorAttachments = color_attachments.data(),
         .pDepthAttachment = db.has_depth ? &depth_attachment : nullptr,
         .pStencilAttachment = db.has_stencil ? &stencil_attachment : nullptr,
     };
 
-    if (!recording_threaded) {
-        ReplayBeginRendering(current_cmdbuf, rendering_info);
-        return;
-    }
-    // The attachment infos live on this stack frame: the recorded closure keeps copies.
-    Record([this, info = rendering_info, color_attachments, depth_attachment,
-            stencil_attachment](vk::CommandBuffer cmdbuf) mutable {
-        info.pColorAttachments = color_attachments.data();
-        if (info.pDepthAttachment) {
-            info.pDepthAttachment = &depth_attachment;
-        }
-        if (info.pStencilAttachment) {
-            info.pStencilAttachment = &stencil_attachment;
-        }
-        ReplayBeginRendering(cmdbuf, info);
-    });
+    OpenReplayRendering(cmdbuf, false);
+    auto& trace = DcpRendering::Global();
+    trace.Begin(RenderingShape(info), Common::GpuTrace::CurrentThreadId(),
+                RenderingDetails(state, cmdbuf));
+    cmdbuf.beginRendering(info);
+    trace.End();
 }
 
 namespace {
@@ -136,7 +165,7 @@ void ReportRenderingMismatch(RenderingMismatch kind) {
     Common::GpuTrace::Record(Common::GpuTrace::Event::RenderingMismatch, u64(kind));
     static std::atomic<u32> reported{};
     if (reported.fetch_add(1, std::memory_order_relaxed) < 4) {
-        LOG_WARNING(Render_Vulkan, "Unpaired dynamic rendering in the command buffer ({})",
+        LOG_WARNING(Render_Vulkan, "Unpaired rendering in the command buffer ({})",
                     kind == RenderingMismatch::EndWithoutBegin  ? "end without begin"
                     : kind == RenderingMismatch::BeginWhileOpen ? "begin while open"
                                                                 : "open at submission");
@@ -161,18 +190,48 @@ DcpRendering::Shape RenderingShape(const vk::RenderingInfo& info) {
                                     (info.pStencilAttachment && !info.pStencilAttachment->imageView);
     return shape;
 }
+
+DcpRendering::Details RenderingDetails(const RenderState& state, vk::CommandBuffer cmdbuf) {
+    DcpRendering::Details details{.command_buffer = reinterpret_cast<uintptr_t>(VkCommandBuffer(cmdbuf))};
+    const auto describe = [](const RenderAttachment& attachment, bool clear) {
+        return DcpRendering::Attachment{u32(attachment.format), u32(attachment.image_layout),
+                                        u32(attachment.samples), clear};
+    };
+    for (u32 i = 0; i < state.num_color_attachments; ++i) {
+        const auto& color = state.color_attachments[i];
+        details.colors[i] = describe(color, color.is_clear != 0);
+    }
+    const auto& ds = state.depth_stencil_attachment;
+    if (ds.has_depth) details.depth = describe(ds, ds.depth_clear);
+    if (ds.has_stencil) details.stencil = describe(ds, ds.stencil_clear);
+    return details;
+}
 } // namespace
 
-// vkCmdBeginRendering inside an open instance and vkCmdEndRendering outside one are invalid;
-// the driver may dereference a render state that does not exist.
-void Scheduler::ReplayBeginRendering(vk::CommandBuffer cmdbuf, const vk::RenderingInfo& info) {
-    if (replay_rendering.Begin()) {
+void Scheduler::OpenReplayRendering(vk::CommandBuffer cmdbuf, bool legacy) {
+    if (replay_rendering.IsOpen()) {
         ReportRenderingMismatch(RenderingMismatch::BeginWhileOpen);
-        cmdbuf.endRendering();
+        ReplayEndRendering(cmdbuf);
     }
+    replay_rendering.Begin();
+    replay_legacy = legacy;
+}
+
+void Scheduler::ReplayBeginLegacyColor(vk::CommandBuffer cmdbuf, const RenderState& state,
+                                       vk::RenderPass pass, vk::Framebuffer framebuffer) {
+    const vk::ClearValue clear{.color = vk::ClearColorValue{.uint32 = state.color_attachments[0].clear_value}};
+    const vk::RenderPassBeginInfo info{
+        .renderPass = pass,
+        .framebuffer = framebuffer,
+        .renderArea = {{0, 0}, {state.width, state.height}},
+        .clearValueCount = 1,
+        .pClearValues = &clear,
+    };
+    OpenReplayRendering(cmdbuf, true);
     auto& trace = DcpRendering::Global();
-    trace.Begin(RenderingShape(info), Common::GpuTrace::CurrentThreadId());
-    cmdbuf.beginRendering(info);
+    trace.Begin({.colors = 1, .width = state.width, .height = state.height, .layers = state.num_layers},
+                Common::GpuTrace::CurrentThreadId(), RenderingDetails(state, cmdbuf), true);
+    cmdbuf.beginRenderPass(info, vk::SubpassContents::eInline);
     trace.End();
 }
 
@@ -181,7 +240,14 @@ void Scheduler::ReplayEndRendering(vk::CommandBuffer cmdbuf) {
         ReportRenderingMismatch(RenderingMismatch::EndWithoutBegin);
         return;
     }
-    cmdbuf.endRendering();
+    auto& trace = DcpRendering::Global();
+    trace.BeginEnd();
+    if (replay_legacy) {
+        cmdbuf.endRenderPass();
+    } else {
+        cmdbuf.endRendering();
+    }
+    trace.End();
 }
 
 void Scheduler::EndRendering() {

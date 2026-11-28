@@ -120,9 +120,13 @@ bool IsDeviceUsable(vk::PhysicalDevice physical) {
             return false;
         }
     }
-    const auto chain = physical.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceRobustness2FeaturesEXT>();
+    const auto chain = physical.getFeatures2<vk::PhysicalDeviceFeatures2,
+                                             vk::PhysicalDeviceVulkan13Features,
+                                             vk::PhysicalDeviceRobustness2FeaturesEXT>();
     const auto& robustness2 = chain.get<vk::PhysicalDeviceRobustness2FeaturesEXT>();
-    return robustness2.robustBufferAccess2 && robustness2.robustImageAccess2 && robustness2.nullDescriptor;
+    const auto& vulkan13 = chain.get<vk::PhysicalDeviceVulkan13Features>();
+    return robustness2.robustBufferAccess2 && robustness2.robustImageAccess2 &&
+           robustness2.nullDescriptor && vulkan13.dynamicRendering && vulkan13.synchronization2;
 }
 
 namespace {
@@ -338,6 +342,39 @@ Instance::~Instance() {
     vmaDestroyAllocator(allocator);
 }
 
+vk::RenderPass Instance::GetLegacyColorPass(vk::Format format, vk::SampleCountFlagBits samples,
+                                            vk::ImageLayout layout, vk::AttachmentLoadOp load) const {
+    const auto key = std::tuple{format, samples, layout, load};
+    std::scoped_lock lock{legacy_color_pass_mutex};
+    if (const auto it = legacy_color_passes.find(key); it != legacy_color_passes.end()) {
+        return *it->second;
+    }
+    // The texture cache has already transitioned the view and owns the next transition.
+    const vk::AttachmentDescription attachment{
+        .format = format,
+        .samples = samples,
+        .loadOp = load,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+        .stencilLoadOp = vk::AttachmentLoadOp::eDontCare,
+        .stencilStoreOp = vk::AttachmentStoreOp::eDontCare,
+        .initialLayout = layout,
+        .finalLayout = layout,
+    };
+    const vk::AttachmentReference color{.attachment = 0, .layout = layout};
+    const vk::SubpassDescription subpass{
+        .pipelineBindPoint = vk::PipelineBindPoint::eGraphics,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &color,
+    };
+    auto pass = Check(device->createRenderPassUnique({
+        .attachmentCount = 1,
+        .pAttachments = &attachment,
+        .subpassCount = 1,
+        .pSubpasses = &subpass,
+    }));
+    return *legacy_color_passes.emplace(key, std::move(pass)).first->second;
+}
+
 std::string Instance::GetDriverVersionName() {
     // Extracted from
     // https://github.com/SaschaWillems/vulkan.gpuinfo.org/blob/5dddea46ea1120b0df14eef8f15ff8e318e35462/functions.php#L308-L314
@@ -392,6 +429,9 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceVulkan12Features, vk::PhysicalDeviceVulkan13Features,
         vk::PhysicalDeviceRobustness2FeaturesEXT,
         vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT,
+        vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT,
+        vk::PhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT,
+        vk::PhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT,
         vk::PhysicalDeviceProvokingVertexFeaturesEXT,
         vk::PhysicalDevicePrimitiveTopologyListRestartFeaturesEXT,
         vk::PhysicalDeviceShaderAtomicFloat2FeaturesEXT,
@@ -459,7 +499,12 @@ bool Instance::CreateDevice() {
             feature_chain.get<vk::PhysicalDevicePipelineBinaryFeaturesKHR>().pipelineBinaries) &&
         add_extension(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);
     maintenance_8 = add_extension(VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
-    attachment_feedback_loop = add_extension(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
+    attachment_feedback_loop =
+        feature_chain.get<vk::PhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT>()
+            .attachmentFeedbackLoopLayout &&
+        feature_chain.get<vk::PhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT>()
+            .attachmentFeedbackLoopDynamicState &&
+        add_extension(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
     if (attachment_feedback_loop) {
         attachment_feedback_loop =
             add_extension(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME);
@@ -479,7 +524,9 @@ bool Instance::CreateDevice() {
     custom_border_color = add_extension(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
     depth_clip_control = add_extension(VK_EXT_DEPTH_CLIP_CONTROL_EXTENSION_NAME);
     depth_clip_enable = add_extension(VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
-    vertex_input_dynamic_state = add_extension(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+    vertex_input_dynamic_state =
+        feature_chain.get<vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT>().vertexInputDynamicState &&
+        add_extension(VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
     list_restart = add_extension(VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME);
     if (list_restart) {
         list_restart_features =
@@ -803,6 +850,19 @@ bool Instance::CreateDevice() {
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*device);
     pipeline_binaries =
         InitializePipelineBinaryCache(*device, pipeline_binaries, pipeline_binary_global_key);
+
+    legacy_color_pass = !attachment_feedback_loop && GpuCompat::NeedsLegacyColorPass(
+        GetVendorID(), GetDeviceID(), driver_id == vk::DriverId::eIntelProprietaryWindows,
+        GetDriverVersion());
+    fmt::print("GPU: rendering={} device={:#06x} driver={} dynamicRendering={} synchronization2={} "
+               "vertexInputDynamicState={} separateDepthStencilLayouts={} attachmentFeedbackLoop={} "
+               "mixedAttachmentSamples={} sparseBuffers={} pipelineBinaries={}\n",
+               legacy_color_pass ? "legacy single-color guest passes (Intel Windows driver workaround)"
+                                 : "dynamic",
+               GetDeviceID(), GetDriverVersionName(), bool(vk13_features.dynamicRendering),
+               bool(vk13_features.synchronization2), vertex_input_dynamic_state,
+               bool(vk12_features.separateDepthStencilLayouts), attachment_feedback_loop,
+               IsMixedDepthSamplesSupported(), IsSparseBufferBindingSupported(), pipeline_binaries);
 
     graphics_queue = device->getQueue(queue_family_index, 0);
     present_queue = device->getQueue(queue_family_index, 0);

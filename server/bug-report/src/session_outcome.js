@@ -3,11 +3,12 @@
 // reports get it too and the launcher sends no new field. A log that just stops is never called a crash.
 
 // Raise when a rule changes: stored outcomes of older rules are classified again when the service starts.
-export const SESSION_OUTCOME_RULES = 4;
+export const SESSION_OUTCOME_RULES = 5;
 
 export const SESSION_OUTCOMES = [
   'launcher_no_play', 'play_blocked', 'graphics_preflight_failed', 'settings_save_failed', 'launcher_close_hang',
-  'runtime_handoff_failed', 'startup_hang', 'startup_crash', 'black_screen', 'device_lost', 'memory_failure', 'crash',
+  'runtime_handoff_failed', 'startup_hang', 'startup_crash', 'black_screen', 'device_lost',
+  'gpu_driver_access_violation', 'memory_failure', 'crash',
   'normal_exit', 'ended_unexpectedly', 'install_failed', 'unknown',
 ];
 
@@ -22,6 +23,7 @@ const LABELS = {
   startup_crash: 'Crash while the game started',
   black_screen: 'Black screen (frames made, none shown)',
   device_lost: 'Vulkan device lost',
+  gpu_driver_access_violation: 'Access violation in graphics driver',
   memory_failure: 'Memory allocation failure',
   crash: 'Crash during play',
   normal_exit: 'Normal exit',
@@ -35,6 +37,15 @@ export const sessionOutcomeLabel = (key) => LABELS[key] ?? LABELS.unknown;
 const NO_RECORD = 'the log ends without a closing record (the process was killed, hung or ended without a report)';
 const MEMORY = ['ErrorOutOfDeviceMemory', 'ErrorOutOfHostMemory', 'OUT_OF_DEVICE_MEMORY', 'OUT_OF_HOST_MEMORY', 'Out of memory'];
 const isMemoryLine = (line) => MEMORY.some((token) => line.includes(token));
+const GRAPHICS_DRIVERS = new Set([
+  'igvk64.dll', 'ig9icd64.dll', 'nvoglv64.dll', 'amdvlk64.dll', 'amdvlk.dll', 'amdxc64.dll', 'atio6axx.dll',
+]);
+
+function graphicsFaultModule(line) {
+  const match = /^ {2}(?:host module: module=([^ ]+)|rip .*? = ([^+]+)\+0x)/.exec(line);
+  const module = (match?.[1] ?? match?.[2] ?? '').toLowerCase();
+  return GRAPHICS_DRIVERS.has(module) ? module : '';
+}
 
 function stageOf(line) {
   const rest = line.slice(7);
@@ -109,6 +120,8 @@ export function analyzeSessionOutcome(log) {
   let lastStage = '';
   let watchdogStage = '';
   let signalLine = '';
+  let accessViolation = false;
+  let driverModule = '';
   let trace = ''; // the GPU trace summary of a device loss or GPU assertion, without its prefix
   // A closing record counts for the game only after the handoff ("Launcher: closed, starting the game" is in every
   // in-process start). Logs with no Stage/Session line come from before 0.1.1, which wrote no closing record.
@@ -166,6 +179,9 @@ export function analyzeSessionOutcome(log) {
       watchdogStage = at >= 0 ? rest.slice(0, at) : rest;
     }
     const fatal = line.startsWith('CRASH:') || line.startsWith('STOP: ');
+    if (accessViolation && !driverModule) driverModule = graphicsFaultModule(line);
+    accessViolation = line.startsWith('CRASH: access violation (0xc0000005)') ||
+      (accessViolation && line.startsWith('  '));
     if (fatal) {
       if (recent.some(isMemoryLine) || isMemoryLine(line)) s.memoryNearEnd = true;
       if (line.startsWith('CRASH:')) s.crash = true;
@@ -186,6 +202,7 @@ export function analyzeSessionOutcome(log) {
 
   const traced = trace ? `GPU trace: ${trace}` : '';
   if (s.deviceLost) return out('device_lost', joined(where, traced));
+  if (driverModule) return out('gpu_driver_access_violation', joined(where, `faulting module: ${driverModule}`));
   if ((s.crash || s.fatalStop) && s.memoryNearEnd) return out('memory_failure', joined(where, traced));
   if (s.crash || s.fatalStop) {
     return out(s.firstPresent ? 'crash' : 'startup_crash',

@@ -3,7 +3,10 @@
 
 #pragma once
 
+#include <map>
+#include <mutex>
 #include <span>
+#include <tuple>
 #include <unordered_map>
 
 #include "video_core/renderer_vulkan/vk_gpu_compat.h"
@@ -59,6 +62,13 @@ public:
     vk::Device GetDevice() const {
         return *device;
     }
+
+    bool UsesLegacyColorPass() const {
+        return legacy_color_pass;
+    }
+
+    vk::RenderPass GetLegacyColorPass(vk::Format format, vk::SampleCountFlagBits samples,
+                                     vk::ImageLayout layout, vk::AttachmentLoadOp load) const;
 
     const vk::PipelineBinaryKeyKHR& GetPipelineBinaryGlobalKey() const {
         return pipeline_binary_global_key;
@@ -540,6 +550,10 @@ private:
     vk::UniqueInstance instance;
     vk::PhysicalDevice physical_device;
     vk::UniqueDevice device;
+    mutable std::mutex legacy_color_pass_mutex;
+    mutable std::map<std::tuple<vk::Format, vk::SampleCountFlagBits, vk::ImageLayout,
+                                vk::AttachmentLoadOp>, vk::UniqueRenderPass> legacy_color_passes;
+    bool legacy_color_pass{};
     vk::PhysicalDeviceProperties properties;
     vk::PhysicalDeviceMemoryProperties memory_properties;
     vk::PhysicalDeviceVulkan11Properties vk11_props;

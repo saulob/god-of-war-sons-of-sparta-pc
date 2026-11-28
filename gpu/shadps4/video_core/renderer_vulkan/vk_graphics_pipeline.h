@@ -121,6 +121,14 @@ public:
         return key;
     }
 
+    vk::Format LegacyColorFormat() const {
+        return legacy_color_format;
+    }
+
+    vk::SampleCountFlagBits LegacyColorSamples() const {
+        return legacy_color_samples;
+    }
+
     /// dcp: second draw squaring a self-scaled MIN/MAX blend, or null (vk_blend_rewrite.h).
     vk::Pipeline SquarePassHandle() const noexcept {
         return *square_pipeline;
@@ -138,6 +146,8 @@ private:
 
 private:
     GraphicsPipelineKey key;
+    vk::Format legacy_color_format{};
+    vk::SampleCountFlagBits legacy_color_samples{};
     std::optional<const Shader::Gcn::FetchShaderData> fetch_shader{};
     vk::UniquePipeline square_pipeline;
 };

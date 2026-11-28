@@ -227,7 +227,7 @@ static void crash_detail(EXCEPTION_POINTERS *info) {
         static char first_ops[512];
         dcpgpu_first_ops_summary(first_ops, sizeof(first_ops));
         fprintf(stderr, "  first GPU operations: %s\n", first_ops);
-        static char rendering[256];
+        static char rendering[768];
         dcpgpu_rendering_summary(rendering, sizeof(rendering));
         fprintf(stderr, "  rendering: %s\n", rendering);
     }

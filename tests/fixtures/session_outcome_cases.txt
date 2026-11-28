@@ -365,3 +365,34 @@ Runtime: Unity bootstrap entered
 Runtime: AppContent initialized; offline base-game profile, no mounted add-ons
 Runtime: semaphore id=1, attr=0, initial=0, max=256
 Runtime: semaphore id=2, attr=0, initial=0, max=256
+=== SOS-EW84CR (fatal Intel Vulkan driver access violation)
+expect: gpu_driver_access_violation
+detail: last stage: game running; faulting module: igvk64.dll
+Stage: game running started +7838 ms
+Diagnostics: first-chance access violation (0xc0000005) read at 0x298 in igvk64.dll+0x5cfab2
+CRASH: access violation (0xc0000005) read at 0x298, flags 0x0 [no handler took this exception]
+  rip 0x7ff9b17ffab2 = igvk64.dll+0x5cfab2
+  host module: module=igvk64.dll module_offset=0x5cfab2 file_version=31.0.101.2115
+CRASH: the process ends with exit code 0xc0000005
+=== driver access violation following an authoritative device loss
+expect: device_lost
+GPU device lost: first detected in vkQueueSubmit (site submit)
+CRASH: access violation (0xc0000005) read at 0x298
+  host module: module=IGVK64.DLL module_offset=0x5cfab2
+=== first-chance driver fault followed by a fatal fault in the game
+expect: startup_crash
+Diagnostics: first-chance access violation (0xc0000005) in igvk64.dll+0x5cfab2
+  host module: module=igvk64.dll module_offset=0x5cfab2
+CRASH: access violation (0xc0000005) read at 0x0
+  rip 0x123456789 = sons_of_sparta.exe+0x1234
+  code addresses on the stack:
+    rsp+0x58 = igvk64.dll+0x5cfab2
+=== access violation in the Vulkan loader
+expect: startup_crash
+CRASH: access violation (0xc0000005) read at 0x0
+  host module: module=vulkan-1.dll module_offset=0x5725a
+=== access violation inside a graphics DLL named by the module record
+expect: gpu_driver_access_violation
+detail: faulting module: nvoglv64.dll
+CRASH: access violation (0xc0000005) read at 0x0
+  host module: module=NVoglv64.DLL module_offset=0x1234
