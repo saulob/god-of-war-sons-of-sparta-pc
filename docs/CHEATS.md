@@ -3,6 +3,10 @@
 Six cheats and two item actions for CUSA57767 1.00 and 1.01. Every cheat is Off by default, including after an upgrade of
 the port: a missing key in the settings file means Off.
 
+**Reveal Full Map** is a **Gameplay** option read at startup. Its visual changes are independent of the F10 menu and
+the cheat session flag. Dimmed campsite and temple previews are excluded from fast travel. See
+[Reveal Full Map in the README](../README.md#reveal-full-map).
+
 | Group | Row | Values | Saved key |
 | --- | --- | --- | --- |
 | PLAYER | God Mode | Off / On | `cheat_god_mode` |

@@ -23,6 +23,8 @@
 #include "sos_skip_intro.h"
 #include "sos_hermes_unlock.h"
 #include "sos_pit_unlock.h"
+#include "sos_reveal_full_map.h"
+#include "sos_reveal_map_points.h"
 #include "sos_exit_game.h"
 #include "runtime_cheats.h"
 #include "controller_prompts.h"
@@ -1027,9 +1029,11 @@ int main(int argc, char **argv) {
     const int skip_intro_wanted = sos_skip_intro_from_file(settings_file) && sos_skip_intro_supported(paths.image_dir);
     const int hermes_unlock_wanted = sos_hermes_unlock_from_file(settings_file);
     const int pit_unlock_wanted = sos_pit_unlock_from_file(settings_file);
+    const int reveal_full_map_wanted = sos_reveal_full_map_from_file(settings_file);
+    const size_t point_stub_bytes = reveal_full_map_wanted ? SOS_REVEAL_MAP_POINT_STUB_BYTES : 0;
     const size_t stub_area = round_page(SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES + SOS_PROMPT_DIALOG_STUB_BYTES +
                                         SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES + SOS_EXIT_GAME_STUB_BYTES +
-                                        SOS_IMAGE_GLYPHS_STUB_BYTES + SOS_CHEAT_STUB_BYTES);
+                                        SOS_IMAGE_GLYPHS_STUB_BYTES + SOS_CHEAT_STUB_BYTES + point_stub_bytes);
     char compat_key[64] = "";
     {
         SosGameBuild compat_build;
@@ -1354,6 +1358,17 @@ int main(int argc, char **argv) {
         runtime_cheats_install(image, size, prompt_key[0] ? prompt_key : NULL, cheat_stubs, SOS_CHEAT_STUB_BYTES, cheat_message,
                                sizeof(cheat_message));
         printf("Cheats: hooks %s\n", cheat_message);
+    }
+    const char *map_status = sos_reveal_full_map_apply(image, size, prompt_key, reveal_full_map_wanted);
+    printf("Reveal Full Map: %s\n", map_status);
+    if (reveal_full_map_wanted && strcmp(map_status, "enabled") == 0) {
+        uint8_t *point_stubs = image + round_page(size) + SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES +
+                               SOS_PROMPT_DIALOG_STUB_BYTES + SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES +
+                               SOS_EXIT_GAME_STUB_BYTES + SOS_IMAGE_GLYPHS_STUB_BYTES + SOS_CHEAT_STUB_BYTES;
+        const char *points_status = __builtin_cpu_supports("avx")
+            ? sos_reveal_map_points_install(image, size, prompt_key, point_stubs, point_stub_bytes)
+            : "unavailable (AVX required for marker hooks)";
+        printf("Reveal Full Map points: %s\n", points_status);
     }
     protect(traps, round_page((import_count + 1) * 64), 5);
     protect(image, round_page(size), 0);

@@ -2,6 +2,7 @@
 // process arguments, the game identity shown and what the launcher must not contain. No window is opened.
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -9,6 +10,7 @@
 #include <iterator>
 #include <regex>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +20,7 @@
 #include "game_profile.h"
 #include "launcher_theme.h"
 #include "header_art.h"
+#include "localization/ui_text.h"
 #include "options.h"
 #include "page_icons.h"
 #include "settings.h"
@@ -384,10 +387,18 @@ void TestHeaderArt() {
 }
 
 fs::path TempFolder() {
-    const char* parent = "E:\\ClaudeTemp\\opencode";
-    fs::path base = fs::is_directory(parent) ? fs::path(parent) : fs::temp_directory_path();
-    fs::path folder = base / ("sos_launcher_test_" + std::to_string(std::rand()) + std::to_string(std::rand()));
-    fs::create_directories(folder);
+    const fs::path base = fs::canonical(fs::temp_directory_path());
+    const fs::path repo = fs::canonical(kRoot);
+    const auto relative = base.lexically_relative(repo);
+    if ((!relative.empty() && *relative.begin() != "..") ||
+        std::any_of(base.begin(), base.end(), [](const fs::path& part) {
+            const auto name = Lower(part.string());
+            return name == ".git" || name == ".claude";
+        }))
+        throw std::runtime_error("launcher tests need a temporary folder outside the repository");
+    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path folder = base / ("sos_launcher_test_" + std::to_string(now));
+    if (!fs::create_directory(folder)) throw std::runtime_error("could not create an isolated launcher test directory");
     return folder;
 }
 
@@ -401,6 +412,8 @@ void TestSettings() {
         Check(settings.Get(kFrameRateKey, "60") == "60", "frame rate defaults to 60");
         Check(!settings.GetBool(kUnlockHermesModeKey, false), "Unlock Hermes Mode defaults to off");
         Check(!settings.GetBool(kUnlockThePitKey, false), "Unlock The Pit Early defaults to off");
+        Check(!settings.GetBool(kRevealFullMapKey, false) && !sos_reveal_full_map_from_file(Utf8(file).c_str()),
+              "Reveal Full Map defaults to Off without a file");
         settings.Set(kDisplayModeKey, "borderless");
         settings.SetBool(kVSyncKey, false);
         settings.SetInt(kSharpenStrengthKey, 40);
@@ -410,6 +423,8 @@ void TestSettings() {
     }
     Check(sos_hermes_unlock_from_file(Utf8(file).c_str()) == 0, "Hermes Mode early unlock defaults off when the key is absent");
     Check(sos_pit_unlock_from_file(Utf8(file).c_str()) == 0, "The Pit early unlock defaults off when the key is absent");
+    Check(!sos_reveal_full_map_from_file(Utf8(file).c_str()) && !sos_reveal_full_map_from_file(nullptr),
+          "an old settings file or an absent settings path leaves Reveal Full Map Off");
     const std::string text = ReadFile(file);
     Check(Contains(text, "display_mode = borderless") || Contains(text, "display_mode=borderless"), "display mode written");
     Check(Contains(text, "vsync = 0") || Contains(text, "vsync=0"), "booleans are written as 0/1");
@@ -455,13 +470,16 @@ void TestSettings() {
     std::set<std::string> managed;
     std::string hermes_default;
     std::string pit_default;
+    std::string map_default;
     for (const ManagedSetting& setting : ManagedSettings()) {
         managed.insert(std::string(setting.key));
         if (setting.key == kUnlockHermesModeKey) hermes_default = setting.default_value;
         if (setting.key == kUnlockThePitKey) pit_default = setting.default_value;
+        if (setting.key == kRevealFullMapKey) map_default = setting.default_value;
     }
     Check(hermes_default == "0", "the managed Hermes Mode default is off");
     Check(pit_default == "0", "the managed The Pit default is off");
+    Check(map_default == "0", "the managed Reveal Full Map default is Off");
     for (const sos::cheats::ToggleInfo& info : sos::cheats::kToggles) {
         bool found = false;
         for (const ManagedSetting& setting : ManagedSettings()) found |= setting.key == info.key && setting.default_value == "0";
@@ -560,6 +578,46 @@ void TestSettings() {
     Check(sos_pit_unlock_from_file(Utf8(file).c_str()) == 0, "The Pit early unlock off is read by the loader");
     Check(sos_pit_unlock_from_file(nullptr) == 0, "The Pit early unlock without a file is off");
 
+    for (const bool enabled : {true, false, true}) {
+        LauncherSettings settings(file);
+        settings.SetBool(kRevealFullMapKey, enabled);
+        Check(settings.Save(), "Reveal Full Map saves");
+        const LauncherSettings restored(file);
+        Check(restored.GetBool(kRevealFullMapKey, false) == enabled &&
+              static_cast<bool>(sos_reveal_full_map_from_file(Utf8(file).c_str())) == enabled,
+              "Reveal Full Map round trips through the launcher and native loader");
+    }
+    {
+        LauncherSettings settings(file);
+        settings.ResetToDefaults();
+        Check(settings.Get(kRevealFullMapKey) == "0" && settings.Save() && !sos_reveal_full_map_from_file(Utf8(file).c_str()),
+              "reset persists Reveal Full Map Off after it was On");
+    }
+    {
+        std::ofstream(file, std::ios::app) << "reveal_full_map = invalid\n";
+        Check(!sos_reveal_full_map_from_file(Utf8(file).c_str()), "an invalid Reveal Full Map value is Off");
+    }
+    for (const auto& build : SupportedBuilds()) {
+        if (!build.consolidated) continue;
+        const auto& variant = build.consolidated->metadata;
+        std::ofstream(folder / "image.json") << "{\"title_id\": \"" << build.title_id << "\", \"app_ver\": \"" << variant.app_ver
+            << "\", \"sfo_version\": \"" << variant.sfo_version << "\", \"category\": \"gd\", \"content_id\": \"" << build.content_id
+            << "\", \"eboot_sha256\": \"" << build.eboot_sha256 << "\"}";
+        SosGameBuild selected{};
+        Check(sos_game_build(Utf8(folder).c_str(), &selected) && std::string_view(selected.version) == "1.01",
+              "the consolidated image report selects the 1.01 profile used by Reveal Full Map");
+    }
+    SetUiLocale("pt", "BR");
+    Check(std::string_view(Tr(kRevealFullMapLabel)) == "Revelar mapa completo" &&
+          std::string_view(Tr(kRevealFullMapHelp)) ==
+              "Revela áreas não exploradas e marcadores do mapa, incluindo pontos de salvamento e templos, sem alterar seu progresso de exploração",
+          "Reveal Full Map uses its Brazilian Portuguese label and help");
+    SetUiLocale("en", "US");
+    Check(std::string_view(Tr(kRevealFullMapLabel)) == "Reveal Full Map" &&
+          std::string_view(Tr(kRevealFullMapHelp)) ==
+              "Reveal unexplored areas and map markers, including save points and temples, without changing your exploration progress",
+          "Reveal Full Map uses its English label and help");
+
     Check(LauncherWanted(false, false, false, true), "an unready game always shows the launcher");
     Check(LauncherWanted(true, true, false, false), "Show this launcher on shows it");
     Check(!LauncherWanted(true, false, false, false), "Show this launcher off starts the game directly");
@@ -570,7 +628,12 @@ void TestSettings() {
           "frame rate labels");
 
     std::error_code ec;
-    fs::remove_all(folder, ec);
+    const bool safe = fs::canonical(folder, ec) == folder && !ec;
+    Check(safe, "launcher test directory is still canonical");
+    if (safe) {
+        fs::remove_all(folder, ec);
+        Check(!ec, "launcher test directory is removed");
+    }
 }
 
 void TestOptions() {
@@ -684,6 +747,8 @@ void TestLauncherSource() {
     Check(skip_intro != std::string::npos && skip_intro < hermes && hermes < overlay, "Hermes follows Skip Intro in Gameplay");
     const size_t pit = source.find("ui.Toggle(\"Unlock The Pit Early\"");
     Check(pit != std::string::npos && hermes < pit && pit < overlay, "The Pit follows Hermes in Gameplay");
+    const size_t map = source.find("ui.Toggle(kRevealFullMapLabel, kRevealFullMapHelp, kRevealFullMapKey, false, \"Off\", \"On\")");
+    Check(map != std::string::npos && pit < map && map < overlay, "Reveal Full Map follows The Pit in Gameplay and defaults to Off");
     Check(!Contains(source, "Asian Menu Buttons") && !Contains(source, "Local co-op") && !Contains(source, "kAsianMenuButtons"),
           "Controls has no Asian Menu Buttons or Local co-op");
     Check(!Contains(source, "\"Not available\"") && !Contains(source, "\"Unavailable\""), "no unavailable row text outside the cheat model");

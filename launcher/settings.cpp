@@ -49,6 +49,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kSkipIntroKey, "0"},
     {kUnlockHermesModeKey, "0"},
     {kUnlockThePitKey, "0"},
+    {kRevealFullMapKey, "0"},
     {cheats::kToggles[0].key, "0"},
     {cheats::kToggles[1].key, "0"},
     {cheats::kToggles[2].key, "0"},
@@ -285,6 +286,15 @@ extern "C" int sos_detailed_logging(const char* settings_file) {
     }
     const LauncherSettings settings(PathFromUtf8(settings_file));
     return settings.GetBool(kDetailedLoggingKey, true) ? 1 : 0;
+}
+
+extern "C" int sos_reveal_full_map_from_file(const char* settings_file) {
+    using namespace sos;
+    if (!settings_file || !*settings_file) {
+        return 0;
+    }
+    const LauncherSettings settings(PathFromUtf8(settings_file));
+    return settings.GetBool(kRevealFullMapKey, false) ? 1 : 0;
 }
 
 extern "C" void sos_log_settings_summary(const char* settings_file, const char* image_dir) {

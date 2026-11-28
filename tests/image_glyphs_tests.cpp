@@ -23,11 +23,15 @@
 #include "sos_exit_game.h"
 #include "sos_hermes_unlock.h"
 #include "sos_pit_unlock.h"
+#include "sos_reveal_full_map.h"
+#include "sos_reveal_map_points.h"
 #include "sos_skip_intro.h"
 
+#ifdef _WIN32
 extern "C" {
 #include "redzone_analysis.h"
 }
+#endif
 
 namespace fs = std::filesystem;
 
@@ -71,13 +75,15 @@ void TestMapping() {
         {"PS_ButtonPrompts_19", SOS_GLYPH_TOUCHPAD}, {"PS4_ButtonPrompts_11", SOS_GLYPH_LEFT_TRIGGER}, {"PS4_ButtonPrompts_13", SOS_GLYPH_LEFT_SHOULDER},
         {"PS4_ButtonPrompts_17", SOS_GLYPH_RIGHT_STICK_PRESS}, {"ButtonPromptSheetTemp(256,64)_0", SOS_GLYPH_WEST},
         {"ButtonPromptSheetTemp(256,64)_1", SOS_GLYPH_EAST}, {"ButtonPromptSheetTemp(256,64)_2", SOS_GLYPH_SOUTH},
-        {"ButtonPromptSheetTemp(256,64)_3", SOS_GLYPH_NORTH}};
+        {"ButtonPromptSheetTemp(256,64)_3", SOS_GLYPH_NORTH},
+        {"Playstation_SpriteSheet_7", SOS_GLYPH_LEFT_SHOULDER}, {"Playstation_SpriteSheet_16", SOS_GLYPH_RIGHT_SHOULDER}};
     for (const auto& [name, glyph] : expected) Check(Glyph(name) == glyph, name + " is the expected input");
     for (const char* name : {"KS_ButtonPrompt_6", "KS_ButtonPrompt_10", "KS_ButtonPrompt_16", "KS_ButtonPrompt_17", "KS_ButtonPrompt_20", "KS_ButtonPrompt_012",
                              "KS_ButtonPrompt_02", "KS_ButtonPrompt_", "KS_ButtonPrompt", "KS_ButtonPrompt_1x", "KS_ButtonPrompt_x", "xKS_ButtonPrompt_12",
                              "PS_ButtonPrompts_8", "PS_ButtonPrompts_15", "PS4_ButtonPrompts_16", "PS4_ButtonPrompts_32", "PS4_ButtonPrompts_99",
                              "ButtonPromptSheetTemp(256,64)_4", "ABXY_Controller_Sheet(384,256)_12", "PS5_PromptSheet_Icon(512,256)_21", "PS_LeftStick",
-                             "DS5_L2_MASK", "ds4_controller_ButtonMasks_0", "Button_General(396,84)_0", "PS Logo", ""})
+                             "Playstation_SpriteSheet_07", "Playstation_SpriteSheet_6", "Playstation_SpriteSheet_8", "Playstation_SpriteSheet_15",
+                             "Playstation_SpriteSheet_17", "DS5_L2_MASK", "ds4_controller_ButtonMasks_0", "Button_General(396,84)_0", "PS Logo", ""})
         Check(Glyph(name) == SOS_GLYPH_NONE, std::string("'") + name + "' is not a mapped glyph");
     Check(sos_image_glyph_of_name(nullptr, 20) == SOS_GLYPH_NONE, "no name is not a glyph");
 }
@@ -211,7 +217,7 @@ const std::pair<const char*, int> kPrompts[] = {
     {"KS_ButtonPrompt_12", 6}, {"KS_ButtonPrompt_13", 7}, {"KS_ButtonPrompt_14", 8}, {"KS_ButtonPrompt_15", 9}, {"KS_ButtonPrompt_11", 17},
     {"KS_ButtonPrompt_18", 18}, {"KS_ButtonPrompt_2", 0}, {"KS_ButtonPrompt_1", 2}, {"KS_ButtonPrompt_0", 3}, {"KS_ButtonPrompt_3", 1},
     {"KS_ButtonPrompt_4", 4}, {"KS_ButtonPrompt_5", 5}, {"KS_ButtonPrompt_19", 19}, {"PS_ButtonPrompts_11", 6}, {"PS4_ButtonPrompts_14", 9},
-    {"ButtonPromptSheetTemp(256,64)_2", 0}};
+    {"ButtonPromptSheetTemp(256,64)_2", 0}, {"Playstation_SpriteSheet_7", 8}, {"Playstation_SpriteSheet_16", 9}};
 
 void TestStyles(const char* key) {
     const std::string name = std::string(key) + ": ";
@@ -233,13 +239,14 @@ void TestStyles(const char* key) {
         bool right = true, kept = true;
         for (const auto& [sprite, slot] : kPrompts) {
             Object* image = s.ImageOf(sprite);
-            void* before = image->Get(s.site.sprite);
+            Object before = *image;
             s.Enable(image);
             right &= s.Shows(image, mode.xbox ? slot : -1);
-            kept &= image->Get(s.site.sprite) == before;
+            if (mode.xbox) before.Set(s.site.override_sprite, s.xbox[slot]->ptr());
+            kept &= image->bytes == before.bytes;
         }
         Check(right, name + mode.label + (mode.xbox ? ": every glyph shows its Xbox input" : ": every glyph keeps its PlayStation sprite"));
-        Check(kept && s.world.bad == 0, name + mode.label + ": the Images' own sprites are never written");
+        Check(kept && s.world.bad == 0, name + mode.label + ": only the override sprite field may change");
         Object* other = s.ImageOf("Button_General(396,84)_0");
         Object* dpad = s.ImageOf("KS_ButtonPrompt_9");
         Object* empty = s.ImageOf(static_cast<Object*>(nullptr));
@@ -255,7 +262,7 @@ void TestLifetime(const char* key) {
     {
         sos_pad_kind_publish(SOS_PAD_XBOX);
         Scene s(key, SOS_PROMPTS_AUTOMATIC);
-        Object *left = s.ImageOf("KS_ButtonPrompt_12"), *right = s.ImageOf("KS_ButtonPrompt_13"), *trigger = s.ImageOf("KS_ButtonPrompt_2");
+        Object *left = s.ImageOf("Playstation_SpriteSheet_7"), *right = s.ImageOf("Playstation_SpriteSheet_16"), *trigger = s.ImageOf("KS_ButtonPrompt_2");
         s.Enable(left);
         s.Enable(right);
         sos_pad_kind_publish(SOS_PAD_PLAYSTATION5);
@@ -263,7 +270,7 @@ void TestLifetime(const char* key) {
         Check(s.Shows(left, -1) && s.Shows(right, -1) && s.Shows(trigger, -1), name + "switching to a DualSense clears the open menu at the next Image event");
         sos_pad_kind_publish(SOS_PAD_XBOX);
         s.SetSprite(s.ImageOf("Button_General(396,84)_0"), s.Sprite("Button_General(396,84)_1"));
-        Check(s.Shows(left, 6) && s.Shows(right, 7) && s.Shows(trigger, 0), name + "switching back shows LT, RT and A again without reopening the menu");
+        Check(s.Shows(left, 8) && s.Shows(right, 9) && s.Shows(trigger, 0), name + "switching back shows LB, RB and A again without reopening the menu");
         sos_pad_kind_publish(SOS_PAD_NONE);
         s.Disable(left);
         s.Enable(left);
@@ -304,11 +311,11 @@ void TestLifetime(const char* key) {
         Check(s.Shows(follower, -1), name + "clearing the sprite clears the glyph");
         Object* hidden = s.ImageOf("Button_General(396,84)_0");
         s.world.inactive.insert(hidden->ptr());
-        s.SetSprite(hidden, s.Sprite("KS_ButtonPrompt_12"));
+        s.SetSprite(hidden, s.Sprite("Playstation_SpriteSheet_7"));
         Check(s.Shows(hidden, -1), name + "an inactive Image is not tracked");
         s.world.inactive.clear();
         s.Enable(hidden);
-        Check(s.Shows(hidden, 6), name + "and shows its glyph when it is enabled");
+        Check(s.Shows(hidden, 8), name + "and shows its glyph when it is enabled");
     }
     {
         sos_pad_kind_publish(SOS_PAD_XBOX);
@@ -649,7 +656,8 @@ void TestReal(const char* key, const fs::path& boot) {
     const std::string name = key;
     constexpr uint64_t kOther = SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES + SOS_PROMPT_DIALOG_STUB_BYTES +
                                 SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES + SOS_EXIT_GAME_STUB_BYTES;
-    constexpr uint64_t kRoom = kOther + SOS_IMAGE_GLYPHS_STUB_BYTES;
+    constexpr uint64_t kPointStubs = kOther + SOS_IMAGE_GLYPHS_STUB_BYTES + SOS_CHEAT_STUB_BYTES;
+    constexpr uint64_t kRoom = kPointStubs + SOS_REVEAL_MAP_POINT_STUB_BYTES;
     Image original;
     std::vector<uint64_t> triples;
     if (!ReadBootImage(boot, original, kRoom, triples)) {
@@ -714,7 +722,6 @@ void TestReal(const char* key, const fs::path& boot) {
         Check(sos_image_glyphs_install(image.data(), size, key, style, stubs, SOS_IMAGE_GLYPHS_STUB_BYTES, message, sizeof(message)) == 0 && image == once,
               label + ": a second install writes nothing");
 
-        // The loader's order: every other patch first, Exit Game last.
         Image all = original;
         char note[240];
         bool applied = true;
@@ -733,6 +740,18 @@ void TestReal(const char* key, const fs::path& boot) {
         Check(sos_image_glyphs_install(all.data(), size, key, style, area + SOS_EXIT_GAME_STUB_BYTES, SOS_IMAGE_GLYPHS_STUB_BYTES, message, sizeof(message)) == 1,
               label + ": the glyph hooks install after them");
         Check(sos_exit_game_install(all.data(), size, key, area, SOS_EXIT_GAME_STUB_BYTES, note, sizeof(note)) == 1, label + ": Exit Game installs after the glyph hooks");
+        Check(std::strcmp(sos_reveal_full_map_apply(all.data(), size, key, 0), "off") == 0, label + ": the glyph hooks work with Reveal Full Map off");
+        Check(std::strcmp(sos_reveal_full_map_apply(all.data(), size, key, 1), "enabled") == 0, label + ": the terrain patches install after the glyph hooks");
+        Check(std::strcmp(sos_reveal_map_points_install(all.data(), size, key, all.data() + size + kPointStubs, SOS_REVEAL_MAP_POINT_STUB_BYTES), "enabled") == 0,
+              label + ": the marker hooks install after the glyph hooks");
+        const auto same_code = [&](uint64_t begin, uint64_t end) {
+            return std::equal(all.begin() + begin, all.begin() + end, once.begin() + begin);
+        };
+        bool map_disjoint = same_code(size + kOther, size + kOther + SOS_IMAGE_GLYPHS_STUB_BYTES);
+        for (int i = 0; i < hooks; ++i)
+            map_disjoint &= same_code(site.hooks[i].method, uint64_t{site.hooks[i].method} + site.hooks[i].length);
+        for (const SosGlyphRange& range : site.services) map_disjoint &= same_code(range.begin, range.end);
+        Check(map_disjoint, label + ": the glyph hooks, stubs and called functions remain intact with Reveal Full Map on");
         const SosPitUnlockSite* pit = sos_pit_unlock_site(key);
         Check(sos_pit_unlock_verify(all.data(), size, pit, &why), label + ": The Pit unlock is not touched");
         Check(sos_image_glyphs_install(image.data(), size, key, style, stubs, SOS_IMAGE_GLYPHS_STUB_BYTES, message, sizeof(message)) == 0, label + ": still installed once");
@@ -745,6 +764,7 @@ void TestReal(const char* key, const fs::path& boot) {
               label + ": no other hook or patch shares its code");
     }
 
+#ifdef _WIN32
     RzaImage analysis{};
     if (rza_enumerate(original.data(), size, triples.data(), triples.size() / 3, &analysis) && rza_scan(original.data(), size, &analysis, 8, nullptr, 0) == 1) {
         std::set<uint64_t> methods;
@@ -762,6 +782,7 @@ void TestReal(const char* key, const fs::path& boot) {
     } else {
         Check(false, name + ": the red-zone analysis runs");
     }
+#endif
 }
 
 }  // namespace

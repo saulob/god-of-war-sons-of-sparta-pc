@@ -107,6 +107,8 @@ set(SOS_RUNTIME_SOURCES
     src/sos_skip_intro.c
     src/sos_hermes_unlock.c
     src/sos_pit_unlock.c
+    src/sos_reveal_full_map.c
+    src/sos_reveal_map_points.c
     src/sos_exit_game.c
     src/sos_cheat_patch.c
     src/runtime_cheats.cpp

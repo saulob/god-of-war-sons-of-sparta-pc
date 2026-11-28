@@ -23,6 +23,7 @@
 - **Local two-player co-op in The Pit**: the original local co-op, with Kratos and Deimos on the same PC. The story campaign stays single-player
 - **Unlock The Pit Early** and **Unlock Hermes Mode**: two independent launcher options, off by default, that open The Pit and the game's own Hermes Mode from the start. Your campaign save is never modified. See [Hermes Mode](#hermes-mode)
 - **Skip Intro**: skips the startup logos and video and continues to the title screen
+- **Reveal Full Map** uncovers unexplored areas while keeping the game's real exploration progress. See [Reveal Full Map](#reveal-full-map).
 - **Cheats**: God Mode, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier, Movement Speed and Jump Height, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** changes them for the current session only. See [Cheats](#cheats)
 - **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu and The Pit
 - **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection
@@ -51,6 +52,28 @@ off by default, makes it selectable immediately on the original GAME MODES scree
 without completing the campaign or entering the secret code. Turning the option off restores the original unlock
 requirement; the original cheat-code unlock and existing Hermes saves keep working. As in the original game, the selected
 game mode is stored with the save and cannot be changed afterwards.
+
+## Reveal Full Map
+
+In the launcher's **Gameplay** page, set **Reveal Full Map** to **On** before starting the game. It is **Off** by default,
+including after Reset and in older settings files. It supports CUSA57767 1.00 USA and 1.01 USA, including the consolidated
+1.01 installation.
+
+The map shows the terrain under the exploration cover, eligible Region Report entries, and authored map markers on
+valid tiles. Opening the map refreshes the original tracker for NPCs, Sacred Olive Trees and Sacred Monuments. The
+game's other marker conditions still apply.
+
+Campsites and Temples of Olympus use the original map icons. A locked destination appears dimmed and the game replaces
+its preview with the live marker when you discover it. The previews never enter the fast-travel list. The original quest,
+route, player and screenshot markers follow their own availability rules. Exploration totals, collectible and objective
+completion, saves and trophies continue to use the game's actual progress. Turn the setting **Off** and restart to see
+the map based on that progress, including any areas you explored while it was **On**.
+
+Both builds ship 46 campsite and 10 temple entries. On map open, `Reveal Full Map points:` reports the catalog,
+original and preview counts by category, along with duplicates, invalid positions and entries awaiting an original
+marker. It also counts the NPC, olive-tree and monument records read from the authored catalog. The preview hooks
+require an AVX-capable host and matching code fingerprints. A refused hook group leaves the
+terrain and authored-marker reveal available.
 
 ## Cheats
 

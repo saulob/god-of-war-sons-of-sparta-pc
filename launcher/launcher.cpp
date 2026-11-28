@@ -370,6 +370,12 @@ public:
             std::move(install_folders),
         });
         os_text_ = OperatingSystemText();
+        int locale_count = 0;
+        SDL_Locale** locales = SDL_GetPreferredLocales(&locale_count);
+        if (locales && locale_count > 0) {
+            SetUiLocale(locales[0]->language, locales[0]->country ? locales[0]->country : "");
+        }
+        SDL_free(locales);
         trg::SetTranslator(&TranslateLauncherText);
         launcher_ = std::make_unique<trg::Launcher>(MakeConfig());
         updater_ = std::make_unique<trg::update::UpdateController>(MakeUpdateConfig(InstallDir()));
@@ -1138,6 +1144,7 @@ private:
         }
         ui.Toggle("Unlock Hermes Mode", kUnlockHermesModeHelp, kUnlockHermesModeKey, false, "Off", "On");
         ui.Toggle("Unlock The Pit Early", kUnlockThePitHelp, kUnlockThePitKey, false, "Off", "On");
+        ui.Toggle(kRevealFullMapLabel, kRevealFullMapHelp, kRevealFullMapKey, false, "Off", "On");
         if (kSeparateGameProcessAvailable) {
             ui.Toggle("Allow overlay programs", kAllowOverlayProgramsHelp, kAllowOverlayProgramsKey, false, "Off", "On");
         }

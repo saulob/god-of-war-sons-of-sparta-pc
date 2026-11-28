@@ -2,16 +2,13 @@
 # key bindings, game process arguments, the game identity, the supported-build names, the TRG patch set and what the
 # launcher must not contain (Online, another game's identity). No window, game or network.
 [CmdletBinding()]
-param()
+param([switch]$LauncherOnly)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_launcher_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'launcher'
 
 $version = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw),
     'project\(sons_of_sparta_pc VERSION (\d+\.\d+\.\d+)').Groups[1].Value
@@ -64,6 +61,10 @@ if ($LASTEXITCODE -ne 0) { throw 'could not link the launcher test' }
 
 & $exe
 $result = $LASTEXITCODE
+if ($LauncherOnly) {
+    Remove-SosTestDirectory $temp
+    exit $result
+}
 
 # The window fit and the data folder tests share the launcher's objects.
 $shared = @($objects | Where-Object { (Split-Path $_ -Leaf) -ne 'launcher_tests.o' })
@@ -99,5 +100,5 @@ if ($LASTEXITCODE -ne 0) { throw 'could not link manifest_tests' }
 & $manifestExe $temp.Replace([IO.Path]::DirectorySeparatorChar, '/')
 if ($LASTEXITCODE -ne 0) { $result = $LASTEXITCODE }
 
-Remove-Item -LiteralPath $temp -Recurse -Force
+Remove-SosTestDirectory $temp
 exit $result

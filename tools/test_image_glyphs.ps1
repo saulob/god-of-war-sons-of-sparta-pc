@@ -11,10 +11,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_image_glyphs_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'image_glyphs'
 
 $result = 0
 try {
@@ -32,6 +29,7 @@ try {
     $shared = @()
     foreach ($source in @((Join-Path $launcher 'controller_prompts.c'), (Join-Path $launcher 'prompt_dialog.c'), (Join-Path $src 'sos_skip_intro.c'),
             (Join-Path $src 'sos_exit_game.c'), (Join-Path $src 'sos_hermes_unlock.c'), (Join-Path $src 'sos_pit_unlock.c'),
+            (Join-Path $src 'sos_reveal_full_map.c'), (Join-Path $src 'sos_reveal_map_points.c'), (Join-Path $src 'sos_cheat_patch.c'),
             (Join-Path $src 'redzone_analysis.c'), (Join-Path $src 'isa_emulate.c'))) {
         $object = Join-Path $temp ([IO.Path]::GetFileNameWithoutExtension($source) + '.o')
         Build-Object $source $object
@@ -43,7 +41,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the image glyph test' }
 
     function Build-Test([string]$Object, [string]$Exe) {
-        & (Join-Path $tc.Bin 'clang++.exe') '--target=x86_64-w64-mingw32' $testObject $Object @shared '-L' (Join-Path (Split-Path $tc.Bin) 'lib') '-lZydis' '-lZycore' '-o' $Exe
+        & (Join-Path $tc.Bin 'clang++.exe') '--target=x86_64-w64-mingw32' $testObject $Object @shared '-L' (Join-Path (Split-Path $tc.Bin) 'lib') '-lZydis' '-lZycore' '-pthread' '-o' $Exe
         if ($LASTEXITCODE -ne 0) { throw 'could not link the image glyph test' }
     }
 
@@ -56,9 +54,9 @@ try {
 
     $python = Get-Python
     if ($python) {
-        & $python.Exe @($python.Args) '-I' (Join-Path $root 'scripts\image_glyphs.py')
+        & $python.Exe @($python.Args) '-I' '-B' (Join-Path $root 'scripts\image_glyphs.py')
         if ($LASTEXITCODE -ne 0) { $result = 1 }
-        & $python.Exe @($python.Args) '-I' (Join-Path $root 'scripts\image_glyphs.py') '--self-test'
+        & $python.Exe @($python.Args) '-I' '-B' (Join-Path $root 'scripts\image_glyphs.py') '--self-test'
         if ($LASTEXITCODE -ne 0) { $result = 1 }
     } else {
         Write-Host '  [fail] Python 3 not found'
@@ -70,6 +68,8 @@ try {
         @{ Old = '    SHEET("KS_ButtonPrompt_", kOutlineSheet),'; New = '    SHEET("KS_ButtonPromptX_", kOutlineSheet),'; What = 'the pause tab sprites are not recognised (L2 and R2 stay)' }
         @{ Old = '    SHEET("KS_ButtonPrompt_", kOutlineSheet),'; New = '    SHEET("KS_ButtonPrompt_", kIconMapSheet),'; What = 'the outline sheet read with the icon map order' }
         @{ Old = '    SHEET("ButtonPromptSheetTemp(256,64)_", kFilledSheet),'; New = ''; What = 'the death screen Cross is not recognised' }
+        @{ Old = '    SHEET("Playstation_SpriteSheet_", kPlaystationSheet),'; New = ''; What = 'the map keeps the PlayStation shoulder glyphs in Xbox mode' }
+        @{ Old = 'NONE, NONE, NONE, NONE, NONE, NONE, NONE, SOS_GLYPH_LEFT_SHOULDER,'; New = 'NONE, NONE, NONE, NONE, NONE, NONE, NONE, SOS_GLYPH_RIGHT_SHOULDER,'; What = 'the map L1 is shown as RB' }
         @{ Old = 'if (at < length || (digits == 2 && number < 10) || number >= kSheets[i].count)'; New = 'if (number >= kSheets[i].count)'; What = 'malformed sprite names are accepted' }
         @{ Old = 'SOS_GLYPH_RIGHT_STICK_PRESS, SOS_GLYPH_LEFT_STICK_PRESS, SOS_GLYPH_TOUCHPAD,'; New = 'SOS_GLYPH_LEFT_STICK_PRESS, SOS_GLYPH_RIGHT_STICK_PRESS, SOS_GLYPH_TOUCHPAD,'; What = 'L3 and R3 swapped' }
         @{ Old = '        if (glyph != SOS_GLYPH_NONE) track(image, glyph);'; New = '        (void)track;'; What = 'enabled glyph Images are never changed' }
@@ -100,12 +100,10 @@ try {
     $detected = 0
     foreach ($mutation in $mutations) {
         $index++
-        $folder = Join-Path $temp "mutation$index"
-        New-Item -ItemType Directory -Force -Path $folder | Out-Null
-        $workspace = Copy-ToWorkspace $folder (Join-Path $launcher 'image_glyphs.c') 'image_glyphs.c'
+        $workspace = Copy-ToWorkspace $temp (Join-Path $launcher 'image_glyphs.c') "mutation$index.c"
         Edit-WorkspaceText $workspace $mutation.Old $mutation.New
-        $mutantObject = Join-Path $folder 'image_glyphs.o'
-        $mutantExe = Join-Path $folder 'test.exe'
+        $mutantObject = Join-Path $temp "mutation$index.o"
+        $mutantExe = Join-Path $temp "mutation$index.exe"
         $env:SOS_TEST_FAST = '1'
         try {
             $ok = Test-MutationDetected $mutation.What { Build-Object $workspace $mutantObject @('-Wno-unused'); Build-Test $mutantObject $mutantExe; $global:LASTEXITCODE = 0 } $mutantExe
@@ -114,6 +112,6 @@ try {
     }
     Write-Host "Image glyph mutations: $detected of $($mutations.Count) rejected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp
 }
 exit $result

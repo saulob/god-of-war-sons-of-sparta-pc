@@ -225,6 +225,19 @@ def check_pit_unlock(gate, builds, sources):
     gate.check(len(set(rows.values())) <= 1, "src/sos_pit_unlock.c site rows differ in shape between builds")
 
 
+def check_reveal_full_map(gate, builds, sources):
+    gate.start("Reveal Full Map")
+    keys = {b["key"] for b in builds.values()}
+    source = sources["src/sos_reveal_full_map.c"]
+    rows = dict(re.findall(r'\{"(CUSA\d+-[\d.]+)", \d+u, \{[^}]+\}, \{(.*?)\n    \}\}', source, re.S))
+    gate.same_builds(set(rows), keys, "src/sos_reveal_full_map.c profiles")
+    for key, row in rows.items():
+        edits = re.findall(r"\[(k\w+)\] = \{", row)
+        gate.check(edits == ["kCoverTile", "kReportAltar", "kMarkerDiscovery"], f"{key} has the three map presentation edits")
+    points = sources["src/sos_reveal_map_points_sites.h"]
+    gate.check(image_sizes(points) == image_sizes(source), "terrain and marker profiles use the same builds and image sizes")
+
+
 def cpu_compat_tables(text):
     """{build key: site count} of the boot image tables in src/cpu_compat_sites.inc."""
     return {key: int(count) for key, count in re.findall(r'\{"(CUSA\d+-[\d.]+)", \d+u, 0x[0-9a-f]+ull, cpu_compat_sites_\d+, (\d+)\}', text)}
@@ -258,7 +271,8 @@ def check_contract(gate, builds, sources):
     versions = {f"{t}-{v}" for t, v in re.findall(r'\{"(CUSA\d+)", "([\d.]+)"', header)}
     gate.same_builds(versions, keys, "src/game_build.h versions")
     sizes = {name: image_sizes(sources[path]) for name, path in (("Skip Intro", "src/sos_skip_intro.c"), ("Hermes Mode", "src/sos_hermes_unlock.c"),
-                                                                  ("The Pit", "src/sos_pit_unlock.c"))}
+                                                                  ("The Pit", "src/sos_pit_unlock.c"),
+                                                                  ("Reveal Full Map", "src/sos_reveal_full_map.c"))}
     for key in sorted(keys):
         found = {name: table.get(key) for name, table in sizes.items()}
         gate.check(all(found.values()) and len(set(found.values())) == 1, f"{key}: the features disagree on the image size {found}")
@@ -368,7 +382,7 @@ def check_cheats(gate, builds, sources):
     dispatch = set(re.findall(r"&kCheatBuild_(\d+)_(\d+)", sources["src/sos_cheat_patch.c"]))
     gate.same_builds({f"{TITLE}-{a}.{b}" for a, b in dispatch}, keys, "src/sos_cheat_patch.c build table")
 
-FEATURES = [check_identity, check_contract, check_skip_intro, check_hermes_unlock, check_pit_unlock, check_prompts, check_dialog, check_image_glyphs, check_exit_game, check_resolution, check_cpu_compat, check_cheats]
+FEATURES = [check_identity, check_contract, check_skip_intro, check_hermes_unlock, check_pit_unlock, check_reveal_full_map, check_prompts, check_dialog, check_image_glyphs, check_exit_game, check_resolution, check_cpu_compat, check_cheats]
 
 # Sources that carry build-keyed data, with the feature that owns them.
 OWNERS = {
@@ -376,6 +390,8 @@ OWNERS = {
     "scripts/il2cpp_index.py": "Build identity", "src/sos_skip_intro.c": "Skip Intro",
     "src/sos_hermes_unlock.c": "Hermes Mode early unlock",
     "src/sos_pit_unlock.c": "The Pit early unlock",
+    "src/sos_reveal_full_map.c": "Reveal Full Map",
+    "src/sos_reveal_map_points_sites.h": "Reveal Full Map",
     "launcher/controller_prompts.c": "Xbox controller prompts", "launcher/controller_prompts_sites.h": "Xbox controller prompts",
     "launcher/prompt_dialog.c": "Settings dialog glyphs", "launcher/prompt_dialog_sites.h": "Settings dialog glyphs",
     "launcher/image_glyphs.c": "Menu glyph Images", "launcher/image_glyphs_sites.h": "Menu glyph Images",
@@ -392,6 +408,7 @@ COVERAGE = [
     ("tests/skip_intro_tests.cpp", "names"), ("tests/hermes_unlock_tests.cpp", "names"),
     ("tests/pit_unlock_tests.cpp", "names"), ("scripts/pit_unlock_check.py", "names"), ("tests/build_contract_tests.cpp", "inventory"),
     ("tests/title_patch_matrix_tests.cpp", "names"), ("tests/controller_prompts_tests.cpp", "names"),
+    ("tests/reveal_full_map_tests.cpp", "names"),
     ("tests/prompt_dialog_tests.cpp", "names"), ("tests/image_glyphs_tests.cpp", "names"),
     ("scripts/image_glyphs.py", "names"), ("tests/exit_game_tests.cpp", "names"), ("tests/render_resolution_tests.cpp", "inventory"),
     ("scripts/skip_intro_check.py", "names"), ("scripts/hermes_unlock_check.py", "names"),
@@ -583,6 +600,7 @@ def check_crash_path(gate, builds, load=load_image):
 def read_sources():
     sources = {path: read(path) for path in (
         "src/game_build.h", "launcher/game_profile.cpp", "src/sos_skip_intro.c", "src/sos_hermes_unlock.c", "src/sos_pit_unlock.c",
+        "src/sos_reveal_full_map.c", "src/sos_reveal_map_points_sites.h",
         "launcher/controller_prompts.c", "launcher/controller_prompts_sites.h", "launcher/prompt_dialog.c", "launcher/prompt_dialog_sites.h",
         "launcher/image_glyphs.c", "launcher/image_glyphs_sites.h",
         "src/sos_exit_game.c", "src/sos_exit_game_sites.h", "launcher/sos_resolution_sites.h", "scripts/build_evidence.py", "scripts/il2cpp_index.py",
@@ -633,6 +651,7 @@ def self_test():
     expect_failure("1.01 dropped from the Skip Intro table", mutate=lambda s: s.update({"src/sos_skip_intro.c": re.sub(r'\{"CUSA57767-1\.01".*\n', "", s["src/sos_skip_intro.c"])}))
     expect_failure("1.01 dropped from the Hermes Mode table", mutate=lambda s: s.update({"src/sos_hermes_unlock.c": re.sub(r'\{"CUSA57767-1\.01".*\n', "", s["src/sos_hermes_unlock.c"])}))
     expect_failure("1.01 dropped from The Pit table", mutate=lambda s: s.update({"src/sos_pit_unlock.c": re.sub(r'\{"CUSA57767-1\.01".*\n', "", s["src/sos_pit_unlock.c"])}))
+    expect_failure("1.01 dropped from the Reveal Full Map table", mutate=lambda s: s.update({"src/sos_reveal_full_map.c": s["src/sos_reveal_full_map.c"].replace('"CUSA57767-1.01"', '"CUSA57767-9.99"')}))
     expect_failure("1.01 dropped from the prompt dispatch table", mutate=lambda s: s.update({"launcher/controller_prompts.c": re.sub(r'.*"CUSA57767-1\.01".*\n', "", s["launcher/controller_prompts.c"])}))
     expect_failure("1.01 dropped from the dialog dispatch table", mutate=lambda s: s.update({"launcher/prompt_dialog.c": re.sub(r'.*"CUSA57767-1\.01".*\n', "", s["launcher/prompt_dialog.c"])}))
     expect_failure("1.01 dropped from the menu glyph dispatch table", mutate=lambda s: s.update({"launcher/image_glyphs.c": re.sub(r'.*"CUSA57767-1\.01".*\n', "", s["launcher/image_glyphs.c"])}))

@@ -44,6 +44,7 @@ XBOX_NUMBERS = {"buttonSouth": 0, "buttonNorth": 3, "buttonEast": 1, "buttonWest
 OUTLINE = {0: "buttonWest", 1: "buttonEast", 2: "buttonSouth", 3: "buttonNorth", 4: "startButton", 5: "selectButton", 11: "leftStickPress",
            12: "leftTrigger", 13: "rightTrigger", 14: "leftShoulder", 15: "rightShoulder", 18: "rightStickPress", 19: "touchPad"}
 FILLED = {0: "buttonWest", 1: "buttonEast", 2: "buttonSouth", 3: "buttonNorth"}
+MAP_SHOULDERS = {7: "leftShoulder", 16: "rightShoulder"}
 C_NAMES = {"SOUTH": "buttonSouth", "NORTH": "buttonNorth", "EAST": "buttonEast", "WEST": "buttonWest", "START": "startButton", "SELECT": "selectButton",
            "LEFT_TRIGGER": "leftTrigger", "RIGHT_TRIGGER": "rightTrigger", "LEFT_SHOULDER": "leftShoulder", "RIGHT_SHOULDER": "rightShoulder",
            "LEFT_STICK_PRESS": "leftStickPress", "RIGHT_STICK_PRESS": "rightStickPress", "TOUCHPAD": "touchPad"}
@@ -67,8 +68,13 @@ SCREENS = (
     ("Upgrade_Tab/Upgrade_Level/Button_L2/Upgrade_Icon_4", "PS_ButtonPrompts_11", "leftTrigger"),
     ("Upgrade_Tab/Border_Upgrade/Upgrade Text /Button", "PS_ButtonPrompts_3", "buttonWest"),
     ("Objective_Status_Notification/Panel/Data/Prompt_Panel/Prompt_Icon", "PS_ButtonPrompts_19", "touchPad"),
+    ("Zone name selection/HeaderPanel/Image_1", "Playstation_SpriteSheet_7", "leftShoulder"),
+    ("Zone name selection/HeaderPanel/Image", "Playstation_SpriteSheet_16", "rightShoulder"),
+    ("ZoneProgressPanel/Root/Body/HeaderPanel/GameObject_1/Scroll View/Image_1", "Playstation_SpriteSheet_7", "leftShoulder"),
+    ("ZoneProgressPanel/Root/Body/HeaderPanel/GameObject_1/Scroll View/Image", "Playstation_SpriteSheet_16", "rightShoulder"),
 )
 SCENE_FILES = ("sharedassets4.assets", "sharedassets219.assets")
+SPRITE_FILES = ("resources.assets", "sharedassets3.assets", "sharedassets4.assets")
 failures = []
 
 
@@ -146,6 +152,8 @@ def validate_sheets(sheets, ps4_map, ps5_map, xbox_map):
         errors.append("KS_ButtonPrompt_ differs from the outline sheet")
     if sheets.get("ButtonPromptSheetTemp(256,64)_") != FILLED:
         errors.append("ButtonPromptSheetTemp differs from the filled sheet")
+    if sheets.get("Playstation_SpriteSheet_") != MAP_SHOULDERS:
+        errors.append("Playstation_SpriteSheet differs from the map header's L1 and R1 sprites")
     for slot, number in XBOX_NUMBERS.items():
         if xbox_map.get(slot) != f"{XBOX_SHEET}{number}":
             errors.append(f"the game's Xbox icon map shows {xbox_map.get(slot)} for {slot}")
@@ -218,7 +226,7 @@ def externals(path):
 def static_glyphs(media, scripts, sheets):
     """{path: sprite name} of the Images of SCENE_FILES that show a mapped sprite and have no AutoButtonSprite."""
     sprites = {}
-    for file in ("resources.assets", "sharedassets4.assets"):
+    for file in SPRITE_FILES:
         data, objects = pac.parse(media / file)
         for path_id, (offset, size, class_id) in objects.items():
             if class_id == pac.CLASS_SPRITE:
@@ -233,16 +241,13 @@ def static_glyphs(media, scripts, sheets):
         names = game_objects(data, objects)
         files = [file] + externals(media / file)
         for path_id, (offset, size, class_id) in objects.items():
-            if class_id != pac.CLASS_MONOBEHAVIOUR or pac.script_of(data, objects, path_id) not in images:
+            if class_id != pac.CLASS_MONOBEHAVIOUR or size < 0x64 or pac.script_of(data, objects, path_id) not in images:
                 continue
             owner = struct.unpack_from("<iq", data, offset)[1]
-            for at in range(offset + 0x1C, offset + size - 11, 4):
-                file_id, target = struct.unpack_from("<iq", data, at)
-                sprite = sprites.get((files[file_id], target)) if 0 <= file_id < len(files) else None
-                if sprite and owner in names:
-                    if not any(pac.script_of(data, objects, c) in followers for c in names[owner][1] if c in objects):
-                        found[path_of(data, objects, names, owner)] = sprite
-                    break
+            file_id, target = struct.unpack_from("<iq", data, offset + 0x58)
+            sprite = sprites.get((files[file_id], target)) if 0 <= file_id < len(files) else None
+            if sprite and owner in names and not any(pac.script_of(data, objects, c) in followers for c in names[owner][1] if c in objects):
+                found[path_of(data, objects, names, owner)] = sprite
     return found
 
 
@@ -322,7 +327,7 @@ def check_assets(media, sheets):
     errors = validate_sheets(sheets, ps4, ps5, xbox)
     check(not errors, f"every mapped sprite is the same input in the game's own icon maps, and its Xbox sprite is the expected one {errors or ''}")
     scripts = pac.named_scripts(media)
-    if scripts is None or not all((media / file).is_file() for file in SCENE_FILES):
+    if scripts is None or not all((media / file).is_file() for file in set(SCENE_FILES + SPRITE_FILES)):
         return False
     found = static_glyphs(media, scripts, sheets)
     errors = validate_screens(found, sheets)
@@ -357,6 +362,7 @@ def self_test():
 
     check(bool(validate_sheets(changed("KS_ButtonPrompt_", 12, "leftShoulder"), ps4, ps5, xbox)), "L2 shown as LB is rejected")
     check(bool(validate_sheets(changed("KS_ButtonPrompt_", 13, "rightShoulder"), ps4, ps5, xbox)), "R2 shown as RB is rejected")
+    check(bool(validate_sheets(changed("Playstation_SpriteSheet_", 7, "rightShoulder"), ps4, ps5, xbox)), "the map L1 shown as RB is rejected")
     check(bool(validate_sheets(changed("PS4_ButtonPrompts_", 11, "leftShoulder"), ps4, ps5, xbox)), "a trigger and a bumper swapped in the icon sheet are rejected")
     check(bool(validate_sheets(changed("PS_ButtonPrompts_", 1, "buttonEast"), ps4, ps5, xbox)), "Cross shown as B is rejected")
     check(bool(validate_sheets(sheets, ps4, ps5, dict(xbox, rightTrigger=XBOX_SHEET + "16"))), "an Xbox icon map with RB for the right trigger is rejected")

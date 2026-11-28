@@ -6,6 +6,45 @@ $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $script:ProjectSlug = 'sons_of_sparta'
 $script:BuildLog = $null
 
+function Get-SosTestTempBase {
+    $base = Get-Item -LiteralPath ([IO.Path]::GetTempPath())
+    for ($dir = $base; $null -ne $dir; $dir = $dir.Parent) {
+        if (($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $dir.Name -in @('.git', '.claude')) {
+            throw "unsafe test temp directory: $($dir.FullName)"
+        }
+    }
+    if ($base.FullName.TrimEnd('\').StartsWith($script:RepoRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or
+        $base.FullName.TrimEnd('\') -eq $script:RepoRoot.TrimEnd('\')) {
+        throw 'the test temp directory is inside the repository'
+    }
+    return $base.FullName
+}
+
+function New-SosTestDirectory([string]$Name) {
+    if ($Name -notmatch '^[a-z0-9_]+$') { throw 'invalid test directory name' }
+    $base = Get-SosTestTempBase
+    $path = Join-Path $base ("sos_${Name}_test_" + [guid]::NewGuid().ToString('N'))
+    return (New-Item -ItemType Directory -Path $path).FullName
+}
+
+function Remove-SosTestDirectory([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathRooted($Path)) { throw 'invalid test directory path' }
+    $base = Get-SosTestTempBase
+    $dir = Get-Item -LiteralPath (Resolve-Path -LiteralPath $Path).ProviderPath
+    if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $null -eq $dir.Parent -or $dir.Parent.FullName.TrimEnd('\') -ne $base.TrimEnd('\') -or
+        $dir.Name -notmatch '^sos_[a-z0-9_]+_test_[0-9a-f]{32}$' -or
+        ($script:RepoRoot.TrimEnd('\') + '\').StartsWith($dir.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "refusing to remove test directory: $Path"
+    }
+    $files = @(Get-ChildItem -LiteralPath $dir.FullName -Force)
+    if ($files | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }) {
+        throw "unexpected contents in test directory: $Path"
+    }
+    foreach ($file in $files) { Remove-Item -LiteralPath $file.FullName }
+    [IO.Directory]::Delete($dir.FullName)
+}
+
 function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan; Write-BuildLogLine "==> $Text" }
 function Write-Ok([string]$Text)   { Write-Host "  [ok]   $Text" -ForegroundColor Green; Write-BuildLogLine "  [ok]   $Text" }
 function Write-Warn([string]$Text) { Write-Host "  [warn] $Text" -ForegroundColor Yellow; Write-BuildLogLine "  [warn] $Text" }

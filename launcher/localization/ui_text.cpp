@@ -1,12 +1,35 @@
 #include "localization/ui_text.h"
 
+#include <atomic>
+
 namespace sos {
+namespace {
+
+std::atomic_bool brazilian_portuguese{false};
+
+const char* Translation(std::string_view text) {
+    if (!brazilian_portuguese.load(std::memory_order_relaxed)) return nullptr;
+    if (text == kRevealFullMapLabel) return "Revelar mapa completo";
+    if (text == kRevealFullMapHelp)
+        return "Revela áreas não exploradas e marcadores do mapa, incluindo pontos de salvamento e templos, sem alterar seu progresso de exploração";
+    return nullptr;
+}
+
+} // namespace
+
+void SetUiLocale(std::string_view language, std::string_view country) {
+    brazilian_portuguese.store(language == "pt" && country == "BR", std::memory_order_relaxed);
+}
 
 const char* Tr(const char* english) {
+    if (english) {
+        if (const char* translated = Translation(english)) return translated;
+    }
     return english;
 }
 
 std::string Tr(const std::string& english) {
+    if (const char* translated = Translation(english)) return translated;
     return english;
 }
 

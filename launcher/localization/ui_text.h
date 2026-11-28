@@ -2,9 +2,15 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 namespace sos {
 
+inline constexpr char kRevealFullMapLabel[] = "Reveal Full Map";
+inline constexpr char kRevealFullMapHelp[] =
+    "Reveal unexplored areas and map markers, including save points and temples, without changing your exploration progress";
+
+void SetUiLocale(std::string_view language, std::string_view country);
 const char* Tr(const char* english);
 std::string Tr(const std::string& english);
 // Tr for text built at runtime; never used as a format string.
