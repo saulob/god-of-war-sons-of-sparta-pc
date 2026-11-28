@@ -26,6 +26,7 @@ public:
     virtual ~GameSource() = default;
     virtual std::string Kind() const = 0;
     virtual std::vector<SourceEntry> Files() const = 0;
+    virtual bool HasPath(const std::string& path) const = 0;
     // The file's bytes; false when it is absent, larger than `max_bytes` or unreadable.
     virtual bool Read(const std::string& path, uint64_t max_bytes, std::vector<uint8_t>& out) const = 0;
     virtual bool ReadRange(const std::string& path, uint64_t offset, size_t length, std::vector<uint8_t>& out) const = 0;

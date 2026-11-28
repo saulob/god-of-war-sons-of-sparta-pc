@@ -16,7 +16,18 @@ function Check([bool]$Ok, [string]$Name) {
     else { Write-Host "  [fail] $Name" -ForegroundColor Red; $failures.Add($Name) }
 }
 
-$fixture = Join-Path $root 'build\test-supported-builds'
+$tempParent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath.TrimEnd('\')
+$fixture = Join-Path $tempParent ('sos_supported_builds_' + [guid]::NewGuid().ToString('N'))
+if ($fixture -match '(^|[\\/])\.(git|claude)([\\/]|$)' -or
+    $fixture.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase) -or
+    $root.StartsWith($fixture + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'the test workspace must be outside the repository'
+}
+for ($dir = $tempParent; $dir; $dir = Split-Path -Path $dir -Parent) {
+    if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "refusing the linked test workspace parent '$dir'"
+    }
+}
 $dataRoot = if ($env:SOS_EVIDENCE_ROOT) { $env:SOS_EVIDENCE_ROOT } else { $root }
 
 function Find-Source([string[]]$Candidates) {
@@ -33,17 +44,33 @@ $shared = 'eboot.bin', 'sce_discmap.plt', 'sce_sys/param.sfo', 'sce_module/libc.
 
 function Link-File([string]$From, [string]$To) {
     New-Item -ItemType Directory -Force -Path (Split-Path $To -Parent) | Out-Null
-    New-Item -ItemType HardLink -Path $To -Target $From | Out-Null
+    if ([IO.Path]::GetPathRoot($From) -eq [IO.Path]::GetPathRoot($To)) {
+        New-Item -ItemType HardLink -Path $To -Target $From | Out-Null
+    } else {
+        Copy-Item -LiteralPath $From -Destination $To
+    }
 }
 
 function Write-View([string]$Source, [string]$Destination, [string]$Version, [switch]$Update, [switch]$Data,
-                    [switch]$NoScope) {
+                    [switch]$NoScope, [switch]$MissingData) {
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
     foreach ($name in $shared) {
         Link-File (Join-Path $Source $name) (Join-Path $Destination $name)
     }
-    if ($Update) { Link-File (Join-Path $Source 'sce_discmap_patch.plt') (Join-Path $Destination 'sce_discmap_patch.plt') }
+    if ($Update) {
+        $discmap = Join-Path $Source 'sce_discmap_patch.plt'
+        if (Test-Path -LiteralPath $discmap -PathType Leaf) {
+            Link-File $discmap (Join-Path $Destination 'sce_discmap_patch.plt')
+        }
+        foreach ($dir in 'Media\Plugins', 'Media\Metadata') {
+            $from = Join-Path $Source $dir
+            if (Test-Path -LiteralPath $from -PathType Container) {
+                Copy-Tree $from (Join-Path $Destination $dir)
+            }
+        }
+    }
     foreach ($name in $script:FullGameFiles) {
+        if ($MissingData -and $name -eq 'Media/globalgamemanagers.assets') { continue }
         $path = Join-Path $Destination $name
         if ($Data) {
             New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) | Out-Null
@@ -74,8 +101,7 @@ function Add-Build([string]$Case, [string]$Folder, [string]$View, [string]$Image
 }
 
 try {
-    Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
-    New-Item -ItemType Directory -Force -Path $fixture | Out-Null
+    New-Item -ItemType Directory -Path $fixture | Out-Null
 
     $tc = Resolve-Toolchain 'auto'
     $env:PATH = "$($tc.Bin);$env:PATH"
@@ -120,7 +146,7 @@ int main(int argc, char** argv) {
 }
 '@ | Set-Content -LiteralPath $selectionSource -Encoding ascii
     $selection = Join-Path $fixture 'selection.exe'
-    & $clang --target=x86_64-w64-mingw32 -std=c++20 -O0 '-I' (Join-Path $root 'launcher') $selectionSource `
+    & $clang --target=x86_64-w64-mingw32 -std=c++20 -O0 -Wall -Wextra -Werror '-I' (Join-Path $root 'launcher') $selectionSource `
         (Join-Path $root 'launcher\game_files.cpp') (Join-Path $root 'launcher\game_profile.cpp') `
         (Join-Path $root 'launcher\crypto_win.cpp') '-lbcrypt' '-o' $selection
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the build-selection harness' }
@@ -167,7 +193,7 @@ int main(int argc, char** argv) {
 }
 '@ | Set-Content -LiteralPath $builderSource -Encoding ascii
     $builder = Join-Path $fixture 'builder.exe'
-    & $clang --target=x86_64-w64-mingw32 -std=c++20 -O0 '-I' (Join-Path $root 'launcher') $builderSource `
+    & $clang --target=x86_64-w64-mingw32 -std=c++20 -O0 -Wall -Wextra -Werror '-I' (Join-Path $root 'launcher') $builderSource `
         (Join-Path $root 'launcher\boot_image.cpp') (Join-Path $root 'launcher\game_files.cpp') `
         (Join-Path $root 'launcher\game_profile.cpp') (Join-Path $root 'launcher\crypto_win.cpp') `
         '-lbcrypt' '-o' $builder
@@ -184,9 +210,8 @@ int main(int argc, char** argv) {
     if ($LASTEXITCODE -ne 0) { throw 'could not build the 1.00 fixture image' }
     if ($updateSource) {
         Write-View $updateSource $update '1.01' -Update -Data
-        Write-View $updateSource $partial '1.01'                 # the current partial view: no scope
-        Write-View $updateSource $lying '1.01' -Data            # a marker that claims full without game data
-        Remove-Item -LiteralPath (Join-Path $lying 'Media\globalgamemanagers.assets') -Force
+        Write-View $updateSource $partial '1.01' -NoScope
+        Write-View $updateSource $lying '1.01' -Update -Data -MissingData
         & $builder $update $updateImage
         if ($LASTEXITCODE -ne 0) { throw 'could not build the 1.01 fixture image' }
     }
@@ -272,7 +297,15 @@ int main(int argc, char** argv) {
     }
 }
 finally {
-    Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $fixture -PathType Container) {
+        $path = Get-Item -LiteralPath $fixture -Force
+        if ($path.Attributes -band [IO.FileAttributes]::ReparsePoint -or $path.Parent.FullName -ne $tempParent -or
+            $path.Name -notmatch '^sos_supported_builds_[0-9a-f]{32}$' -or
+            (Resolve-Path -LiteralPath $fixture).ProviderPath -ne $fixture) {
+            throw "refusing to remove the unexpected test workspace '$fixture'"
+        }
+        Remove-Item -LiteralPath $fixture -Recurse -Force
+    }
 }
 
 Write-Host ''

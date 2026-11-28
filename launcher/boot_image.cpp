@@ -698,7 +698,19 @@ void WriteFile(const std::filesystem::path& path, const void* data, size_t size)
 }
 
 void Build(const std::filesystem::path& game, const std::filesystem::path& out) {
+    const Bytes raw_sfo = ReadFile(game / "sce_sys" / "param.sfo");
+    const std::string sfo(raw_sfo.begin(), raw_sfo.end());
+    const GameCheck identity = CheckSfoIdentity(sfo);
     const Module main = ReadModule(game / "eboot.bin");
+    if (identity.metadata_variant) {
+        if (!IsBuildExecutable(*identity.build, main.sha256)) {
+            Fail("eboot.bin SHA-256 does not match the consolidated package build");
+        }
+        const GameCheck content = CheckConsolidatedContent(game, *identity.build);
+        if (content.state != GameFileState::kValid) {
+            Fail(content.detail);
+        }
+    }
     const bool init_env_ret = LibcInitEnvIsRet(ReadModule(game / "sce_module" / "libc.prx"));
     ImageBuilder builder;
     builder.MapEboot(main);
@@ -739,11 +751,6 @@ void Build(const std::filesystem::path& game, const std::filesystem::path& out) 
     }
     const ProgramHeader& procparam = RequireHeader(main, PT_SCE_PROCPARAM);
 
-    std::string sfo;
-    {
-        const Bytes raw = ReadFile(game / "sce_sys" / "param.sfo");
-        sfo.assign(raw.begin(), raw.end());
-    }
     uint32_t params[4];
     for (int i = 0; i < 4; ++i) {
         const std::optional<uint32_t> value =
@@ -807,6 +814,9 @@ void Build(const std::filesystem::path& game, const std::filesystem::path& out) 
     Json report = Json::Object();
     report.Add("title_id", title_id.empty() ? Json::Null() : Json::Str(title_id))
         .Add("app_ver", app_ver.empty() ? Json::Null() : Json::Str(app_ver))
+        .Add("content_id", Json::Str(SfoString(sfo, "CONTENT_ID")))
+        .Add("sfo_version", Json::Str(SfoString(sfo, "VERSION")))
+        .Add("category", Json::Str(SfoString(sfo, "CATEGORY")))
         .Add("eboot_sha256", Json::Str(main.sha256))
         .Add("entry", Json::Str(Hex(main.entry)))
         .Add("image_bytes", Json::Int(builder.image.size()))

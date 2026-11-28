@@ -20,7 +20,7 @@ namespace fs = std::filesystem;
 using Bytes = std::vector<uint8_t>;
 
 constexpr uint64_t kMaxExecutable = 128ull << 20;
-constexpr uint64_t kMaxModule = 64ull << 20;
+constexpr uint64_t kMaxModule = 256ull << 20;
 constexpr size_t kMaxSourceFiles = 5000;
 constexpr size_t kMaxListedFiles = 60;
 
@@ -30,6 +30,11 @@ public:
     explicit FolderSource(fs::path root) : root_(std::move(root)) {}
 
     std::string Kind() const override { return "game folder"; }
+
+    bool HasPath(const std::string& path) const override {
+        std::error_code ec;
+        return fs::status(LocalPath(path), ec).type() != fs::file_type::not_found;
+    }
 
     std::vector<SourceEntry> Files() const override {
         std::vector<SourceEntry> files;
@@ -87,6 +92,10 @@ public:
     explicit PackageSource(Package& package) : package_(package), files_(package.Files()) {}
 
     std::string Kind() const override { return "package"; }
+
+    bool HasPath(const std::string& path) const override {
+        return std::any_of(files_.begin(), files_.end(), [&](const PackageFile& file) { return file.path == path; });
+    }
 
     std::vector<SourceEntry> Files() const override {
         std::vector<SourceEntry> files;
@@ -188,7 +197,11 @@ void DescribeIdentity(Lines& out, const std::string& sfo, const GameSource& sour
         }
     }
     const GameCheck identity = CheckPackageIdentity(sfo);
-    out.Add("  identity check: %s", identity.detail.empty() ? "matches a supported build" : identity.detail.c_str());
+    if (identity.metadata_variant) {
+        out.Add("  identity check: known consolidated metadata for %s (content fingerprints required)", identity.build->label);
+    } else {
+        out.Add("  identity check: %s", identity.detail.empty() ? "matches a supported build" : identity.detail.c_str());
+    }
 }
 
 // Several titles can share an executable (EUR runs the American code), so the one param.sfo names comes first.
@@ -205,13 +218,34 @@ const GameBuild* BuildOfExecutable(const std::string& sha, const std::string& ti
     return found;
 }
 
-void DescribeExecutables(Lines& out, const GameSource& source, const std::string& sfo) {
+std::string ReadProblem(const GameSource& source, const std::vector<SourceEntry>& files, const std::string& path,
+                        uint64_t limit) {
+    if (source.HasPath(path)) {
+        for (const auto& file : files) {
+            if (file.path == path && file.size > limit) {
+                return "too large to fingerprint";
+            }
+        }
+        return "unreadable";
+    }
+    const std::string suffix = "/" + path;
+    for (const auto& file : files) {
+        if (file.path.ends_with(suffix)) {
+            return "missing at the expected path (found at " + file.path + ")";
+        }
+    }
+    return "missing";
+}
+
+void DescribeExecutables(Lines& out, const GameSource& source, const std::string& sfo,
+                         const std::vector<SourceEntry>& files) {
     Bytes bytes;
+    const GameCheck identity = CheckSfoIdentity(sfo);
     if (source.Read("eboot.bin", kMaxExecutable, bytes)) {
         const std::string sha = Sha256Of(bytes);
         out.Add("eboot.bin: %zu bytes, SHA-256 %s", bytes.size(), Shown(sha).c_str());
         const GameBuild* executable = BuildOfExecutable(sha, SfoString(sfo, "TITLE_ID"));
-        const GameBuild* named = CheckSfoIdentity(sfo).build;
+        const GameBuild* named = identity.build;
         if (!executable) {
             out.Add("  eboot.bin matches no supported executable (%s)", SupportedBuildsText().c_str());
         } else if (named != executable) {
@@ -222,15 +256,28 @@ void DescribeExecutables(Lines& out, const GameSource& source, const std::string
             out.Add("  eboot.bin is the executable of %s", executable->label);
         }
     } else {
-        out.Add("eboot.bin: missing or unreadable");
+        out.Add("eboot.bin: %s", ReadProblem(source, files, "eboot.bin", kMaxExecutable).c_str());
     }
-    for (const char* name : kBundledModules) {
-        const std::string path = std::string("sce_module/") + name;
+    const auto describe = [&](const char* path, const char* expected) {
         if (source.Read(path, kMaxModule, bytes)) {
-            out.Add("%s: %zu bytes, SHA-256 %s", path.c_str(), bytes.size(), Shown(Sha256Of(bytes)).c_str());
+            const std::string sha = Sha256Of(bytes);
+            out.Add("%s: %zu bytes, SHA-256 %s", path, bytes.size(), Shown(sha).c_str());
+            if (expected && !sha.empty() && sha != expected) {
+                out.Add("  incompatible fingerprint (expected SHA-256 %s)", expected);
+            }
         } else {
-            out.Add("%s: missing or unreadable", path.c_str());
+            out.Add("%s: %s", path, ReadProblem(source, files, path, kMaxModule).c_str());
         }
+    };
+    if (identity.metadata_variant) {
+        for (const auto& file : identity.build->consolidated->fingerprints) {
+            describe(file.path, file.sha256);
+        }
+    } else {
+        for (const char* path : kBundledModules) {
+            describe(path, nullptr);
+        }
+        describe(kIl2cppMetadata, nullptr);
     }
 }
 
@@ -265,8 +312,9 @@ UnsupportedReport DiagnoseUnsupportedBuild(const GameSource& source, const std::
     out.Add(kDiagnosticsBegin);
     out.Add("The game was recognized as God of War: Sons of Sparta, but this exact build is not supported; nothing was installed.");
     DescribeIdentity(out, sfo, source);
-    DescribeExecutables(out, source, sfo);
-    DescribeFiles(out, source.Files());
+    const auto files = source.Files();
+    DescribeExecutables(out, source, sfo, files);
+    DescribeFiles(out, files);
     out.Add(kDiagnosticsEnd);
     report.recognized = true;
     report.lines = std::move(out.Take());

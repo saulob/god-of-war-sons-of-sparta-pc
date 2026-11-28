@@ -273,6 +273,7 @@ const char* StatusTitle(GameFileState state) {
     case GameFileState::kMissing: return Tr("Game files needed");
     case GameFileState::kDifferentVersion: return Tr("Different version of Sons of Sparta");
     case GameFileState::kReadError: return Tr("Could not read the game files");
+    case GameFileState::kIncompatibleContent: return Tr("Incompatible game files");
     }
     return "";
 }
@@ -283,6 +284,7 @@ std::string StatusDetail(GameFileState state) {
     case GameFileState::kMissing: return Tr("Install the game from your own .pkg file.");
     case GameFileState::kDifferentVersion: return Tr("Install a supported build from your own .pkg file.");
     case GameFileState::kReadError: return Tr("Check that the game folder can be read, then install again.");
+    case GameFileState::kIncompatibleContent: return Tr("Install a supported build from your own .pkg file.");
     }
     return "";
 }

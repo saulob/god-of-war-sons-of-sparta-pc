@@ -124,7 +124,7 @@ function Get-SupportedBuilds {
         $python = Get-Python
         $script:SupportedBuilds = @()
         if ($python) {
-            $listing = Invoke-Native $python.Exe (@($python.Args) + @('-I', (Join-Path $root 'scripts\build_parity_check.py'), '--builds'))
+            $listing = Invoke-Native $python.Exe (@($python.Args) + @('-I', '-B', (Join-Path $root 'scripts\build_parity_check.py'), '--builds'))
             if ($listing.Code -eq 0) { $script:SupportedBuilds = @($listing.Lines | Where-Object { $_ -match '^CUSA\d+-\d+\.\d+$' }) }
         }
     }
@@ -187,7 +187,7 @@ function Invoke-Helper([string]$Script, [string]$Scope) {
 function Invoke-PythonCheck([string[]]$Arguments, [string]$Scope) {
     $python = Get-Python
     if (-not $python) { return Result 'FAIL' 'Python 3 was not found (tools\setup.ps1)' }
-    $run = Invoke-Native $python.Exe (@($python.Args) + @('-I') + $Arguments)
+    $run = Invoke-Native $python.Exe (@($python.Args) + @('-I', '-B') + $Arguments)
     Get-GroupResult $run $Scope $Arguments[0]
 }
 
@@ -250,7 +250,7 @@ $steps = @(
     @{ Name = 'build-graph'; Scope = 'host'; Title = 'Production build graph: touching a GPU source or header recompiles exactly its consumers, rebuilds libdcpgpu.a and relinks sons_of_sparta.exe, and an unchanged build does no work (content untouched, timestamps restored)'; Block = { Invoke-Helper 'test_build_graph.ps1' 'host' } },
     @{ Name = 'build-run-rebuild'; Scope = 'host'; Title = 'build.ps1 incremental safety: -Run reuses the current dcpgpu artifacts, an unchanged runtime identity rewrites nothing, a changed compiler, configuration, FFmpeg pin or video-core dependency pin or patch resets only the GPU artifacts, a changed dependency pin is noticed with the checkout present, the build mutex is released on failure and a failed build never launches the game'; Block = { Invoke-Helper 'test_build_run_rebuild.ps1' 'host' } },
     @{ Name = 'build-install'; Scope = 'host'; Title = 'Build/install split: build.ps1 only builds and refreshes installed boot images, the launcher owns package extraction and prepared views, and incomplete, stale and malformed installations are rejected'; Block = { Invoke-Helper 'test_build_install.ps1' 'host' } },
-    @{ Name = 'install'; Scope = 'host'; Title = 'Game installer on the real file system with synthetic packages (SOS-6Y8NVY): the v0.1.0 installer fails the reported file past MAX_PATH at 43% with ERROR_PATH_NOT_FOUND and the current one installs it; paths of 259 to 700 characters with spaces, brackets and Unicode, a long source package; the production manifest declares longPathAware; file errors keep their operation, path, length and system error with no extended-length prefix; failures, a full disk, cancelling, stale or held staging and failed activations leave the installed game and its sentinels unchanged; the launcher task shows the cleanup and becomes usable again; update over a valid base and its removal; the installed game''s own path limit; mutated copies that must fail; Linux under WSL; every run stays out of the repository'; Block = { Invoke-Helper 'test_install.ps1' 'host' } },
+    @{ Name = 'install'; Scope = 'host'; Title = 'Game installer with synthetic packages: original 1.00, separate 1.01 update, Issue #8 consolidated 1.01 as PKG or folder, executable and module fingerprints, root-relative diagnostics, verified reinstall and rollback, SOS-6Y8NVY long paths, the production manifest, cancellation, filesystem errors, mutations and Linux under WSL. Every run uses isolated temporary directories.'; Block = { Invoke-Helper 'test_install.ps1' 'host' } },
     @{ Name = 'graphics-state-source'; Scope = 'host'; Title = 'Fragment input path in the video core: stage info cleared before it is filled, inputs filled for exactly NUM_INTERP entries from SPI_PS_INPUT_CNTL and by nothing else, equal table sizes, every consumer bounded by the count'; Block = { Invoke-PythonCheck @((Join-Path $root 'scripts\graphics_state_check.py')) 'host' } },
     @{ Name = 'graphics-state-selftest'; Scope = 'host'; Title = 'Fragment input gate self-test: each invariant fails on a mutated copy of the sources (no clearing, loop bound, dropped flat bit, wrong field, second writer, table size, layout, stale equality, unbounded consumer)'; Block = { Invoke-PythonCheck @((Join-Path $root 'scripts\graphics_state_check.py'), '--self-test') 'host' } },
     @{ Name = 'graphics-state'; Scope = 'build'; Title = 'Pixel input state on the production runtime info (A -> B -> A, poisoned storage, stale entries, mutated fixtures) and the shaders embedded in the CUSA57767 1.00 and 1.01 eboots decoded by the production GCN decoder'; Block = { Invoke-Helper 'test_graphics_state.ps1' 'build' } },

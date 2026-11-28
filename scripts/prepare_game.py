@@ -10,10 +10,10 @@ CUSA57767-1.00 or CUSA57767-1.01 for CUSA57767. A package that several builds sh
 Usage: python scripts/prepare_game.py [--title CUSA57767] [--version 1.01] [--scope core|full] [--game-root DIR]
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -29,18 +29,10 @@ def fail(message):
     sys.exit(1)
 
 
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, 'rb') as f:
-        for block in iter(lambda: f.read(1 << 20), b''):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def find_build_packages(game_root, title, version):
     """The build to prepare and its packages, one per layer: (title, version, profile, [(path, info), ...]).
 
-    Packages are classified by their metadata, not by name. A build is complete when each of its layers has one package.
+    A build needs either its consolidated package or one package per layer.
     """
     by_identity = {}
     for path in sorted(game_root.glob('*.pkg')):
@@ -65,12 +57,16 @@ def find_build_packages(game_root, title, version):
             found = [by_identity.get(game_profiles.layer_identity(found_title, layer), []) for layer in build['layers']]
             if all(len(candidates) == 1 for candidates in found):
                 builds.append((found_title, found_version, profile, [candidates[0] for candidates in found]))
+            if 'consolidated' in build:
+                identity = game_profiles.layer_identity(found_title, build['consolidated'])
+                for package in by_identity.get(identity, []):
+                    builds.append((found_title, found_version, profile, [package]))
     if not builds:
         wanted = ' '.join(x for x in (title, version) if x)
         fail(f'no complete supported build{" for " + wanted if wanted else ""} in {game_root}')
     if len(builds) > 1:
         names = ', '.join(f'{t} {v}' for t, v, _, _ in builds)
-        fail(f'the packages complete several builds ({names}); pass --version to choose one')
+        fail(f'the packages offer several installations ({names}); use --version or --packages to choose one')
     return builds[0]
 
 
@@ -98,6 +94,35 @@ def extract(pkg_path, target, only, label):
     except (OSError, ValueError) as error:
         fail(f'{label}: extraction failed: {error}')
     print(f'  {label}: done in {time.time() - started:.0f}s')
+
+
+def write_view_marker(view, version, scope, package=None):
+    marker = view / game_view.MARKER
+    data = json.loads(marker.read_text())
+    if package is not None:
+        data['layers'] = [str(package)]
+    marker.write_text(json.dumps({**data, 'version': version, 'scope': scope}, indent=2))
+
+
+def prepare_consolidated(package, view, version, build, only):
+    view.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='sos-consolidated-', dir=view.parent) as directory:
+        layer = Path(directory)
+        extract(package, layer, only, 'consolidated')
+        sfo = game_profiles.parse_sfo((layer / 'sce_sys' / 'param.sfo').read_bytes())
+        identity = game_profiles.package_identity({'param_sfo': sfo})
+        if game_profiles.consolidated_version(identity) != version:
+            fail('the extracted param.sfo does not match the consolidated package')
+        game_profiles.check_consolidated(layer, sfo)
+        required = ('sce_discmap.plt',)
+        if only is None:
+            required += build['extra_files']
+        for name in required:
+            if not (layer / name).is_file() or not (layer / name).stat().st_size:
+                fail(f'{name} missing or empty')
+        game_view.build_view([layer], view, f'{identity[0]} {version}')
+        write_view_marker(view, version, 'full' if only is None else 'core', package)
+    print(f'ready  : {view} (known consolidated metadata variant, verified {identity[0]} {version})')
 
 
 def main():
@@ -132,13 +157,22 @@ def main():
         if not info['fake_pkg']:
             fail(f'{package.name}: not a fake PKG: it needs console keys and cannot be unpacked here')
 
+    view = root / 'prepared' / build['folder']
+    if len(packages) == 1:
+        package, info = packages[0]
+        if game_profiles.consolidated_version(game_profiles.package_identity(info)) == version:
+            try:
+                prepare_consolidated(package, view, version, build, only)
+            except (OSError, ValueError) as error:
+                fail(str(error))
+            return
+
     layers = []
     for index, (package, info) in enumerate(packages):
         owner = game_profiles.finishing_version(title, game_profiles.package_identity(info))
         layers.append(root / 'extracted' / profile['versions'][owner]['folder'])
         extract(package, layers[-1], only, f'layer {index}')
 
-    view = root / 'prepared' / build['folder']
     stats = game_view.build_view(layers, view, f'{title} {version}')
     print(f'view   : {view}  ({stats["link"]} links, {stats["copy"]} copies)')
 
@@ -148,13 +182,15 @@ def main():
     eboot = view / profile['entry']
     if not eboot.is_file():
         problems.append(f'{profile["entry"]} missing')
-    elif sha256(eboot) != build['eboot_sha256']:
+    elif game_profiles.sha256(eboot) != build['eboot_sha256']:
         problems.append(f'{profile["entry"]} sha256 does not match the known {version} build')
     for name in profile['modules']:
         rel = name if '/' in name else f'sce_module/{name}'
         if not (view / rel).is_file():
             problems.append(f'{rel} missing')
     if full:
+        if build.get('update_discmap') and not (view / build['update_discmap']).is_file():
+            problems.append(f'{build["update_discmap"]} missing')
         for name in build['extra_files']:
             if not (view / name).is_file():
                 problems.append(f'{name} missing')
@@ -163,8 +199,7 @@ def main():
     if problems:
         fail('prepared tree is not valid:\n  ' + '\n  '.join(problems))
     scope = 'full' if all(json.loads((layer / '.pkg_extracted').read_text())['only'] is None for layer in layers) else 'core'
-    (view / game_view.MARKER).write_text(json.dumps(
-        {**json.loads((view / game_view.MARKER).read_text()), 'version': version, 'scope': scope}, indent=2))
+    write_view_marker(view, version, scope)
     print(f'ready  : {view}  ({title} {version}, extracted scope {scope})')
 
 
