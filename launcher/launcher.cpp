@@ -1183,6 +1183,7 @@ private:
         ui.Heading("MOVEMENT");
         CheatChoice(ui, cheats::Multiplier::MovementSpeed);
         CheatChoice(ui, cheats::Multiplier::JumpHeight);
+        CheatToggle(ui, cheats::Toggle::PassThroughGates);
         ImGui::EndDisabled();
         ui.Heading("ITEMS");
         ui.Help(Tr(cheats::kActionsHelp));

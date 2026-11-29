@@ -22,6 +22,7 @@
 #include "build_images.h"
 #include "runtime_cheats.h"
 #include "sos_cheat_menu.h"
+#include "sos_gate_pass.h"
 #include "sos_cheat_patch.h"
 #include "sos_cheats.h"
 
@@ -107,6 +108,12 @@ void TestModel() {
               cheats::NextChoice(cheats::Multiplier::Damage, 4) == 6 && cheats::NextChoice(cheats::Multiplier::Damage, 6) == 1,
           "Damage Multiplier cycles Off, 2x, 4x, 6x, Off");
     Check(std::string(cheats::ChoiceLabel(cheats::Multiplier::JumpHeight, 6)) == "6x", "6x is labelled 6x");
+    Check(std::string(cheats::Info(cheats::Toggle::PassThroughGates).key) == "cheat_pass_through_gates",
+          "Pass Through Gates is saved as cheat_pass_through_gates");
+    Check(cheats::ParseSaved("cheat_pass_through_gates=1\n").toggles[cheats::Index(cheats::Toggle::PassThroughGates)],
+          "a saved Pass Through Gates On is read");
+    Check(!cheats::ParseSaved("").toggles[cheats::Index(cheats::Toggle::PassThroughGates)],
+          "Pass Through Gates is Off when the key is absent");
 }
 
 // ---- rules ------------------------------------------------------------------------------------------------------------
@@ -183,16 +190,55 @@ void TestRules() {
           "an addition never wraps");
 }
 
+// ---- gate names and crossing geometry ---------------------------------------------------------------------------------
+
+void TestGateRules() {
+    using namespace sos::gatepass;
+    const auto family = [](const char* name) { return Signal(name).family; };
+    Check(family("Gate") == Family::Gate && family("AR_CH5_Universal_Gate") == Family::Gate &&
+              family("AgogeGate") == Family::Gate && family("GateBlocker_SP1") == Family::Gate &&
+              family("GateBlocker_SP1_Open") == Family::Gate,
+          "gate names are gates, including the real GateBlocker_SP1 and embedded words");
+    Check(family("BacktrackStart_Barrier_1") == Family::Barrier && family("BarrierHitbox") == Family::Barrier,
+          "barrier names are barriers");
+    Check(family("Blocker_1") == Family::Block && family("ColliderBlocker") == Family::Block,
+          "blockers are blocks");
+    Check(family("Barrier_Collider") == Family::Barrier, "a barrier wins over a collider word");
+    Check(Signal("Gates").plural && Signal("Blocks").plural && Signal("Colliders").plural,
+          "plural words mark a container");
+    Check(!Signal("Sparta_colliders").collider_only && Signal("Collider_1").collider_only,
+          "a collider word only counts on a parent named nothing else");
+    Check(Signal("Wall_1").excluded && Signal("Floor").excluded && Signal("Ground").excluded &&
+              Signal("HazardVolume").excluded && Signal("Dropthrough").dropthrough,
+          "walls, floors, ground, hazards and dropthroughs are excluded");
+    Check(Signal("GateCollision").excluded, "a name with collision is excluded");
+    Check(family("MovingPlatform") == Family::NoPass && family("Camera") == Family::NoPass,
+          "an unrelated object is not a barrier");
+    Check(KinematicRejected(Family::Block, 1) && KinematicRejected(Family::Collider, 1),
+          "a kinematic block or collider (a moving platform) is rejected");
+    Check(!KinematicRejected(Family::Gate, 1) && !KinematicRejected(Family::Block, 0),
+          "a gate and a static block are not rejected");
+
+    const Span player{0.0f, 1.0f}, gate{-1.0f, 2.0f};
+    Check(Overlaps(player, gate), "a player inside a gate overlaps it");
+    Check(Past({3.0f, 4.0f}, gate, 1, 0.01f) && !Past({0.0f, 1.0f}, gate, 1, 0.01f),
+          "past to the right and left are told apart");
+    Check(Past({-4.0f, -3.0f}, gate, -1, 0.01f), "past to the left");
+    Check(Union({0.0f, 1.0f}, {-2.0f, 0.5f}).min == -2.0f && Union({0.0f, 1.0f}, {-2.0f, 0.5f}).max == 1.0f,
+          "a span union covers both");
+}
+
 // ---- menu -------------------------------------------------------------------------------------------------------------
 
 void TestMenu() {
     std::vector<std::string> labels;
     for (const auto& row : cheats::kMenuRows) labels.emplace_back(row.label);
-    const std::vector<std::string> expected = {"PLAYER",         "God Mode",          "Infinite Spartan Spirit", "Infinite Magic",
-                                               "COMBAT",         "Damage Multiplier", "MOVEMENT",                "Movement Speed",
-                                               "Jump Height",    "ITEMS",             "Add 1000 Blood Orbs",     "Add 10 Upgrade Materials"};
-    Check(labels == expected, "F10 menu rows in order with their labels: ITEMS follows Jump Height");
-    Check(cheats::kMenuRows[10].kind == cheats::RowKind::Action && cheats::kMenuRows[11].kind == cheats::RowKind::Action,
+    const std::vector<std::string> expected = {
+        "PLAYER",   "God Mode",     "Infinite Spartan Spirit", "Infinite Magic",       "COMBAT",
+        "Damage Multiplier", "MOVEMENT", "Movement Speed",    "Jump Height",          "Pass Through Gates",
+        "ITEMS",    "Add 1000 Blood Orbs", "Add 10 Upgrade Materials"};
+    Check(labels == expected, "F10 menu rows in order: Pass Through Gates follows Jump Height, then ITEMS");
+    Check(cheats::kMenuRows[11].kind == cheats::RowKind::Action && cheats::kMenuRows[12].kind == cheats::RowKind::Action,
           "item rows are one-shot actions");
     cheats::MenuList list;
     Check(list.selected == 1, "the selection opens on God Mode, not a heading");
@@ -201,9 +247,9 @@ void TestMenu() {
     for (int i = 0; i < 3; ++i) list.Step(1);
     Check(list.selected == 5, "down skips the COMBAT heading");
     for (int i = 0; i < 20; ++i) list.Step(1);
-    Check(list.selected == 11, "down stops at the last row");
-    list.Click(9);
-    Check(list.selected == 11, "a heading cannot be selected");
+    Check(list.selected == 12, "down stops at the last row");
+    list.Click(10);
+    Check(list.selected == 12, "a heading cannot be selected");
     list.Click(7);
     Check(list.selected == 7, "a click selects the row the keyboard and controller then move");
     list.TakeReveal();
@@ -363,7 +409,9 @@ void TestControllerRows() {
     frame();
     pads.StickY(0, 0);
     frame();
-    Check(list.selected == 10, "Left stick Down reaches Add 1000 Blood Orbs past the ITEMS heading");
+    Check(list.selected == 9, "Left stick Down reaches Pass Through Gates after Jump Height");
+    press(m::kPadDown);
+    Check(list.selected == 11, "D-pad Down reaches Add 1000 Blood Orbs past the ITEMS heading");
     press(m::kPadActivate, 40);
     Check(runtime_cheat_action_state(int(cheats::Action::AddBloodOrbs)) == SOS_CHEAT_PENDING, "A requests the action");
     press(m::kPadActivate);
@@ -389,11 +437,14 @@ using DamageFn = void(SOS_CHEAT_SYSV*)(void*, void*, void*);
 using VectorFn = SosVector2(SOS_CHEAT_SYSV*)(void*, SosVector2);
 using ObjectFn = void(SOS_CHEAT_SYSV*)(void*);
 using RegsFn = void(SOS_CHEAT_SYSV*)(void*, void*, float);
+using GateMoveFn = void(SOS_CHEAT_SYSV*)(void*, SosVector2);
+using GateBlockedFn = void*(SOS_CHEAT_SYSV*)(void*);
+using GateLockFn = void(SOS_CHEAT_SYSV*)(void*, void*, uint8_t);
 
 constexpr uint32_t kImageSize = 0x4000;
 constexpr uint32_t kGodHp = 0x1000, kGodGrey = 0x1100, kSpiritFn = 0x1200, kMagicFn = 0x1300, kDamageFn = 0x1400,
                    kMovementFn = 0x1500, kIdentity = 0x1580, kStringNew = 0x1590, kJumpFn = 0x1600, kWalletFn = 0x1700,
-                   kRegsFn = 0x1800;
+                   kRegsFn = 0x1800, kGateMoveFn = 0x1900, kGateBlockedFn = 0x1a00, kGateLockFn = 0x1b00;
 
 struct Code {
     uint32_t at;
@@ -406,6 +457,11 @@ std::vector<uint8_t> Join(std::initializer_list<std::vector<uint8_t>> parts) {
     std::vector<uint8_t> out;
     for (const auto& p : parts) out.insert(out.end(), p.begin(), p.end());
     return out;
+}
+
+std::vector<uint8_t> CallBytes(uint32_t at, uint32_t target) {
+    const int32_t rel = static_cast<int32_t>(target) - static_cast<int32_t>(at + 5);
+    return {0xe8, uint8_t(rel), uint8_t(rel >> 8), uint8_t(rel >> 16), uint8_t(rel >> 24)};
 }
 
 const std::vector<Code>& Functions() {
@@ -421,6 +477,13 @@ const std::vector<Code>& Functions() {
         {kIdentity, {0xc3}},
         {kJumpFn, Join({{0x53, 0x48, 0x89, 0xfb}, Nops(12), {0x80, 0x3d, 0xe9, 0xe9, 0xff, 0xff, 0x00, 0x5b, 0xc3}})},
         {kWalletFn, {0xc3}},
+        {kGateMoveFn, Join({{0x55, 0x48, 0x89, 0xe5}, Nops(12), CallBytes(kGateMoveFn + 0x10, kIdentity), {0x5d, 0xc3}})},
+        {kGateBlockedFn, Join({{0x55, 0x48, 0x89, 0xe5}, Nops(12), CallBytes(kGateBlockedFn + 0x10, kIdentity), {0x5d, 0xc3}})},
+        {kGateLockFn, Join({{0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x41, 0x89, 0xd7, 0x49, 0x89, 0xf6,
+                             0x48, 0x89, 0xfb},
+                            Nops(14),
+                            {0x48, 0x83, 0xbb, 0x18, 0x01, 0x00, 0x00, 0x00},
+                            {0x5b, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3}})},
         {kRegsFn, Join({{0x53, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x89, 0xfb},
                         {0xb8, 0x11, 0x11, 0x11, 0x11, 0xb9, 0x22, 0x22, 0x22, 0x22, 0xba, 0x33, 0x33, 0x33, 0x33, 0xbd, 0x44, 0x44,
                          0x44, 0x44},
@@ -484,6 +547,11 @@ struct Synthetic {
         b.sites[SOS_CHEAT_SITE_DAMAGE] = Site(kDamageFn + 0x14, 6, 6, -1, 0, kDamageFn, kDamageFn + 0x20);
         b.sites[SOS_CHEAT_SITE_MOVEMENT] = Site(kMovementFn + 0x10, 5, 5, -1, 1, kMovementFn, kMovementFn + 0x20);
         b.sites[SOS_CHEAT_SITE_JUMP] = Site(kJumpFn + 0x10, 7, 7, 2, 0, kJumpFn, kJumpFn + 0x20);
+        b.sites[SOS_CHEAT_SITE_GATE_MOVE] = Site(kGateMoveFn + 0x10, 5, 5, -1, 1, kGateMoveFn, kGateMoveFn + 0x20);
+        b.sites[SOS_CHEAT_SITE_GATE_BLOCKED] =
+            Site(kGateBlockedFn + 0x10, 5, 5, -1, 1, kGateBlockedFn, kGateBlockedFn + 0x20);
+        b.sites[SOS_CHEAT_SITE_GATE_LOCK] =
+            Site(kGateLockFn + 0x20, 8, 8, -1, 0, kGateLockFn, kGateLockFn + 0x40);
         b.sites[SOS_CHEAT_SITE_WALLET_TICK] = Site(kWalletFn, 5, 1, -1, 0, kWalletFn, kWalletFn + 0x10);
         for (auto& f : b.functions) f = {kIdentity, kIdentity + 0x10, Fnv(image + kIdentity, 0x10)};
         b.string_new = kStringNew;
@@ -510,15 +578,36 @@ struct Synthetic {
 
 // ---- fake game objects and functions ----------------------------------------------------------------------------------
 
+struct FakeString {
+    alignas(8) uint8_t bytes[0x80] = {};
+    explicit FakeString(const char* text = "") {
+        const size_t length = std::strlen(text);
+        *reinterpret_cast<int32_t*>(bytes + 0x10) = static_cast<int32_t>(length);
+        auto* chars = reinterpret_cast<char16_t*>(bytes + 0x14);
+        for (size_t i = 0; i < length; ++i) chars[i] = static_cast<unsigned char>(text[i]);
+    }
+};
+
 struct Obj {
-    alignas(16) uint8_t bytes[0x100] = {};
-    Obj(bool player = false) {
+    alignas(16) uint8_t bytes[0x200] = {};
+    FakeString name;
+    Obj(bool player = false, int id = 0, const char* object_name = "") : name(object_name) {
         void* self = this;
         std::memcpy(bytes + 0x10, &self, 8);
         bytes[0x18] = player ? 1 : 0;
+        bytes[0x1a] = 1;
+        At<int32_t>(0x1c) = id;
+        At<void*>(0x28) = &name;
     }
     template <typename T> T& At(size_t offset) { return *reinterpret_cast<T*>(bytes + offset); }
 };
+
+std::map<void*, std::vector<void*>> g_children;
+std::map<void*, std::vector<void*>> g_components;
+std::map<int, void*> g_colliders;
+std::map<std::pair<void*, void*>, bool> g_ignored;
+std::map<void*, int32_t> g_body_types;
+std::vector<void*> g_moved;
 
 int g_game_calls = 0;
 float g_seen_damage = 0.0f;
@@ -579,6 +668,107 @@ SOS_CHEAT_SYSV void FakeApply(void* module, void*, const void*) {
     g_seen_damage = *reinterpret_cast<float*>(static_cast<uint8_t*>(config) + 0x10);
 }
 
+SOS_CHEAT_SYSV void* FakeTransformOf(void* component, const void*) {
+    ++g_game_calls;
+    return component;
+}
+SOS_CHEAT_SYSV void* FakeParentOf(void* transform, const void*) {
+    ++g_game_calls;
+    return transform != nullptr ? *reinterpret_cast<void**>(static_cast<uint8_t*>(transform) + 0x20) : nullptr;
+}
+SOS_CHEAT_SYSV int32_t FakeChildCount(void* transform, const void*) {
+    ++g_game_calls;
+    const auto found = g_children.find(transform);
+    return found == g_children.end() ? 0 : static_cast<int32_t>(found->second.size());
+}
+SOS_CHEAT_SYSV void* FakeChildAt(void* transform, int32_t index, const void*) {
+    ++g_game_calls;
+    const auto found = g_children.find(transform);
+    return found != g_children.end() && index >= 0 && size_t(index) < found->second.size()
+               ? found->second[size_t(index)]
+               : nullptr;
+}
+SOS_CHEAT_SYSV void* FakeObjectName(void* object, const void*) {
+    ++g_game_calls;
+    return object != nullptr ? *reinterpret_cast<void**>(static_cast<uint8_t*>(object) + 0x28) : nullptr;
+}
+SOS_CHEAT_SYSV int32_t FakeLayer(void*, const void*) {
+    ++g_game_calls;
+    return 0;
+}
+SOS_CHEAT_SYSV int32_t FakeInstanceId(void* object, const void*) {
+    ++g_game_calls;
+    return object != nullptr ? *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(object) + 0x1c) : 0;
+}
+SOS_CHEAT_SYSV void* FakeHitCollider(void* hit, const void*) {
+    ++g_game_calls;
+    const int id = hit != nullptr ? *reinterpret_cast<int32_t*>(static_cast<uint8_t*>(hit) + 0x20) : 0;
+    const auto found = g_colliders.find(id);
+    return found == g_colliders.end() ? nullptr : found->second;
+}
+SOS_CHEAT_SYSV uint8_t FakeIsTrigger(void* collider, const void*) {
+    ++g_game_calls;
+    return collider != nullptr ? static_cast<uint8_t*>(collider)[0x19] : 0;
+}
+SOS_CHEAT_SYSV uint8_t FakeEnabled(void* behaviour, const void*) {
+    ++g_game_calls;
+    return behaviour != nullptr ? static_cast<uint8_t*>(behaviour)[0x1a] : 0;
+}
+SOS_CHEAT_SYSV void* FakeAttachedRigidbody(void* collider, const void*) {
+    ++g_game_calls;
+    return collider != nullptr ? *reinterpret_cast<void**>(static_cast<uint8_t*>(collider) + 0x30) : nullptr;
+}
+SOS_CHEAT_SYSV int32_t FakeBodyType(void* body, const void*) {
+    ++g_game_calls;
+    const auto found = g_body_types.find(body);
+    return found == g_body_types.end() ? -1 : found->second;
+}
+SOS_CHEAT_SYSV SosBounds FakeColliderBounds(void* collider, const void*) {
+    ++g_game_calls;
+    SosBounds bounds{};
+    if (collider != nullptr) {
+        auto* bytes = static_cast<uint8_t*>(collider);
+        bounds.center_x = *reinterpret_cast<float*>(bytes + 0x40);
+        bounds.center_y = *reinterpret_cast<float*>(bytes + 0x44);
+        bounds.extent_x = *reinterpret_cast<float*>(bytes + 0x48);
+        bounds.extent_y = *reinterpret_cast<float*>(bytes + 0x4c);
+    }
+    return bounds;
+}
+SOS_CHEAT_SYSV void FakeIgnoreCollision(void* collider, void* other, uint8_t ignore, const void*) {
+    ++g_game_calls;
+    g_ignored[{collider, other}] = ignore != 0;
+}
+SOS_CHEAT_SYSV uint8_t FakeGetIgnoreCollision(void* collider, void* other, const void*) {
+    ++g_game_calls;
+    const auto found = g_ignored.find({collider, other});
+    return found == g_ignored.end() ? 0 : (found->second ? 1 : 0);
+}
+SOS_CHEAT_SYSV int32_t FakeComponentCount(void* game_object, const void*) {
+    ++g_game_calls;
+    const auto found = g_components.find(game_object);
+    return found == g_components.end() ? 0 : static_cast<int32_t>(found->second.size());
+}
+SOS_CHEAT_SYSV void* FakeComponentAt(void* game_object, int32_t index, const void*) {
+    ++g_game_calls;
+    const auto found = g_components.find(game_object);
+    return found != g_components.end() && index >= 0 && size_t(index) < found->second.size()
+               ? found->second[size_t(index)]
+               : nullptr;
+}
+SOS_CHEAT_SYSV SosVector2 FakeMyPosition2D(void* movement, const void*) {
+    ++g_game_calls;
+    auto* bytes = static_cast<uint8_t*>(movement);
+    return {*reinterpret_cast<float*>(bytes + 0x50), *reinterpret_cast<float*>(bytes + 0x54)};
+}
+SOS_CHEAT_SYSV void FakeMovePosition(void* movement, SosVector2 delta, const void*) {
+    ++g_game_calls;
+    g_moved.push_back(movement);
+    auto* bytes = static_cast<uint8_t*>(movement);
+    *reinterpret_cast<float*>(bytes + 0x50) += delta.x;
+    *reinterpret_cast<float*>(bytes + 0x54) += delta.y;
+}
+
 SosCheatBindings FakeBindings() {
     SosCheatBindings b{};
     b.get_game_object = FakeGameObject;
@@ -591,6 +781,25 @@ SosCheatBindings FakeBindings() {
     b.wallet_add = FakeAdd;
     b.slope_aligned = FakeSlope;
     b.string_new = FakeStringNew;
+    b.transform_of = FakeTransformOf;
+    b.parent_of = FakeParentOf;
+    b.child_count = FakeChildCount;
+    b.child_at = FakeChildAt;
+    b.object_name = FakeObjectName;
+    b.layer = FakeLayer;
+    b.instance_id = FakeInstanceId;
+    b.hit_collider = FakeHitCollider;
+    b.is_trigger = FakeIsTrigger;
+    b.enabled = FakeEnabled;
+    b.attached_rigidbody = FakeAttachedRigidbody;
+    b.body_type = FakeBodyType;
+    b.collider_bounds = FakeColliderBounds;
+    b.ignore_collision = FakeIgnoreCollision;
+    b.get_ignore_collision = FakeGetIgnoreCollision;
+    b.component_count = FakeComponentCount;
+    b.component_at = FakeComponentAt;
+    b.move_position = FakeMovePosition;
+    b.my_position_2d = FakeMyPosition2D;
     return b;
 }
 
@@ -630,7 +839,7 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
     Synthetic s;
     std::string message;
     Install(s, &s.build, &message);
-    Check(message.find("7 of 7 ready") != std::string::npos && message.find("unavailable") == std::string::npos,
+    Check(message.find("8 of 8 ready") != std::string::npos && message.find("unavailable") == std::string::npos,
           "every cheat is ready: " + message);
     Check(s.Pristine(), "installing writes nothing to the game code");
 
@@ -876,6 +1085,225 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
     Check(s.Pristine(), "every cheat Off: no residual patch");
 }
 
+void TestGateRuntime() {
+    Synthetic s;
+    Install(s, &s.build);
+    runtime_cheats_start_text("cheat_pass_through_gates=1\n");
+    Check(Toggle(cheats::Toggle::PassThroughGates) == SOS_CHEAT_ON &&
+              runtime_cheat_saved_toggle(int(cheats::Toggle::PassThroughGates)) == 1,
+          "a saved Pass Through Gates On starts the session On");
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    Check(Toggle(cheats::Toggle::PassThroughGates) == SOS_CHEAT_OFF &&
+              runtime_cheat_saved_toggle(int(cheats::Toggle::PassThroughGates)) == 1 && s.Pristine(),
+          "F10 Off is a session override and restores the original bytes");
+    runtime_cheats_start_text("");
+    Check(Toggle(cheats::Toggle::PassThroughGates) == SOS_CHEAT_OFF &&
+              runtime_cheat_saved_toggle(int(cheats::Toggle::PassThroughGates)) == 0,
+          "a session without the key starts Off");
+
+    Obj player(true, 100);
+    Obj main(false, 10), falling(false, 11);
+    Obj gate_root(false, 20, "Gate_SP1"), gate_child(false, 21, "GateBlocker_SP1"),
+        gate_child2(false, 23, "GateBlocker_SP1_Open");
+    player.At<void*>(0x90) = &main;
+    player.At<void*>(0x178) = &falling;
+    player.At<float>(0x2c) = 1.0f;
+    player.At<float>(0x50) = -1.0f;
+    main.At<float>(0x40) = -1.0f;
+    main.At<float>(0x48) = 0.2f;
+    falling.At<float>(0x40) = -1.0f;
+    falling.At<float>(0x48) = 0.2f;
+    gate_child.At<void*>(0x20) = &gate_root;
+    gate_child.At<float>(0x40) = 0.0f;
+    gate_child.At<float>(0x48) = 0.5f;
+    gate_child2.At<void*>(0x20) = &gate_root;
+    gate_child2.At<float>(0x40) = 0.0f;
+    gate_child2.At<float>(0x48) = 0.5f;
+    g_children[&gate_root] = {&gate_child, &gate_child2};
+    g_components[&gate_child] = {&gate_child};
+    g_components[&gate_child2] = {&gate_child2};
+    g_colliders[10] = &main;
+    g_colliders[11] = &falling;
+    g_colliders[21] = &gate_child;
+    g_colliders[23] = &gate_child2;
+    g_ignored.clear();
+    g_moved.clear();
+
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    Check(Toggle(cheats::Toggle::PassThroughGates) == SOS_CHEAT_ON, "Pass Through Gates On");
+    Check(!s.Pristine(), "Pass Through Gates installs its three sites");
+
+    uint8_t hit[0x40] = {};
+    *reinterpret_cast<int32_t*>(hit + 0x20) = 21;
+    *reinterpret_cast<void**>(hit + 0x30) = &player;
+    *reinterpret_cast<float*>(hit + 0x10) = -1.0f; // the gate's normal opposes the rightward stick
+    auto blocked = s.Fn<GateBlockedFn>(kGateBlockedFn);
+    Check(blocked(hit) == nullptr, "a compatible gate ahead of the player reads as no hit");
+    const auto move = s.Fn<GateMoveFn>(kGateMoveFn);
+    move(&player, {0.0f, 0.0f});
+    Check(g_ignored[{&main, &gate_child}] && g_ignored[{&falling, &gate_child}] &&
+              g_ignored[{&main, &gate_child2}] && g_ignored[{&falling, &gate_child2}],
+          "the crossing ignores both player colliders against both gate colliders");
+    Check(!g_moved.empty() && g_moved.back() == &player, "the gate hook still moves the player through MovePosition");
+
+    player.At<float>(0x50) = -0.5f;
+    main.At<float>(0x40) = -0.5f;
+    falling.At<float>(0x40) = -0.5f;
+    move(&player, {0.0f, 0.0f});
+    player.At<float>(0x50) = 0.0f;
+    main.At<float>(0x40) = 0.0f;
+    falling.At<float>(0x40) = 0.0f;
+    move(&player, {0.0f, 0.0f});
+
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    Check(Toggle(cheats::Toggle::PassThroughGates) == SOS_CHEAT_PENDING,
+          "Off during a crossing is pending, not Off");
+    Check(g_ignored[{&main, &gate_child}] && g_ignored[{&falling, &gate_child}] &&
+              g_ignored[{&main, &gate_child2}] && g_ignored[{&falling, &gate_child2}],
+          "Off during a crossing keeps the collisions ignored while the player is inside the gate");
+    Check(blocked(hit) == nullptr, "a pending crossing still reads its gate as clear to the movement states");
+    move(&player, {0.0f, 0.0f});
+    Check(Toggle(cheats::Toggle::PassThroughGates) == SOS_CHEAT_PENDING,
+          "the pending crossing is not restored inside the gate");
+    Check(g_ignored[{&main, &gate_child}] && g_ignored[{&falling, &gate_child}],
+          "the pending crossing keeps the collisions ignored inside the gate");
+
+    player.At<float>(0x50) = 1.0f;
+    main.At<float>(0x40) = 1.0f;
+    falling.At<float>(0x40) = 1.0f;
+    move(&player, {0.0f, 0.0f});
+    Check(!g_ignored[{&main, &gate_child}] && !g_ignored[{&falling, &gate_child}] &&
+              !g_ignored[{&main, &gate_child2}] && !g_ignored[{&falling, &gate_child2}],
+          "the collisions return once the player is past the gate");
+    runtime_cheats_frame();
+    Check(Toggle(cheats::Toggle::PassThroughGates) == SOS_CHEAT_OFF && s.Pristine(),
+          "the pending Off completes after the crossing, restoring the original bytes");
+
+    // A pair the game already ignored stays ignored after the cheat restores its own changes.
+    g_ignored[{&main, &gate_child}] = true;
+    player.At<float>(0x50) = -1.0f;
+    main.At<float>(0x40) = -1.0f;
+    falling.At<float>(0x40) = -1.0f;
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    blocked(hit);
+    move(&player, {0.0f, 0.0f});
+    Check(g_ignored[{&main, &gate_child}], "a pair the game already ignored is not un-ignored");
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    player.At<float>(0x50) = 2.0f;
+    main.At<float>(0x40) = 2.0f;
+    falling.At<float>(0x40) = 2.0f;
+    move(&player, {0.0f, 0.0f});
+    Check(g_ignored[{&main, &gate_child}], "the original ignore state is restored, not forced to false");
+    runtime_cheats_frame();
+    g_ignored.clear();
+
+    // A kinematic block or collider is a moving platform, not a gate.
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    Obj block(false, 22, "Blocker"), body(false, 30);
+    block.At<void*>(0x30) = &body;
+    block.At<float>(0x40) = 0.0f;
+    block.At<float>(0x48) = 0.5f;
+    g_components[&block] = {&block};
+    g_colliders[22] = &block;
+    g_body_types[&body] = 1;
+    uint8_t block_hit[0x40] = {};
+    *reinterpret_cast<int32_t*>(block_hit + 0x20) = 22;
+    *reinterpret_cast<void**>(block_hit + 0x30) = &player;
+    *reinterpret_cast<float*>(block_hit + 0x10) = -1.0f;
+    player.At<float>(0x50) = -1.0f;
+    main.At<float>(0x40) = -1.0f;
+    falling.At<float>(0x40) = -1.0f;
+    blocked(block_hit);
+    move(&player, {0.0f, 0.0f});
+    Check(g_ignored.empty(), "a kinematic block does not start a crossing");
+    block.At<void*>(0x30) = nullptr;
+    g_body_types.clear();
+
+    // WorldTransitioning gives the collisions back before the scene is torn down.
+    player.At<float>(0x50) = -1.0f;
+    main.At<float>(0x40) = -1.0f;
+    falling.At<float>(0x40) = -1.0f;
+    blocked(hit);
+    move(&player, {0.0f, 0.0f});
+    Check(g_ignored[{&main, &gate_child}], "a crossing is active before the world transition");
+    FakeString transition("WorldTransitioning");
+    s.Fn<GateLockFn>(kGateLockFn)(&player, transition.bytes, 1);
+    Check(!g_ignored[{&main, &gate_child}] && !g_ignored[{&falling, &gate_child}] &&
+              !g_ignored[{&main, &gate_child2}] && !g_ignored[{&falling, &gate_child2}],
+          "the world transition restores the collisions");
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    runtime_cheats_frame();
+    Check(Toggle(cheats::Toggle::PassThroughGates) == SOS_CHEAT_OFF && s.Pristine(),
+          "the gate is Off and original after a world transition");
+
+    // A destroyed part ends the crossing and is dropped without touching its stale pointer.
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    player.At<float>(0x50) = -1.0f;
+    main.At<float>(0x40) = -1.0f;
+    falling.At<float>(0x40) = -1.0f;
+    blocked(hit);
+    move(&player, {0.0f, 0.0f});
+    Check(g_ignored[{&main, &gate_child}], "a crossing is active before the part is destroyed");
+    g_colliders.erase(23);
+    move(&player, {0.0f, 0.0f});
+    Check(!g_ignored[{&main, &gate_child}] && !g_ignored[{&falling, &gate_child}],
+          "a destroyed part ends the crossing and the live pairs are restored");
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    runtime_cheats_frame();
+    Check(Toggle(cheats::Toggle::PassThroughGates) == SOS_CHEAT_OFF, "the gate is Off after the destroyed part");
+
+    // A stale or empty LazyPlayerPhysicsContactMap is not a PlayerPhysicsContactMap: it must never be dereferenced.
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    g_ignored.clear();
+    alignas(8) uint8_t lazy[0x40] = {}, cached[0x40] = {};
+    *reinterpret_cast<void**>(lazy + 0x18) = cached;
+    *reinterpret_cast<int32_t*>(cached + 0x20) = 4;
+    player.At<void*>(0x190) = lazy;
+    player.At<float>(0x2c) = 1.0f;
+    player.At<float>(0x50) = -1.0f;
+    main.At<float>(0x40) = -1.0f;
+    falling.At<float>(0x40) = -1.0f;
+    const size_t moved_before = g_moved.size();
+    move(&player, {0.0f, 0.0f});
+    Check(g_moved.size() == moved_before + 1 && g_ignored.find({&main, &gate_child}) == g_ignored.end(),
+          "an empty or stale contact map neither starts a crossing nor is dereferenced");
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    runtime_cheats_frame();
+    player.At<void*>(0x190) = nullptr;
+    g_ignored.clear();
+
+    // Movement Speed and Jump Height are independent hooks and can be On across the same crossing.
+    g_colliders[23] = &gate_child2;
+    runtime_cheat_cycle(int(cheats::Multiplier::MovementSpeed));
+    runtime_cheat_cycle(int(cheats::Multiplier::JumpHeight));
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    player.At<float>(0x50) = -1.0f;
+    main.At<float>(0x40) = -1.0f;
+    falling.At<float>(0x40) = -1.0f;
+    blocked(hit);
+    move(&player, {0.0f, 0.0f});
+    Check(g_ignored[{&main, &gate_child2}], "Movement Speed and Jump Height do not take the crossing away");
+    player.At<float>(0x50) = 2.0f;
+    main.At<float>(0x40) = 2.0f;
+    falling.At<float>(0x40) = 2.0f;
+    move(&player, {0.0f, 0.0f});
+    runtime_cheat_toggle(int(cheats::Toggle::PassThroughGates));
+    while (runtime_cheat_multiplier_value(int(cheats::Multiplier::MovementSpeed)) != cheats::kOff) {
+        runtime_cheat_cycle(int(cheats::Multiplier::MovementSpeed));
+    }
+    while (runtime_cheat_multiplier_value(int(cheats::Multiplier::JumpHeight)) != cheats::kOff) {
+        runtime_cheat_cycle(int(cheats::Multiplier::JumpHeight));
+    }
+    runtime_cheats_frame();
+    Check(Toggle(cheats::Toggle::PassThroughGates) == SOS_CHEAT_OFF && s.Pristine(),
+          "every cheat Off restores the original bytes");
+    g_children.clear();
+    g_components.clear();
+    g_colliders.clear();
+    g_ignored.clear();
+    g_body_types.clear();
+}
+
 void TestControllerOnRuntime() {
     Synthetic s;
     Install(s, &s.build);
@@ -1110,9 +1538,9 @@ void TestRealImage(const std::string& key, const fs::path& boot) {
     std::memcpy(copy, image.data(), size);
     char message[600] = "";
     runtime_cheats_install_build(copy, size, build, copy + stubs_at, SOS_CHEAT_STUB_BYTES, nullptr, message, sizeof(message));
-    Check(std::string(message).find("7 of 7 ready for " + key) != std::string::npos, key + ": " + message);
+    Check(std::string(message).find("8 of 8 ready for " + key) != std::string::npos, key + ": " + message);
     runtime_cheats_start_text("cheat_god_mode=1\ncheat_infinite_spirit=1\ncheat_infinite_magic=1\ncheat_damage_multiplier=6\n"
-                              "cheat_movement_speed=2\ncheat_jump_height=6\n");
+                              "cheat_movement_speed=2\ncheat_jump_height=6\ncheat_pass_through_gates=1\n");
     std::set<uint32_t> changed;
     for (uint64_t i = 0; i < size; ++i)
         if (copy[i] != image[i]) changed.insert(uint32_t(i));
@@ -1150,10 +1578,12 @@ int main(int argc, char** argv) {
     }
     TestModel();
     TestRules();
+    TestGateRules();
     TestMenu();
     TestPlacement();
     TestController();
     TestSyntheticRuntime(sandbox);
+    TestGateRuntime();
     TestControllerOnRuntime();
     TestRegisters();
     TestEngine();

@@ -237,18 +237,76 @@ def check_reveal_full_map(gate, builds, sources):
     points = sources["src/sos_reveal_map_points_sites.h"]
     gate.check(image_sizes(points) == image_sizes(source), "terrain and marker profiles use the same builds and image sizes")
 
+
+def dialogue_hook_names(source):
+    match = re.search(r"enum\s*\{([^}]*?)\bHookCount\b", source, re.S)
+    if not match:
+        return []
+    return [name.strip() for name in match.group(1).split(",") if name.strip()]
+
+
+def dialogue_entries(body):
+    entries = []
+    for match in re.finditer(r"\[(\w+)\s*\]\s*=\s*(HOOK|EPILOGUE)\(([^)]*)\)", body):
+        args = [arg.strip() for arg in match.group(3).split(",") if arg.strip()]
+        entries.append((match.group(1), match.group(2), args))
+    return entries
+
+
 def check_skip_dialogue(gate, builds, sources):
     gate.start("Skip Dialogue")
     source = sources["src/sos_skip_dialogue_sites.h"]
-    rows = {key: (int(size), re.findall(r"\[(\w+)\s*\]\s*=\s*HOOK", body))
-            for key, size, body in re.findall(r'\.key = "(CUSA\d+-[\d.]+)", \.size = (\d+)u,(.*?)(?=\.key =|\Z)',
-                                               source, re.S)}
+    required = dialogue_hook_names(sources["src/sos_skip_dialogue.c"])
+    gate.check(len(required) == 22 and len(set(required)) == 22, "Skip Dialogue source must declare its 22 hook points")
+    stub = re.search(r"SOS_SKIP_DIALOGUE_STUB_BYTES\s*\(\s*(\d+)u\s*\*\s*SOS_CHEAT_STUB_SIZE\s*\)",
+                     sources["src/sos_skip_dialogue.h"])
+    gate.check(bool(stub) and int(stub.group(1)) == len(required),
+               "src/sos_skip_dialogue.h stub space must cover every hook point")
+    rows = {}
+    for key, size, body in re.findall(r'\.key = "(CUSA\d+-[\d.]+)", \.size = (\d+)u,(.*?)(?=\.key =|\Z)', source, re.S):
+        rows[key] = (int(size), dialogue_entries(body))
     keys = {build["key"] for build in builds.values()}
     gate.same_builds(rows, keys, "Skip Dialogue profiles")
-    gate.check(len({tuple(hooks) for _, hooks in rows.values()}) == 1, "dialogue hook sets differ between builds")
-    for key, (size, hooks) in rows.items():
+    signatures = {tuple((name, kind) for name, kind, _ in entries) for _, entries in rows.values()}
+    gate.check(len(signatures) == 1, "dialogue hook sets differ between builds")
+    for key, (size, entries) in rows.items():
+        names = [name for name, _, _ in entries]
         gate.check(size == image_sizes(sources["src/sos_reveal_full_map.c"]).get(key), f"{key}: dialogue image size")
-        gate.check(len(hooks) == len(set(hooks)) == 22, f"{key}: incomplete dialogue hook set")
+        gate.check(len(names) == len(set(names)) == len(required) and set(names) == set(required),
+                   f"{key}: incomplete dialogue hook set")
+        spans = []
+        for name, kind, args in entries:
+            if len(args) < 4:
+                gate.check(False, f"{key}: {name} is not a complete hook entry")
+                continue
+            try:
+                first, last, at = int(args[0], 0), int(args[1], 0), int(args[2], 0)
+                method_hash = int(args[3], 0)
+            except ValueError:
+                gate.check(False, f"{key}: {name} has a malformed hook record")
+                continue
+            length = 5 if kind == "EPILOGUE" else len(args) - 5
+            if kind == "HOOK" and length < 1:
+                gate.check(False, f"{key}: {name} has no original instruction bytes")
+                continue
+            gate.check(first <= at < at + length <= last, f"{key}: {name} lies outside its method")
+            gate.check(at % 16 + length <= 16, f"{key}: {name} does not fit one aligned 16-byte block")
+            gate.check(method_hash != 0, f"{key}: {name} has no method fingerprint")
+            if name == "UpdateReturn":
+                gate.check(kind == "EPILOGUE", f"{key}: UpdateReturn must be the epilogue")
+            else:
+                gate.check(kind == "HOOK", f"{key}: {name} must be a hook")
+            spans.append((at, at + length, name))
+        spans.sort()
+        for (b1, e1, k1), (b2, e2, k2) in zip(spans, spans[1:]):
+            gate.check(b2 >= e1, f"{key}: {k1} overlaps {k2}")
+        by_name = {name: (kind, args) for name, kind, args in entries}
+        if "Update" in by_name and "UpdateReturn" in by_name:
+            hook = by_name["Update"][1]
+            epilogue = by_name["UpdateReturn"][1]
+            gate.check(hook[:2] + hook[3:4] == epilogue[:2] + epilogue[3:4],
+                       f"{key}: UpdateReturn is not in Update's method")
+            gate.check(int(epilogue[2], 0) != int(hook[2], 0), f"{key}: UpdateReturn is the Update hook site")
 
 
 def cpu_compat_tables(text):
@@ -390,7 +448,7 @@ def check_cheats(gate, builds, sources):
     keys = {b["key"] for b in builds.values()}
     rows = cheat_site_rows(sources["src/sos_cheat_sites.h"])
     gate.same_builds(set(rows), keys, "src/sos_cheat_sites.h tables")
-    gate.check(all(len(r) == 8 for r in rows.values()), "src/sos_cheat_sites.h: every build needs its 8 cheat sites")
+    gate.check(all(len(r) == 11 for r in rows.values()), "src/sos_cheat_sites.h: every build needs its 11 cheat sites")
     gate.check(len({tuple(r) for r in rows.values()}) <= 1, "src/sos_cheat_sites.h: the site instructions differ in length between builds")
     dispatch = set(re.findall(r"&kCheatBuild_(\d+)_(\d+)", sources["src/sos_cheat_patch.c"]))
     gate.same_builds({f"{TITLE}-{a}.{b}" for a, b in dispatch}, keys, "src/sos_cheat_patch.c build table")
@@ -615,7 +673,8 @@ def check_crash_path(gate, builds, load=load_image):
 def read_sources():
     sources = {path: read(path) for path in (
         "src/game_build.h", "launcher/game_profile.cpp", "src/sos_skip_intro.c", "src/sos_hermes_unlock.c", "src/sos_pit_unlock.c",
-        "src/sos_reveal_full_map.c", "src/sos_reveal_map_points_sites.h", "src/sos_skip_dialogue_sites.h",
+        "src/sos_reveal_full_map.c", "src/sos_reveal_map_points_sites.h", "src/sos_skip_dialogue.c",
+        "src/sos_skip_dialogue.h", "src/sos_skip_dialogue_sites.h",
         "launcher/controller_prompts.c", "launcher/controller_prompts_sites.h", "launcher/prompt_dialog.c", "launcher/prompt_dialog_sites.h",
         "launcher/image_glyphs.c", "launcher/image_glyphs_sites.h",
         "src/sos_exit_game.c", "src/sos_exit_game_sites.h", "launcher/sos_resolution_sites.h", "scripts/build_evidence.py", "scripts/il2cpp_index.py",
@@ -690,6 +749,9 @@ def self_test():
     expect_failure("1.01 has fewer CPU compatibility sites", mutate=lambda s: s.update({"src/cpu_compat_sites.inc": re.sub(r'("CUSA57767-1\.01".*?, )(\d+)\}', lambda m: m.group(1) + str(int(m.group(2)) - 1) + "}", s["src/cpu_compat_sites.inc"])}))
     expect_failure("1.01 missing from the generated resolution sites", mutate=lambda s: s.update({"launcher/sos_resolution_sites.h": s["launcher/sos_resolution_sites.h"].replace("SOS_SET_RESOLUTION_SITES_1_01", "SOS_SET_RESOLUTION_SITES_X")}))
     expect_failure("the resolution table of 1.01 differs", mutate=lambda s: s.update({"launcher/game_profile.cpp": re.sub(r'(\.version = "1\.01".*?\.resolution_sites = )kResolutionSites', r"\1kOtherSites", s["launcher/game_profile.cpp"], count=1, flags=re.S)}))
+    expect_failure("Skip Dialogue loses its Update epilogue", mutate=lambda s: s.update({"src/sos_skip_dialogue_sites.h": re.sub(r".*\[UpdateReturn\s*\].*\n", "", s["src/sos_skip_dialogue_sites.h"])}))
+    expect_failure("Skip Dialogue has a duplicate hook name", mutate=lambda s: s.update({"src/sos_skip_dialogue_sites.h": re.sub(r"\[Finish\s*\]", "[Close]", s["src/sos_skip_dialogue_sites.h"])}))
+    expect_failure("Skip Dialogue has an epilogue outside its method", mutate=lambda s: s.update({"src/sos_skip_dialogue_sites.h": re.sub(r"(\[UpdateReturn\s*\].*?EPILOGUE\([^,]+, [^,]+, )0x[0-9a-f]+", r"\g<1>0x1000", s["src/sos_skip_dialogue_sites.h"])}))
 
     good = _synthetic_avplayer()
     results.append(("the AvPlayer analysis accepts the intro's setup", all(avplayer_facts(good, 0x100, 0x200).values())))

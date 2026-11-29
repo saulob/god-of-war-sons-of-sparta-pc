@@ -33,7 +33,7 @@ constexpr MenuRow MultiplierRow(Multiplier multiplier) {
 }
 constexpr MenuRow ActionRow(Action action) { return {RowKind::Action, Info(action).label, {}, {}, action}; }
 
-inline constexpr std::array<MenuRow, 12> kMenuRows = {
+inline constexpr std::array<MenuRow, 13> kMenuRows = {
     HeadingRow("PLAYER"),
     ToggleRow(Toggle::GodMode),
     ToggleRow(Toggle::InfiniteSpirit),
@@ -43,6 +43,7 @@ inline constexpr std::array<MenuRow, 12> kMenuRows = {
     HeadingRow("MOVEMENT"),
     MultiplierRow(Multiplier::MovementSpeed),
     MultiplierRow(Multiplier::JumpHeight),
+    ToggleRow(Toggle::PassThroughGates),
     HeadingRow("ITEMS"),
     ActionRow(Action::AddBloodOrbs),
     ActionRow(Action::AddUpgradeMaterials),

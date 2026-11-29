@@ -23,6 +23,10 @@ typedef struct {
     float x, y;
 } SosVector2;
 
+typedef struct {
+    float center_x, center_y, center_z, extent_x, extent_y, extent_z;
+} SosBounds;
+
 /* The game functions the handlers call. Resolved from the verified image; tests supply their own. */
 typedef struct {
     void *(SOS_CHEAT_SYSV *get_game_object)(void *component, const void *method);
@@ -35,6 +39,25 @@ typedef struct {
     void(SOS_CHEAT_SYSV *wallet_add)(void *wallet, void *item, int64_t count, SosNullableBool hide, const void *method);
     SosVector2(SOS_CHEAT_SYSV *slope_aligned)(void *movement, SosVector2 delta, const void *method);
     void *(SOS_CHEAT_SYSV *string_new)(const char *text);
+    void *(SOS_CHEAT_SYSV *transform_of)(void *component, const void *method);
+    void *(SOS_CHEAT_SYSV *parent_of)(void *transform, const void *method);
+    int32_t(SOS_CHEAT_SYSV *child_count)(void *transform, const void *method);
+    void *(SOS_CHEAT_SYSV *child_at)(void *transform, int32_t index, const void *method);
+    void *(SOS_CHEAT_SYSV *object_name)(void *object, const void *method);
+    int32_t(SOS_CHEAT_SYSV *layer)(void *game_object, const void *method);
+    int32_t(SOS_CHEAT_SYSV *instance_id)(void *object, const void *method);
+    void *(SOS_CHEAT_SYSV *hit_collider)(void *hit, const void *method);
+    uint8_t(SOS_CHEAT_SYSV *is_trigger)(void *collider, const void *method);
+    uint8_t(SOS_CHEAT_SYSV *enabled)(void *behaviour, const void *method);
+    void *(SOS_CHEAT_SYSV *attached_rigidbody)(void *collider, const void *method);
+    int32_t(SOS_CHEAT_SYSV *body_type)(void *body, const void *method);
+    SosBounds(SOS_CHEAT_SYSV *collider_bounds)(void *collider, const void *method);
+    void(SOS_CHEAT_SYSV *ignore_collision)(void *collider, void *other, uint8_t ignore, const void *method);
+    uint8_t(SOS_CHEAT_SYSV *get_ignore_collision)(void *collider, void *other, const void *method);
+    int32_t(SOS_CHEAT_SYSV *component_count)(void *game_object, const void *method);
+    void *(SOS_CHEAT_SYSV *component_at)(void *game_object, int32_t index, const void *method);
+    void(SOS_CHEAT_SYSV *move_position)(void *movement, SosVector2 delta, const void *method);
+    SosVector2(SOS_CHEAT_SYSV *my_position_2d)(void *movement, const void *method);
 } SosCheatBindings;
 
 /* Before the image is made executable: verifies each cheat's sites and functions on the image of `build_key` and builds

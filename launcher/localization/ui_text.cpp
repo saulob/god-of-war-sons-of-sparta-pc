@@ -15,6 +15,9 @@ const char* Translation(std::string_view text) {
     if (text == kRevealFullMapLabel) return "Revelar mapa completo";
     if (text == kRevealFullMapHelp)
         return "Revela áreas não exploradas e marcadores do mapa, incluindo pontos de salvamento e templos, sem alterar seu progresso de exploração";
+    if (text == "Pass Through Gates") return "Atravessar portões";
+    if (text == "Pass through closed gates and supported barriers without disabling normal world collisions")
+        return "Atravesse portões fechados e barreiras compatíveis sem desativar as colisões normais do cenário";
     return nullptr;
 }
 

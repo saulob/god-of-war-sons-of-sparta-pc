@@ -1,6 +1,6 @@
 # Cheats
 
-Six cheats and two item actions for CUSA57767 1.00 and 1.01. Every cheat is Off by default, including after an upgrade of
+Seven cheats and two item actions for CUSA57767 1.00 and 1.01. Every cheat is Off by default, including after an upgrade of
 the port: a missing key in the settings file means Off.
 
 **Reveal Full Map** is a **Gameplay** option read at startup. Its visual changes are independent of the F10 menu and
@@ -18,6 +18,7 @@ includes temporary 10× fast-forward for supported cinematic timelines. See [Ski
 | COMBAT | Damage Multiplier | Off, 2x, 4x, 6x | `cheat_damage_multiplier` (1, 2, 4, 6) |
 | MOVEMENT | Movement Speed | Off, 2x | `cheat_movement_speed` (1, 2) |
 | MOVEMENT | Jump Height | Off, 2x, 4x, 6x | `cheat_jump_height` (1, 2, 4, 6) |
+| MOVEMENT | Pass Through Gates | Off / On | `cheat_pass_through_gates` |
 | ITEMS | Add 1000 Blood Orbs | F10 action | none |
 | ITEMS | Add 10 Upgrade Materials | F10 action | none |
 
@@ -53,6 +54,7 @@ and trophies are not blocked.
 | Part | File |
 | --- | --- |
 | The list, keys, labels, choices, saved-value parser, session layer and the rules each hook applies | `src/sos_cheats.h` |
+| Gate/barrier name families and crossing geometry (pure rules) | `src/sos_gate_pass.h` |
 | The F10 menu model (rows, headings, selection) | `src/sos_cheat_menu.h` |
 | One-instruction detours: verification, stubs, atomic install and restore | `src/sos_cheat_patch.c`, `.h` |
 | The site tables of both builds, generated | `src/sos_cheat_sites.h` by `scripts/cheat_sites.py generate` |
@@ -65,8 +67,8 @@ The loader verifies every site and game function and builds the stubs before the
 
 ## Patches
 
-A cheat changes the game's code only while it is On. Each site is one game instruction (5 to 7 bytes) inside one aligned
-16-byte block. Turning a cheat On replaces it with `jmp rel32` to its stub; Off writes the original bytes back. Each write is
+A cheat changes the game's code only while it is On. Each site is one game instruction (5 to 8 bytes) inside one aligned
+16-byte block, so no thread can be executing in the middle of the bytes being replaced. Turning a cheat On replaces it with `jmp rel32` to its stub; Off writes the original bytes back. Each write is
 a single locked `cmpxchg16b` of that block that also checks the block still holds the bytes of the other state, so another
 thread executing the code sees either the original instruction or the jump, never a mix, and bytes that are neither ours nor
 the game's are never overwritten. A thread inside a stub always returns to the instruction after the site, which is the
@@ -105,6 +107,9 @@ Nothing from the PS5 port's offsets was reused: the PS4 builds have a different 
 | Damage | `Hittable::ExecuteHitEvent` | `0x475e126` | `0x47625c6` | `call [rax+0x178]`: `hitConfig.damageModule.ApplyModule(eventModuleArgs)` | multiplies the config's damage for this call, restores it |
 | Movement | `PlayerMovement::TickPseudoPhysics` | `0x490aca6` | `0x49114d6` | `call GetSlopeAlignedVersionOfMovementDelta` with `deltaFromMovementInputsThisFrame` | the player's input delta times 2 |
 | Jump | `MoveStateJump.<DelayStartJumping>d__27::MoveNext` | `0x48feea3` | `0x49056d3` | the instruction after `call GetJumpAngleAsForwardDirectionVector` (no branch reaches it) | the player's upward direction times sqrt(factor) |
+| Gate movement | `PlayerMovement::TickPseudoPhysics` | `0x490b0cb` | `0x49118fb` | `call CharacterMovement::MovePosition(delta)` | ticks the crossing, then calls MovePosition itself |
+| Gate blocked | `BooleanEvaluator_CollisionBlockedAhead::EvaluateFilter` | `0x4fa2c18` | `0x4faad78` | the first `call RaycastHit2D.get_collider` | a compatible gate reads as no collider for the moving player |
+| Gate lifecycle | `CharacterMovement::SetPhysicsLockState` | `0x48ea560` | `0x48f0d90` | `cmpq $0, 0x118(%rbx)` (one instruction; movement, lock and flag are in rbx/r14/r15d) | forgets gate IDs on `WorldTransitioning` |
 | Item actions | `PlayerController::Update` (empty) | `0x40c5610` | `0x40c9ab0` | `ret` and its padding | runs a queued action on player 1's controller |
 
 `HitBasedVitals::OffsetHp` ends in a jump to `Vitals::OffsetHp`, so the one site covers both.
@@ -139,6 +144,53 @@ coroutine is the same as the PS5 one here (the same call, the same `forwardAdjus
 so the same rule applies. Downward impulses and other characters are unchanged; scripted launches do not go through the
 coroutine.
 
+**Pass Through Gates** is not a global NoClip. While it is On, the game's own `CollisionBlockedAhead` evaluation reads a
+gate the player is pushing into as clear, and the player's two colliders (main and falling) ignore only the colliders of
+that one named gate family; the normal movement code then walks the player through it. The gate's logical state is never
+changed: it is not opened, its events do not run, no quest, key, puzzle, flag or save is touched, and the area is not marked
+as discovered. Floors, walls, ceilings, platforms, ladders, terrain, enemies and every object that is not in a supported
+family keep their collisions.
+
+The PS4 gate prefab puts the visual gate under `Gate(Animated)` and the closed blocker's `BoxCollider2D` on
+`GateBlocker_SP1`, a direct child of `Gate_SP1` (layer 0, no `Rigidbody2D`, next to the open variant
+`GateBlocker_SP1_Open`). The scene object `AgogeGate` is the Agoge visual root, not the blocking collider.
+
+The PS4 `LazyPlayerPhysicsContactMap` stores cached coverage floats, not a `PlayerPhysicsContactMap`; the port does not
+read its edges. A crossing starts only from the collider the game's own `CollisionBlockedAhead` evaluated, which is the
+same gate the player is pushing into. An empty or absent contact map is therefore harmless and never dereferenced.
+
+Eligible names are decided by whole words on the collider's object and its ancestors, in the same order as the PS5 port:
+`Gate`/`Gates`, then `Barrier`/`Barriers`, then `Block`/`Blocks`/`Blocking`/`*blocker`, then `Collider`/`Colliders` only on a
+parent named nothing else. A collider word is not enough under a container such as `Sparta_colliders`; walls, ceilings,
+floors, ramps, ground, hazards, volumes, anything with `dropthrough` or `collision` in the name, non-default layers, and
+kinematic blocks/colliders (moving platforms) are refused. All solid, enabled colliders of the chosen root and its direct
+children are part of the crossing, up to eight.
+
+Each player-collider/member pair is recorded before it changes, so a pair the game already ignored stays ignored and a pair
+that was solid is made solid again. The restore happens when the player's horizontal span is clearly past the gate, when
+the player walks away from it, or when the tick gap, teleport, destroyed collider or `WorldTransitioning` physics lock says
+the crossing is over. Objects are kept as instance IDs and resolved again through `RaycastHit2D.get_collider` at each use, so
+a destroyed collider or a scene change never dereferences stale pointers; `WorldTransitioning` also clears the name
+decisions, because instance IDs may name other objects in the next scene.
+
+Turning the cheat Off during a crossing stops new crossings immediately but keeps the current one alive: the collisions are
+released only when the player is no longer inside the gate, and the F10 row and the launcher state show **Pending** until
+that happens. Turning it back On during that time resumes the crossing. A restore that fails is shown as **Failed**, never
+Off. The restart, load, fast travel, teleport, death, respawn and main-menu paths either reach the physics-lock observer
+(world transition), the stale-tick guard or the invalid-collider guard.
+
+In co-op the same rule applies to every GameObject that the game's own `Utilities.PawnUtils.IsPlayer` reports as a player:
+the primary player is followed, and a second player's crossing is independent (a different movement component waits for the
+first crossing to go stale or end, as in the PS5 port). Enemies, NPCs and AI-controlled objects are never eligible.
+Gameplay validation of both co-op players in every mode was not possible headlessly: Campaign, Erebus, Hermes and The Pit
+use the same component and the same evaluator, but the co-op cases need a manual session.
+
+Crossing gates out of the order the game expects can let the player reach areas before their normal progression. The cheat
+does not modify progression flags, saves, trophies or discovered areas, but the game may react to the player entering such
+an area; no guarantee is made that every skipped path behaves like the intended one. A closed gate whose object is not named
+with one of the families above, or whose collider is a trigger, a kinematic body, on another layer, or part of a
+`dropthrough`/`collision` hierarchy, is not supported.
+
 **Add 1000 Blood Orbs** and **Add 10 Upgrade Materials**: a press queues the action and hooks the empty
 `PlayerController.Update`; the game thread runs it on player 1's controller (`get_PlayerIndex` 0), then the hook is removed.
 It finds the player's pawn and wallet (`Controller.GetPawnObject`, `PlayerRuntimeDataUtils.TryGetWallet(GameObject)`),
@@ -172,12 +224,17 @@ player and on an enemy, grey health, spirit, magic, every damage factor with ene
 infinity hits and the restored config, movement, jump factors, the item actions with player 2, a missing player, a missing
 item, a full count, Busy and a timeout), every register, the flags and the red zone kept across a hook, Failed restores,
 refusals (changed byte, changed method, wrong RVA, other build, unknown build) with nothing written, and the settings file
-untouched by F10. On each real boot image every site and function verifies, a changed byte, a wrong RVA and the other
-build's table are refused, and with every cheat On only the site bytes differ while every cheat Off is the image byte for
-byte. `scripts/cheat_sites.py check` compares the header with both boot images; it and the test report `NO DATA` for a build
-without a local image instead of failing. The menu tests place it below the frame counter at several scales, drive every
-row with the D-pad, the left stick and A/Cross through the runtime (each press acts once, a held direction repeats at the
-set rate), close it with B/Circle and check the release gate, also with a controller unplugged. 37 mutated copies must fail. The build parity gate registers the tables.
+untouched by F10. Pass Through Gates is exercised through its three real stubs: a compatible gate moves the player
+(synthetic name families, collider traversal and instance IDs), a kinematic block and a wall are refused, multiple gate
+colliders and the original ignore state are recorded and restored, Off during a crossing stays pending while the player is
+inside, past the gate restores, a destroyed part and a `WorldTransitioning` lock end the crossing, and Movement Speed and
+Jump Height stay independent. On each real boot image every site and function verifies, a changed byte, a wrong RVA and the
+other build's table are refused, and with every cheat On only the site bytes differ while every cheat Off is the image
+byte for byte. `scripts/cheat_sites.py check` compares the header with both boot images; it and the test report `NO DATA`
+for a build without a local image instead of failing. The menu tests place it below the frame counter at several scales,
+drive every row with the D-pad, the left stick and A/Cross through the runtime (each press acts once, a held direction
+repeats at the set rate), close it with B/Circle and check the release gate, also with a controller unplugged. 41 mutated
+copies must fail. The build parity gate registers the tables.
 
 ## Not covered
 
@@ -185,5 +242,8 @@ What the game does around the hooks was read statically, not observed: whether e
 `OffsetHp` (scripted kills, instant-death pits and resets may set HP directly), whether the movement states use the input
 delta for everything the player steers (ledge, wall and aerial states), the feel of 6x jumps against ceilings and level
 geometry, whether materials should include other `loot_*` items the PS4 vendors use, and whether the red-zone or CPU
-compatibility passes leave every site in place on every host (if not, the log names the cheat as Unavailable). These are
-what the real game test should watch.
+compatibility passes leave every site in place on every host (if not, the log names the cheat as Unavailable). Pass Through
+Gates was validated on synthetic Unity objects, not in a live scene: which real gates near the start of the campaign expose
+one of the supported names, how a gate's colliders and its animation behave while the player is inside, whether The Pit's
+local co-op lets both players cross at once, and how the game reacts to reaching an area out of order need the manual test.
+These are what the real game test should watch.

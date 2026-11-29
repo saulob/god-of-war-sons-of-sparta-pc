@@ -14,8 +14,8 @@
 
 namespace sos::cheats {
 
-enum class Toggle : uint8_t { GodMode, InfiniteSpirit, InfiniteMagic };
-inline constexpr size_t kToggleCount = 3;
+enum class Toggle : uint8_t { GodMode, InfiniteSpirit, InfiniteMagic, PassThroughGates };
+inline constexpr size_t kToggleCount = 4;
 
 enum class Multiplier : uint8_t { Damage, MovementSpeed, JumpHeight };
 inline constexpr size_t kMultiplierCount = 3;
@@ -38,6 +38,8 @@ inline constexpr ToggleInfo kToggles[] = {
     {Toggle::GodMode, "cheat_god_mode", "God Mode", "Keeps the player's health full; damage and grey health take nothing"},
     {Toggle::InfiniteSpirit, "cheat_infinite_spirit", "Infinite Spartan Spirit", "Keeps the player's Spartan Spirit full"},
     {Toggle::InfiniteMagic, "cheat_infinite_magic", "Infinite Magic", "Keeps the player's magic full"},
+    {Toggle::PassThroughGates, "cheat_pass_through_gates", "Pass Through Gates",
+     "Pass through closed gates and supported barriers without disabling normal world collisions"},
 };
 static_assert(std::size(kToggles) == kToggleCount);
 
@@ -195,6 +197,8 @@ constexpr Saved ParseSaved(std::string_view text) {
 // and a cheat changed back follows the launcher again.
 class Session {
 public:
+    Session() { Reset(); }
+
     bool Effective(Toggle toggle, const Saved& saved) const {
         const int state = toggles_[Index(toggle)].load(std::memory_order_relaxed);
         return state == kFollowsSaved ? saved.toggles[Index(toggle)] : state == kOn;
@@ -243,8 +247,9 @@ private:
     static constexpr int kFollowsSaved = -1;
     static constexpr int kOffState = 0;
     static constexpr int kOn = 1;
-    std::array<std::atomic<int>, kToggleCount> toggles_{kFollowsSaved, kFollowsSaved, kFollowsSaved};
-    std::array<std::atomic<int>, kMultiplierCount> multipliers_{kFollowsSaved, kFollowsSaved, kFollowsSaved};
+
+    std::array<std::atomic<int>, kToggleCount> toggles_{};
+    std::array<std::atomic<int>, kMultiplierCount> multipliers_{};
 };
 
 // God Mode: the green bar is current minus grey health, so both stay full; a change that would shrink it is dropped.

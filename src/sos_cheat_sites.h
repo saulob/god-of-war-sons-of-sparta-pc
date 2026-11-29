@@ -14,6 +14,9 @@ static const SosCheatBuild kCheatBuild_1_00 = {
         {0x475e126u, 6, 6, -1, 0, {0xff, 0x90, 0x78, 0x01, 0x00, 0x00}, {0x475dff0u, 0x475ee10u}, 0xbee9437804921b61ull}, /* damage */
         {0x490aca6u, 5, 5, -1, 1, {0xe8, 0xb5, 0x0e, 0xfe, 0xff}, {0x490ab20u, 0x490b170u}, 0x30f08c0c12912f23ull}, /* movement */
         {0x48feea3u, 7, 7, 2, 0, {0x80, 0x3d, 0x29, 0x82, 0x72, 0x05, 0x00}, {0x48fe870u, 0x48ff190u}, 0x2b20044a5cb2937eull}, /* jump */
+        {0x490b0cbu, 5, 5, -1, 1, {0xe8, 0xa0, 0x18, 0xfe, 0xff}, {0x490ab20u, 0x490b170u}, 0x30f08c0c12912f23ull}, /* gate_move */
+        {0x4fa2c18u, 5, 5, -1, 1, {0xe8, 0x53, 0x5e, 0x1f, 0x04}, {0x4fa27e0u, 0x4fa2dd0u}, 0xbc60db2c1eaedfe1ull}, /* gate_blocked */
+        {0x48ea560u, 8, 8, -1, 0, {0x48, 0x83, 0xbb, 0x18, 0x01, 0x00, 0x00, 0x00}, {0x48ea540u, 0x48ea8d0u}, 0x121b5323a0bd6cc3ull}, /* gate_lock */
         {0x40c5610u, 5, 1, -1, 0, {0xc3, 0x00, 0x00, 0x00, 0x00}, {0x40c5610u, 0x40c5620u}, 0x15ae8b8fc3e6ad66ull}, /* wallet_tick */
     },
     {
@@ -27,6 +30,25 @@ static const SosCheatBuild kCheatBuild_1_00 = {
         {0x4b5e060u, 0x4b5e0d0u, 0x30fadcf9b7133fd6ull}, /* wallet_add */
         {0x48ebb60u, 0x48ebec0u, 0xf1275115816c0a00ull}, /* slope_aligned */
         {0x48fd0f0u, 0x48fd5e0u, 0xfae076fb569bed33ull}, /* jump_angle */
+        {0x90b9b00u, 0x90b9b60u, 0x0af40251271ee707ull}, /* transform_of */
+        {0x90d15c0u, 0x90d1620u, 0xc13f6195245f7673ull}, /* parent_of */
+        {0x90d6de0u, 0x90d6e40u, 0xbd33cbf008d2c5bdull}, /* child_count */
+        {0x90d76e0u, 0x90d7740u, 0x523b389a414ce302ull}, /* child_at */
+        {0x90c4ae0u, 0x90c4b90u, 0xe4e36df26e95a474ull}, /* object_name */
+        {0x90be1d0u, 0x90be230u, 0xe8a73829203c48a8ull}, /* layer */
+        {0x90c4420u, 0x90c4550u, 0xa7b2f120ecfe3612ull}, /* instance_id */
+        {0x9198a70u, 0x9198b80u, 0x0c19530cc65e7b96ull}, /* hit_collider */
+        {0x919ee10u, 0x919ee70u, 0x2b218337b7918e84ull}, /* is_trigger */
+        {0x90b8700u, 0x90b8760u, 0xc011b5f780559cc9ull}, /* enabled */
+        {0x9198ed0u, 0x9198f30u, 0x60a19d1999d7d14dull}, /* attached_rigidbody */
+        {0x919acf0u, 0x919ad50u, 0xcfb9e09497ef5537ull}, /* body_type */
+        {0x919f690u, 0x919f740u, 0x4c2c7f3be54fcfa6ull}, /* collider_bounds */
+        {0x9182ea0u, 0x9182f10u, 0x09a196ea076dda24ull}, /* ignore_collision */
+        {0x9182f10u, 0x9182f70u, 0x23fc7aba472f2928ull}, /* get_ignore_collision */
+        {0x90bdf60u, 0x90bdfc0u, 0x232ebe5e009da66full}, /* component_count */
+        {0x90be020u, 0x90be110u, 0x9328b313c3f4dedfull}, /* component_at */
+        {0x48ec970u, 0x48ecd00u, 0xba85623a66c5fd39ull}, /* move_position */
+        {0x48ee4b0u, 0x48ee760u, 0x2b6ef93fe9f1611aull}, /* my_position_2d */
     },
     0x2a001c0u, 0x789f0e4a0fd6d50cull,
 };
@@ -41,6 +63,9 @@ static const SosCheatBuild kCheatBuild_1_01 = {
         {0x47625c6u, 6, 6, -1, 0, {0xff, 0x90, 0x78, 0x01, 0x00, 0x00}, {0x4762490u, 0x47632b0u}, 0x56074f600adbd52eull}, /* damage */
         {0x49114d6u, 5, 5, -1, 1, {0xe8, 0xb5, 0x0e, 0xfe, 0xff}, {0x4911350u, 0x49119a0u}, 0xb2e2f039657fbeeaull}, /* movement */
         {0x49056d3u, 7, 7, 2, 0, {0x80, 0x3d, 0x01, 0x1f, 0x72, 0x05, 0x00}, {0x49050a0u, 0x49059c0u}, 0x4a4e081d99b07e46ull}, /* jump */
+        {0x49118fbu, 5, 5, -1, 1, {0xe8, 0xa0, 0x18, 0xfe, 0xff}, {0x4911350u, 0x49119a0u}, 0xb2e2f039657fbeeaull}, /* gate_move */
+        {0x4faad78u, 5, 5, -1, 1, {0xe8, 0xd3, 0x51, 0x20, 0x04}, {0x4faa940u, 0x4faaf30u}, 0xf66753cb1445fee1ull}, /* gate_blocked */
+        {0x48f0d90u, 8, 8, -1, 0, {0x48, 0x83, 0xbb, 0x18, 0x01, 0x00, 0x00, 0x00}, {0x48f0d70u, 0x48f1100u}, 0xc796aa9f1ee2964aull}, /* gate_lock */
         {0x40c9ab0u, 5, 1, -1, 0, {0xc3, 0x00, 0x00, 0x00, 0x00}, {0x40c9ab0u, 0x40c9ac0u}, 0x15ae8b8fc3e6ad66ull}, /* wallet_tick */
     },
     {
@@ -54,6 +79,25 @@ static const SosCheatBuild kCheatBuild_1_01 = {
         {0x4b64a80u, 0x4b64af0u, 0xa0c2e14ab25a53a6ull}, /* wallet_add */
         {0x48f2390u, 0x48f26f0u, 0xb65974257d5a2f30ull}, /* slope_aligned */
         {0x4903920u, 0x4903e10u, 0x84d4ff45807b2574ull}, /* jump_angle */
+        {0x90d0fe0u, 0x90d1040u, 0xb0c4d51cac208b97ull}, /* transform_of */
+        {0x90e8aa0u, 0x90e8b00u, 0x940f0efaec182252ull}, /* parent_of */
+        {0x90ee2c0u, 0x90ee320u, 0x7cc62353974d9dbaull}, /* child_count */
+        {0x90eebc0u, 0x90eec20u, 0xf62beb32c8101d28ull}, /* child_at */
+        {0x90dbfc0u, 0x90dc070u, 0xb356e8b65530a6baull}, /* object_name */
+        {0x90d56b0u, 0x90d5710u, 0x73cf58f939a7b2b0ull}, /* layer */
+        {0x90db900u, 0x90dba30u, 0xf2074ff6a759a0ddull}, /* instance_id */
+        {0x91aff50u, 0x91b0060u, 0xd152112c0f588858ull}, /* hit_collider */
+        {0x91b62f0u, 0x91b6350u, 0x40adb0f9f2d03273ull}, /* is_trigger */
+        {0x90cfbe0u, 0x90cfc40u, 0x76086247690e8438ull}, /* enabled */
+        {0x91b03b0u, 0x91b0410u, 0x4f99d566cde8ff97ull}, /* attached_rigidbody */
+        {0x91b21d0u, 0x91b2230u, 0xb42741a1727aaeddull}, /* body_type */
+        {0x91b6b70u, 0x91b6c20u, 0x6eee226a0edd4e71ull}, /* collider_bounds */
+        {0x919a380u, 0x919a3f0u, 0xcc3e8e5ef0c0e1e5ull}, /* ignore_collision */
+        {0x919a3f0u, 0x919a450u, 0x880083abdae97356ull}, /* get_ignore_collision */
+        {0x90d5440u, 0x90d54a0u, 0x9cd4c7322415b0f6ull}, /* component_count */
+        {0x90d5500u, 0x90d55f0u, 0xb1b0afb8c50ae8abull}, /* component_at */
+        {0x48f31a0u, 0x48f3530u, 0xdf34c09a24f8b03eull}, /* move_position */
+        {0x48f4ce0u, 0x48f4f90u, 0x2c6ac72e0c988ca7ull}, /* my_position_2d */
     },
     0x2a005d0u, 0x84deede30a8cb809ull,
 };

@@ -64,7 +64,8 @@ function Get-ContractFailures([hashtable]$Text) {
     $launcher = $Text['launcher']
     $page = [regex]::Match($launcher, 'void PageCheats\(trg::Ui& ui\) \{[\s\S]*?\n    \}').Value
     $order = @('ui.Heading("PLAYER")', 'Toggle::GodMode', 'Toggle::InfiniteSpirit', 'Toggle::InfiniteMagic', 'ui.Heading("COMBAT")', 'Multiplier::Damage',
-               'ui.Heading("MOVEMENT")', 'Multiplier::MovementSpeed', 'Multiplier::JumpHeight', 'ImGui::EndDisabled()', 'ui.Heading("ITEMS")', 'kActionsHelp')
+               'ui.Heading("MOVEMENT")', 'Multiplier::MovementSpeed', 'Multiplier::JumpHeight', 'cheats::Toggle::PassThroughGates', 'ImGui::EndDisabled()',
+               'ui.Heading("ITEMS")', 'kActionsHelp')
     $last = -1
     foreach ($token in $order) {
         $at = $page.IndexOf($token)
@@ -75,8 +76,17 @@ function Get-ContractFailures([hashtable]$Text) {
     if ($Text['options'] -notmatch 'PageId::kGameplay, PageId::kCheats,') { $failures.Add('the Cheats page follows Gameplay in the sidebar') }
     if ($Text['icons'] -notmatch '\{PageId::kCheats, "cheats\.svg"') { $failures.Add('the Cheats page has its sidebar icon') }
     $settings = $Text['settings']
-    foreach ($i in 0..2) { if ($settings -notmatch "\{cheats::kToggles\[$i\]\.key, `"0`"\}") { $failures.Add("saved toggle $i defaults to Off") } }
+    foreach ($i in 0..3) { if ($settings -notmatch "\{cheats::kToggles\[$i\]\.key, `"0`"\}") { $failures.Add("saved toggle $i defaults to Off") } }
     foreach ($i in 0..2) { if ($settings -notmatch "\{cheats::kMultipliers\[$i\]\.key, `"1`"\}") { $failures.Add("saved multiplier $i defaults to Off") } }
+    if ($Text['model'] -notmatch 'cheat_pass_through_gates' -or $Text['model'] -notmatch 'Pass through closed gates and supported barriers') { $failures.Add('Pass Through Gates has its saved key and description') }
+    if ($Text['menu'] -notmatch 'MultiplierRow\(Multiplier::JumpHeight\),\s*ToggleRow\(Toggle::PassThroughGates\)') { $failures.Add('Pass Through Gates follows Jump Height in the F10 menu') }
+    if ($Text['runtime'] -notmatch 'SOS_CHEAT_SITE_GATE_MOVE' -or $Text['runtime'] -notmatch 'SOS_CHEAT_SITE_GATE_BLOCKED' -or $Text['runtime'] -notmatch 'SOS_CHEAT_SITE_GATE_LOCK') { $failures.Add('Pass Through Gates installs its three sites together') }
+    if ($Text['runtime'] -notmatch 'id == kGate' -or $Text['runtime'] -notmatch 'GateCrossingOpen\(\)' -or $Text['runtime'] -notmatch 'disable pending') { $failures.Add('Off during a crossing waits for the player to leave the gate') }
+    if ($Text['runtime'] -notmatch 'game\.ignore_collision' -or $Text['runtime'] -notmatch 'original\[p\]\[m\]') { $failures.Add('the crossing records and restores each pair') }
+    if ($Text['ui'] -notmatch 'Pass Through Gates"\) return "Atravessar port' -or
+        $Text['ui'] -notmatch 'Pass through closed gates and supported barriers' -or $Text['ui'] -notmatch 'Atravesse port') {
+        $failures.Add('Pass Through Gates has its Brazilian Portuguese name and description')
+    }
     if ($overlay -notmatch 'case SDL_GAMEPAD_BUTTON_DPAD_UP: return sos::menu::kPadUp;' -or $overlay -notmatch 'case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return sos::menu::kPadDown;' -or
         $overlay -notmatch 'case SDL_GAMEPAD_BUTTON_SOUTH: return sos::menu::kPadActivate;' -or $overlay -notmatch 'case SDL_GAMEPAD_BUTTON_EAST: return sos::menu::kPadClose;') { $failures.Add('D-pad, A/Cross and B/Circle drive the menu') }
     if ($overlay -notmatch 'pad_state\.Button\(event\.gbutton\.which, bit, event\.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN\);\s*\}\s*return cheat_open;') { $failures.Add('controller buttons used by the open menu never reach the game') }
@@ -86,7 +96,6 @@ function Get-ContractFailures([hashtable]$Text) {
         $overlay -notmatch 'sos::cheats::ApplyPadStep\(step, cheat_list, menu_close\);') { $failures.Add('the controller steps the shared selection and holds the close gate') }
     if ($overlay -notmatch 'MenuTop\(margin, fps_shown, fps_shown \? FpsBox\(\) : sos::cheats::Box\{\}' -or $overlay -notmatch 'SetNextWindowPos\(ImVec2\(right, top\)') { $failures.Add('the menu is placed below a shown frame counter') }
     if ($overlay -notmatch 'ImGuiKey_UpArrow, true\) \|\| pressed\(ImGuiKey_W, true\)' -or $overlay -notmatch 'ImGuiKey_Enter, false\)' -or $overlay -notmatch 'AddMouseButtonEvent' -or $overlay -notmatch 'AddMousePosEvent') { $failures.Add('keyboard and mouse still work in the menu') }
-    foreach ($key in $Text.Keys) { if ($Text[$key] -match 'Pass Through Gates|PassThroughGates|pass_through_gates|kGates|7 of 8') { $failures.Add("Pass Through Gates is gone from $key") } }
     if ($Text['cmake'] -notmatch 'src/sos_cheat_patch\.c' -or $Text['cmake'] -notmatch 'src/runtime_cheats\.cpp') { $failures.Add('the game links the cheat engine and runtime') }
     return ,$failures
 }
@@ -141,6 +150,7 @@ try {
         settings = Read-Source 'launcher\settings.cpp'; cmake = Read-Source 'CMakeLists.txt'
         model = Read-Source 'src\sos_cheats.h'; menu = Read-Source 'src\sos_cheat_menu.h'; runtime = Read-Source 'src\runtime_cheats.cpp'
         runtimeh = Read-Source 'src\runtime_cheats.h'; sites = Read-Source 'src\sos_cheat_sites.h'; generator = Read-Source 'scripts\cheat_sites.py'
+        ui = Read-Source 'launcher\localization\ui_text.cpp'
         docs = Read-Source 'docs\CHEATS.md'; readme = Read-Source 'README.md'; package = Read-Source 'packaging\README.txt'
     }
     $failures = Get-ContractFailures $texts
@@ -154,9 +164,9 @@ try {
         @{ Key = 'settings'; Old = '{cheats::kToggles[0].key, "0"}'; New = '{cheats::kToggles[0].key, "1"}'; What = 'God Mode saved On by default' }
         @{ Key = 'overlay'; Old = '            pad_state.Button(event.gbutton.which, bit, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);'+"`n        }`n        return cheat_open;"; New = '            pad_state.Button(event.gbutton.which, bit, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);'+"`n        }`n        return false;"; What = 'controller input leaks to the game while the menu is open' }
         @{ Key = 'overlay'; Old = 'MenuTop(margin, fps_shown, fps_shown ? FpsBox() : sos::cheats::Box{}'; New = 'MenuTop(margin, false, sos::cheats::Box{}'; What = 'the overlay ignores a shown frame counter' }
-        @{ Key = 'launcher'; Old = '        CheatChoice(ui, cheats::Multiplier::JumpHeight);'; New = "        CheatChoice(ui, cheats::Multiplier::JumpHeight);`n        ui.Toggle(`"Pass Through Gates`", nullptr, `"cheat_pass_through_gates`", false);"; What = 'Pass Through Gates back on the launcher page' }
-        @{ Key = 'menu'; Old = '    MultiplierRow(Multiplier::JumpHeight),'; New = "    MultiplierRow(Multiplier::JumpHeight),`n    HeadingRow(`"Pass Through Gates`"),"; What = 'Pass Through Gates back in the F10 menu' }
-        @{ Key = 'runtime'; Old = 'enum UnitId { kGod, kSpirit, kMagic, kDamage'; New = 'enum UnitId { kGod, kSpirit, kMagic, kGates, kDamage'; What = 'a dead Gate unit left in the runtime' }
+        @{ Key = 'model'; Old = '{Toggle::PassThroughGates, "cheat_pass_through_gates"'; New = '{Toggle::PassThroughGates, "cheat_god_mode"'; What = 'Pass Through Gates shares God Mode''s saved key' }
+        @{ Key = 'menu'; Old = '    ToggleRow(Toggle::PassThroughGates),'; New = '    HeadingRow("Pass Through Gates"),'; What = 'Pass Through Gates is not a toggle in the F10 menu' }
+
         @{ Key = 'launcher'; Old = '        ui.Heading("ITEMS");'; New = "        ui.Toggle(`"Add 1000 Blood Orbs`", nullptr, `"cheat_add_orbs`", false);`n        ui.Heading(`"ITEMS`");"; What = 'an item action offered as a saved setting' }
     )
     $contractDetected = 0
@@ -198,9 +208,14 @@ try {
         @{ File = 'sos_cheat_patch.c'; Old = 'if (!strcmp(kBuilds[i]->build, build_key)) return kBuilds[i];'; New = 'if (!strcmp(kBuilds[i]->build, build_key)) return kBuilds[0];'; What = 'the 1.00 sites used for 1.01' }
         @{ File = 'sos_cheat_patch.c'; Old = '    if (!memcmp(expected + offset, from, detour->length)) {'; New = '    if (!memcmp(expected + offset, from, detour->length) || 1) {'; What = 'a write that does not check the bytes it replaces' }
         @{ File = 'sos_cheat_patch.c'; Old = '    EMIT(&e, 0x48, 0x8d, 0x64, 0x24, 0x80); /* lea rsp, [rsp - 0x80]: the red zone stays untouched */'; New = '    EMIT(&e, 0x48, 0x8d, 0x64, 0x24, 0x00);'; What = 'the stub writes into the red zone' }
+        @{ File = 'runtime_cheats.cpp'; Old = '        if (GateCrossingOpen()) {'; New = '        if (false && GateCrossingOpen()) {'; What = 'Off during a crossing restores immediately' }
+        @{ File = 'runtime_cheats.cpp'; Old = '            end = past || !Overlaps(player, family);'; New = '            end = true;'; What = 'a pending Off restores while the player is inside the gate' }
+        @{ File = 'runtime_cheats.cpp'; Old = '            crossing.original[p][m] ='; New = '            crossing.original[p][m] = false;'; What = 'the original pair state is not recorded' }
+        @{ File = 'sos_gate_pass.h'; Old = '    return (family == Family::Block || family == Family::Collider) && body_type == 1;'; New = '    return family == Family::NoPass && body_type == 1;'; What = 'a kinematic block is treated as a gate' }
+        @{ File = 'sos_gate_pass.h'; Old = '        signal.excluded = signal.excluded || StructuralWord(word, length) ||'; New = '        signal.excluded = signal.excluded || false ||'; What = 'walls and floors are not excluded' }
     )
     # Every cheat source is copied, so a header the others include by a quoted path is the mutated one too.
-    $cheatSources = @('sos_cheats.h', 'sos_cheat_menu.h', 'sos_menu_input.h', 'sos_cheat_patch.h', 'sos_cheat_patch.c', 'sos_cheat_sites.h', 'runtime_cheats.h', 'runtime_cheats.cpp')
+    $cheatSources = @('sos_cheats.h', 'sos_gate_pass.h', 'sos_cheat_menu.h', 'sos_menu_input.h', 'sos_cheat_patch.h', 'sos_cheat_patch.c', 'sos_cheat_sites.h', 'runtime_cheats.h', 'runtime_cheats.cpp')
     if ($env:SOS_TEST_NO_MUTATIONS -eq '1') { $mutations = @() }
     $index = 0
     $detected = 0
