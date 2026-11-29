@@ -46,8 +46,10 @@
 #include "pkg_extract.h"
 #include "utf8.h"
 #ifndef SOS_INSTALL_BASELINE
+#include "build_diagnostics.h"
 #include "install_fs.h"
 #include "log_scrubber.h"
+#include "sos_launcher.h"
 #include "trg/platform.h"
 #endif
 
@@ -691,8 +693,12 @@ struct Recorder {
 std::string FakeBootImage(const fs::path& app0, const fs::path& image) {
     const std::string sfo = RawRead(app0 / "sce_sys" / "param.sfo");
     const std::string sha = Sha256Of(RawRead(app0 / "eboot.bin"));
-    const std::string report = "{\n  \"title_id\": \"" + sos::SfoString(sfo, "TITLE_ID") + "\",\n  \"app_ver\": \"" +
-                               sos::SfoString(sfo, "APP_VER") + "\",\n  \"eboot_sha256\": \"" + sha + "\"\n}\n";
+    std::string report = "{\"eboot_sha256\":\"" + sha + "\"";
+    for (const auto& [key, field] : {std::pair{"TITLE_ID", "title_id"}, {"APP_VER", "app_ver"}, {"VERSION", "sfo_version"},
+                                    {"CATEGORY", "category"}, {"CONTENT_ID", "content_id"}}) {
+        report += std::string(",\"") + field + "\":\"" + sos::SfoString(sfo, key) + "\"";
+    }
+    report += "}";
     if (!RawWrite(image / "boot.bin", "SOSBOOT1" + std::string(56, '\1')) ||
         !RawWrite(image / "content.bin", "SOSCONT1" + std::string(20, '\1')) || !RawWrite(image / "image.json", report)) {
         return "the test boot image could not be written";
@@ -1244,6 +1250,150 @@ void TestTaskState(const fs::path& temp, const fs::path& package, const fs::path
           "a new attempt goes past 43% to 100% and installs");
 }
 
+std::string ConsolidatedSfo(const char* title, const char* content, const char* category = "gd",
+                            const char* app_ver = "01.00", const char* version = "01.01") {
+    return MakeSfo({{"TITLE", "God of War Sons of Sparta"}, {"APP_VER", app_ver}, {"CATEGORY", category},
+                    {"CONTENT_ID", content}, {"TITLE_ID", title}, {"VERSION", version}});
+}
+
+void TestConsolidated(const fs::path& temp, const std::string& source) {
+    Step("CUSA57767 1.01 consolidated metadata");
+    const auto production = sos::SupportedBuilds();
+    const auto& usa100 = production[0];
+    const auto& usa101 = production[1];
+    const std::string reported = ConsolidatedSfo(usa101.title_id, usa101.content_id);
+    const auto base = sos::CheckPackageIdentity(ConsolidatedSfo(usa100.title_id, usa100.content_id, "gd", "01.00", "01.00"));
+    const auto update = sos::CheckPackageIdentity(ConsolidatedSfo(usa101.title_id, usa101.content_id, "gp", "01.01", "01.00"));
+    const auto variant = sos::CheckPackageIdentity(reported);
+    Check(base.build == &usa100 && base.layer == 0 && !base.metadata_variant, "original 1.00 identity");
+    Check(update.build == &usa101 && update.layer == 1 && !update.metadata_variant, "original separate 1.01 identity");
+    Check(variant.build == &usa101 && variant.layer == 0 && variant.metadata_variant, "reported tuple names 1.01 candidate");
+    for (const auto& [sfo, field] : {
+             std::pair{ConsolidatedSfo("CUSA00000", usa101.content_id), "TITLE_ID"},
+             {ConsolidatedSfo(usa101.title_id, "unrelated"), "CONTENT_ID"},
+             {ConsolidatedSfo(usa101.title_id, usa101.content_id, "ac"), "CATEGORY"},
+             {ConsolidatedSfo(usa101.title_id, usa101.content_id, "gp"), "APP_VER"}}) {
+        const sos::GameCheck identity = sos::CheckPackageIdentity(sfo);
+        Check(identity.state == sos::GameFileState::kDifferentVersion && Has(identity.detail, field) &&
+                  sos::CheckSfoIdentity(sfo).state == sos::GameFileState::kDifferentVersion,
+              std::string("rejects mismatched ") + field);
+    }
+
+    const fs::path folder = temp / "variant-source";
+    const fs::path diagnostics = temp / "diagnostic-source";
+    RawWrite(diagnostics / "eboot.bin", "other executable");
+    RawWrite(diagnostics / "Media/Modules/PS4Util.prx", "other module");
+    RawWrite(diagnostics / "sce_module/sce_module/libc.prx", "misplaced module");
+    RawWrite(diagnostics / "Media/Modules/Il2cppUserAssemblies.prx/child", "directory in place of module");
+    const auto report = sos::DiagnoseUnsupportedBuild(*sos::OpenFolderSource(diagnostics), reported);
+    const auto line = [&](std::string_view what) {
+        return std::any_of(report.lines.begin(), report.lines.end(), [&](const std::string& text) { return Has(text, what); });
+    };
+    Check(line("Media/Modules/PS4Util.prx: 12 bytes, SHA-256"), "diagnostics hash modules from the game root");
+    Check(line("sce_module/libc.prx: missing at the expected path (found at sce_module/sce_module/libc.prx)"),
+          "diagnostics flag duplicate prefixes without using the misplaced file");
+    Check(line("sce_module/libSceFios2.prx: missing") && line("Media/Modules/Il2cppUserAssemblies.prx: unreadable") &&
+              line("incompatible fingerprint"), "diagnostics distinguish absent, unreadable and incompatible modules");
+
+    const fs::path runtime_image = temp / "variant-report";
+    const auto write_report = [&](const char* category) {
+        RawWrite(runtime_image / "image.json",
+                 std::string("{\"title_id\":\"") + usa101.title_id + "\",\"content_id\":\"" + usa101.content_id +
+                     "\",\"app_ver\":\"01.00\",\"sfo_version\":\"01.01\",\"category\":\"" + category +
+                     "\",\"eboot_sha256\":\"" + usa101.eboot_sha256 + "\"}");
+    };
+    SosGameBuild runtime{};
+    write_report("gd");
+    const std::string image_path = sos::Utf8(runtime_image);
+    Check(sos_game_build(image_path.c_str(), &runtime) && std::string_view(runtime.version) == "1.01" &&
+              runtime.resolution_sites == usa101.resolution_sites.data(),
+          "runtime uses the existing 1.01 build and resolution sites");
+    write_report("gp");
+    Check(!sos_game_build(image_path.c_str(), &runtime), "runtime refuses an image report with an invalid variant tuple");
+
+    std::vector<sos::GameBuild> builds = g_builds;
+    Tree tree = BaseTree("consolidated");
+    tree["eboot.bin"] = kUpdateEboot;
+    tree["Media/update_only.bin"] = "updated content";
+    tree["sce_sys/param.sfo"] = ConsolidatedSfo(builds[1].title_id, builds[1].content_id);
+    std::vector<std::string> hashes;
+    std::vector<sos::FileFingerprint> fingerprints;
+    hashes.reserve(usa101.consolidated->fingerprints.size());
+    for (const auto& file : usa101.consolidated->fingerprints) {
+        if (!tree.contains(file.path)) tree[file.path] = std::string("synthetic ") + file.path;
+        hashes.push_back(Sha256Of(tree.at(file.path)));
+        fingerprints.push_back({file.path, hashes.back().c_str()});
+    }
+    const sos::ConsolidatedPackage consolidated{usa101.consolidated->metadata, fingerprints};
+    builds[1].consolidated = &consolidated;
+    builds[1].update_discmap = "sce_discmap_patch.plt";
+    const auto& target = builds[1];
+    const sos::GameRoots roots = RootsUnder(temp / "variant-package");
+    const sos::GameRoots folder_roots = RootsUnder(temp / "variant-folder");
+    Recorder recorder;
+    auto hooks = HooksFor(recorder);
+    hooks.expected = sos::PackageKind::kBase;
+    const auto make_package = [&](const char* filename, const Tree& contents, const std::string& sfo) {
+        return WritePackage(temp / "packages" / filename, contents, sfo, source);
+    };
+    const fs::path package = make_package("consolidated.pkg", tree, tree.at("sce_sys/param.sfo"));
+    const auto installed = sos::InstallGame(package, roots, hooks, builds);
+    const auto paths = sos::BuildPaths(roots, target);
+    Check(installed.ok() && installed.build == &target && Has(installed.recognition, "known consolidated metadata variant") &&
+              sos::CheckGameFiles(paths, builds).build == &target &&
+              sos::LastPreparedBuild(roots, builds) == &target && !RawExists(sos::BuildPaths(roots, builds[0]).app0),
+          "one PKG installs, verifies and selects 1.01 without a separate base, update or patch discmap");
+    Check(RawRead(paths.app0 / "sce_sys/param.sfo") == tree.at("sce_sys/param.sfo"), "original param.sfo is kept");
+    for (const auto& [name, data] : tree) RawWrite(folder / sos::PathFromUtf8(name), data);
+    const auto from_folder = sos::InstallGame(folder, folder_roots, hooks, builds);
+    Check(from_folder.ok() && from_folder.build == &target && Has(from_folder.recognition, "known consolidated metadata variant"),
+          "the extracted folder uses the same validation and installs through Install game");
+    hooks.expected = sos::PackageKind::kUpdate;
+    Check(sos::InstallGame(package, roots, hooks, builds).status == sos::InstallStatus::kExpectedUpdatePackage &&
+              sos::InstallGame(folder, roots, hooks, builds).status == sos::InstallStatus::kExpectedUpdatePackage,
+          "Install update still requires a separate update");
+    hooks.expected = sos::PackageKind::kBase;
+    const std::string original_pkg = RawRead(package);
+    hooks.replace_active = true;
+    Check(sos::InstallGame(package, roots, hooks, builds).status == sos::InstallStatus::kInstalled &&
+              RawRead(package) == original_pkg, "reinstalling keeps the original PKG unchanged");
+    hooks.replace_active = false;
+    PlaceSentinels(roots, target);
+
+    Tree bad = tree;
+    bad["eboot.bin"] = "unrecognized executable";
+    const auto unknown = sos::InstallGame(make_package("unknown.pkg", bad, bad.at("sce_sys/param.sfo")), roots, hooks, builds);
+    Check(unknown.status == sos::InstallStatus::kUnsupportedBuild && Has(unknown.detail, "eboot.bin"),
+          "the variant does not accept an unknown executable");
+    const std::string module = "Media/Modules/Il2cppUserAssemblies.prx";
+    bad = tree;
+    bad[module][0] ^= 1;
+    const auto incompatible = sos::InstallGame(make_package("incompatible.pkg", bad, bad.at("sce_sys/param.sfo")), roots,
+                                               hooks, builds);
+    Check(incompatible.status == sos::InstallStatus::kIncompatibleContent && Has(incompatible.detail, module),
+          "a valid eboot and same-size incompatible module are rejected even when 1.01 is installed");
+    bad.erase(module);
+    bad.emplace("sce_module/" + module, tree.at(module));
+    const auto missing = sos::InstallGame(make_package("missing.pkg", bad, bad.at("sce_sys/param.sfo")), roots, hooks, builds);
+    Check(missing.status == sos::InstallStatus::kIncomplete && missing.detail == "missing " + module,
+          "a misplaced required module cannot satisfy a consolidated package");
+    bad = tree;
+    bad["sce_sys/param.sfo"] = UpdateSfo();
+    bad["sce_discmap_patch.plt"] = "patch discmap";
+    const auto mismatched = sos::InstallGame(make_package("mismatched-sfo.pkg", bad, tree.at("sce_sys/param.sfo")), roots,
+                                             hooks, builds);
+    Check(mismatched.status == sos::InstallStatus::kWrongVersion,
+          "different header and extracted metadata cannot bypass the consolidated fingerprints");
+    Check(RawRead(paths.app0 / "sentinel-active.txt") == "active" && RawRead(paths.image_dir / "sentinel-image.txt") == "image" &&
+              RawRead(roots.prepared.parent_path().parent_path() / "user" / "sentinel-user.txt") == "user" &&
+              sos::CheckGameFiles(paths, builds).state == sos::GameFileState::kValid &&
+              InstallerLeftovers(roots.prepared).empty() && InstallerLeftovers(roots.image).empty(),
+          "rejections preserve the previously valid game, image and user data");
+    RawWrite(paths.app0 / sos::PathFromUtf8(module), tree.at(module) + "changed");
+    Check(sos::CheckGameFiles(paths, builds).state == sos::GameFileState::kIncompatibleContent,
+          "installed verification catches a changed module");
+}
+
 void TestInstall(const fs::path& temp, const std::string& source) {
     const sos::GameBuild& base = g_builds[0];
     const sos::GameBuild& update = g_builds[1];
@@ -1701,6 +1851,7 @@ int main(int argc, char** argv) {
     TestErrors(g_sandbox);
     TestExtract(g_sandbox, source);
     TestInstall(g_sandbox, source);
+    TestConsolidated(g_sandbox, source);
     sos::installfs::SetFaultHookForTesting({});
 #endif
     RemoveSandbox();

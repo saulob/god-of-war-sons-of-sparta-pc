@@ -328,7 +328,7 @@ def extract(pkg, out, progress=None, items=None, only=None):
         node = pkg.inodes[ino]
         if node["flags"] & 0x1:
             raise ValueError("%s: PFS-compressed file not supported" % rel)
-        if os.path.isfile(dst) and os.path.getsize(dst) == node["size"]:
+        if rel.lower() != "sce_sys/param.sfo" and os.path.isfile(dst) and os.path.getsize(dst) == node["size"]:
             done += node["size"]
             continue
         os.makedirs(os.path.dirname(dst), exist_ok=True)

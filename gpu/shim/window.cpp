@@ -36,6 +36,20 @@
 
 extern "C" void runtime_log_flush(void);
 
+namespace {
+std::atomic<std::uint32_t> input_focus{0};
+
+void SetInputFocus(bool focused) {
+    const std::uint32_t previous = input_focus.load(std::memory_order_relaxed);
+    if ((previous & 1u) != static_cast<std::uint32_t>(focused))
+        input_focus.store(((previous & ~1u) + 2u) | static_cast<std::uint32_t>(focused), std::memory_order_release);
+}
+}
+
+extern "C" std::uint32_t dcpgpu_input_focus() {
+    return input_focus.load(std::memory_order_acquire);
+}
+
 namespace Frontend {
 namespace {
 
@@ -204,6 +218,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title, GraphicsApi api
         ExitNoWindow("Cannot create the game window", SDL_GetError());
     }
 
+    SetInputFocus((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0);
     const char* driver = SDL_GetCurrentVideoDriver();
     const SDL_PropertiesID wp = SDL_GetWindowProperties(window);
 #ifdef _WIN32
@@ -331,6 +346,7 @@ void WindowSDL::ApplyDisplayMode(int mode) {
 }
 
 WindowSDL::~WindowSDL() {
+    SetInputFocus(false);
     ReleaseMouse();
     SDL_ShowCursor();
     SDL_DestroyWindow(window);
@@ -594,6 +610,10 @@ bool WindowSDL::PollEvents() {
         const bool ui = DcpOverlay::CapturesInput();
         const bool controller_activity = TrackControllerEvent(event);
         const SDL_WindowID game_window = SDL_GetWindowID(window);
+        if ((event.type == SDL_EVENT_WINDOW_FOCUS_GAINED || event.type == SDL_EVENT_WINDOW_FOCUS_LOST) &&
+            event.window.windowID == game_window) {
+            SetInputFocus(event.type == SDL_EVENT_WINDOW_FOCUS_GAINED);
+        }
         // Off the Gamescope touch route every event is Unchanged; on it SDL's mouse copy of a touch is not the mouse.
         const SosTouchRoute::Use touch = SosTouchRoute::Classify(event, touch_routed);
         if (controller_activity) {

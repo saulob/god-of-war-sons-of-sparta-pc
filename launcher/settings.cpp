@@ -49,9 +49,13 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kSkipIntroKey, "0"},
     {kUnlockHermesModeKey, "0"},
     {kUnlockThePitKey, "0"},
+    {kRevealFullMapKey, "0"},
+    {kSkipDialogueKey, "0"},
     {cheats::kToggles[0].key, "0"},
     {cheats::kToggles[1].key, "0"},
     {cheats::kToggles[2].key, "0"},
+    {cheats::kToggles[3].key, "0"},
+    {cheats::kToggles[4].key, "0"},
     {cheats::kMultipliers[0].key, "1"},
     {cheats::kMultipliers[1].key, "1"},
     {cheats::kMultipliers[2].key, "1"},
@@ -83,6 +87,7 @@ std::span<const ManagedSetting> ManagedSettings() {
             default_names.emplace_back(sos_key_name(action.default_scancode, name, sizeof(name)));
             all.push_back({action.ini_key, default_names.back()});
         }
+        all.push_back({SOS_SKIP_DIALOGUE_BUTTON_KEY, SOS_SKIP_DIALOGUE_BUTTON_DEFAULT});
         return all;
     }();
     return settings;
@@ -92,6 +97,9 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     const auto one_of = [&](std::initializer_list<std::string_view> values) {
         return std::find(values.begin(), values.end(), value) != values.end();
     };
+    if (key == SOS_SKIP_DIALOGUE_BUTTON_KEY) {
+        return sos_pad_button_from_name(std::string(value).c_str()) >= 0;
+    }
     if (std::any_of(std::begin(sos_key_actions), std::end(sos_key_actions),
                     [&](const SosKeyInfo& action) { return key == action.ini_key; })) {
         return sos_key_from_name(std::string(value).c_str()) != 0;
@@ -269,6 +277,8 @@ std::string SettingsSummary(const LauncherSettings& settings, const GameBuild* b
     sos_prompt_style_parse(settings.Get(kControllerPromptsKey, kDefaultControllerPrompts).c_str(), &prompts);
     line(std::string("Controller prompts ") + sos_prompt_style_label(prompts));
     line(std::string("Skip Intro ") + OnOff(settings.GetBool(kSkipIntroKey, false)));
+    line(std::string("Skip Dialogue ") + OnOff(settings.GetBool(kSkipDialogueKey, false)));
+    line(std::string("Reveal Full Map ") + OnOff(settings.GetBool(kRevealFullMapKey, false)));
     line(std::string("Unlock Hermes Mode ") + OnOff(settings.GetBool(kUnlockHermesModeKey, false)));
     line(std::string("Unlock The Pit Early ") + OnOff(settings.GetBool(kUnlockThePitKey, false)));
     line(std::string("Overlay programs ") +
@@ -285,6 +295,21 @@ extern "C" int sos_detailed_logging(const char* settings_file) {
     }
     const LauncherSettings settings(PathFromUtf8(settings_file));
     return settings.GetBool(kDetailedLoggingKey, true) ? 1 : 0;
+}
+
+extern "C" int sos_reveal_full_map_from_file(const char* settings_file) {
+    using namespace sos;
+    if (!settings_file || !*settings_file) {
+        return 0;
+    }
+    const LauncherSettings settings(PathFromUtf8(settings_file));
+    return settings.GetBool(kRevealFullMapKey, false) ? 1 : 0;
+}
+
+extern "C" int sos_skip_dialogue_from_file(const char* settings_file) {
+    using namespace sos;
+    if (!settings_file || !*settings_file) return 0;
+    return LauncherSettings(PathFromUtf8(settings_file)).GetBool(kSkipDialogueKey, false);
 }
 
 extern "C" void sos_log_settings_summary(const char* settings_file, const char* image_dir) {

@@ -2828,7 +2828,8 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
             runtime.FlushBarriers();
             needs_barrier |=
                 runtime.Transit(image,
-                                instance.IsAttachmentFeedbackLoopLayoutSupported()
+                                instance.IsAttachmentFeedbackLoopLayoutSupported() &&
+                                        !instance.UsesClassicRenderPass()
                                     ? vk::ImageLayout::eAttachmentFeedbackLoopOptimalEXT
                                     : vk::ImageLayout::eGeneral,
                                 vk::PipelineStageFlagBits2::eColorAttachmentOutput,
@@ -2854,11 +2855,15 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         attachment.image_layout = image->backing->state.layout;
         attachment.clear_value = clear_value.color.uint32;
         attachment.is_clear = is_clear;
+        attachment.format = image_view.format;
+        attachment.samples = image->backing->image.image_ci.samples;
 
         if (reduced) {
             const auto target = scene_targets->Attachment(image_id, desc.view_info);
             attachment.image_view = target.view;
             attachment.image_layout = target.layout;
+            attachment.format = desc.view_info.format;
+            attachment.samples = vk::SampleCountFlagBits::e1;
         }
         image->usage.render_target = 1u;
     }
@@ -2917,6 +2922,8 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         attachment.image_layout = image.backing->state.layout;
         attachment.clear_value = {};
         attachment.is_clear = 0;
+        attachment.format = image_view.format;
+        attachment.samples = image.backing->image.image_ci.samples;
 
         if (regs.depth_buffer.DepthValid()) {
             attachment.clear_value[0] = is_depth_clear ? std::bit_cast<u32>(regs.depth_clear) : 0u;
@@ -2933,6 +2940,8 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
             const auto target = scene_targets->Attachment(image_id, desc.view_info);
             attachment.image_view = target.view;
             attachment.image_layout = target.layout;
+            attachment.format = image.backing->image.image_ci.format;
+            attachment.samples = vk::SampleCountFlagBits::e1;
         }
         image.usage.depth_target = true;
     } else {

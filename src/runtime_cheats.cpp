@@ -1,7 +1,9 @@
 #include "runtime_cheats.h"
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -11,22 +13,24 @@
 #include <string>
 
 #include "sos_cheats.h"
+#include "sos_gate_pass.h"
 
 namespace {
 
 using namespace sos::cheats;
 
-enum UnitId { kGod, kSpirit, kMagic, kDamage, kMovement, kJump, kWallet, kUnitCount };
+enum UnitId { kGod, kSuperArmor, kSpirit, kMagic, kDamage, kMovement, kJump, kGate, kWallet, kUnitCount };
 
-constexpr int kMaxSites = 2;
-constexpr int kMaxFunctions = 8;
+constexpr int kMaxSites = 4;
+constexpr int kMaxFunctions = 32;
 constexpr size_t kNativeObject = 0x10;
 constexpr size_t kMaxHp = 0x38, kCurrentHp = 0x40, kGreyHp = 0x44;
 constexpr size_t kCurrentSpirit = 0x20, kMaxSpirit = 0x24;
 constexpr size_t kMaxMana = 0x2c;
-constexpr size_t kHitSource = 0x10, kHitTarget = 0x20;
-constexpr size_t kDamageConfig = 0x10, kDamageValue = 0x10, kUnmodifiableDamage = 0x35;
-constexpr size_t kApplyModuleSlot = 0x178;
+constexpr size_t kHitAffectedBySuperArmor = 0x43;
+constexpr size_t kHitReactorThisOffset = 0x70;
+constexpr size_t kArgsInstigator = 0x18;
+constexpr size_t kDamageValue = 0x10, kUnmodifiableDamage = 0x35;
 constexpr size_t kJumpContext = 0x58;
 constexpr size_t kWalletCount = 0x20;
 constexpr uint64_t kActionWaitMs = 1000;
@@ -42,12 +46,26 @@ struct UnitSpec {
 
 constexpr UnitSpec kSpecs[kUnitCount] = {
     {"God Mode", {SOS_CHEAT_SITE_GOD_HP, SOS_CHEAT_SITE_GOD_GREY}, 2, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
+    {"Super Armor",
+     {SOS_CHEAT_SITE_SUPER_ARMOR_REACT, SOS_CHEAT_SITE_SUPER_ARMOR_IMPULSE, SOS_CHEAT_SITE_SUPER_ARMOR_TRIGGER_KB,
+      SOS_CHEAT_SITE_SUPER_ARMOR_LAST_IMPULSE},
+     4,
+     {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER},
+     2},
     {"Infinite Spartan Spirit", {SOS_CHEAT_SITE_SPIRIT}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
     {"Infinite Magic", {SOS_CHEAT_SITE_MAGIC}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
     {"Damage Multiplier", {SOS_CHEAT_SITE_DAMAGE}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
     {"Movement Speed", {SOS_CHEAT_SITE_MOVEMENT}, 1,
      {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER, SOS_CHEAT_FN_SLOPE_ALIGNED}, 3},
     {"Jump Height", {SOS_CHEAT_SITE_JUMP}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER, SOS_CHEAT_FN_JUMP_ANGLE}, 3},
+    {"Pass Through Gates", {SOS_CHEAT_SITE_GATE_MOVE, SOS_CHEAT_SITE_GATE_BLOCKED, SOS_CHEAT_SITE_GATE_LOCK}, 3,
+     {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER, SOS_CHEAT_FN_TRANSFORM_OF, SOS_CHEAT_FN_PARENT_OF,
+      SOS_CHEAT_FN_CHILD_COUNT, SOS_CHEAT_FN_CHILD_AT, SOS_CHEAT_FN_OBJECT_NAME, SOS_CHEAT_FN_LAYER,
+      SOS_CHEAT_FN_INSTANCE_ID, SOS_CHEAT_FN_HIT_COLLIDER, SOS_CHEAT_FN_IS_TRIGGER, SOS_CHEAT_FN_ENABLED,
+      SOS_CHEAT_FN_ATTACHED_RIGIDBODY, SOS_CHEAT_FN_BODY_TYPE, SOS_CHEAT_FN_COLLIDER_BOUNDS,
+      SOS_CHEAT_FN_IGNORE_COLLISION, SOS_CHEAT_FN_GET_IGNORE_COLLISION, SOS_CHEAT_FN_COMPONENT_COUNT,
+      SOS_CHEAT_FN_COMPONENT_AT, SOS_CHEAT_FN_MOVE_POSITION, SOS_CHEAT_FN_MY_POSITION_2D},
+     21},
     {"Item actions", {SOS_CHEAT_SITE_WALLET_TICK}, 1,
      {SOS_CHEAT_FN_GET_PAWN, SOS_CHEAT_FN_PLAYER_INDEX, SOS_CHEAT_FN_TRY_GET_WALLET, SOS_CHEAT_FN_ITEM_BY_ID,
       SOS_CHEAT_FN_WALLET_AMOUNT, SOS_CHEAT_FN_WALLET_ADD, -1},
@@ -62,21 +80,27 @@ struct Unit {
     std::atomic<bool> active{false};
     std::atomic<int> factor{kOff};
     bool failed = false;
+    bool pending = false;
 };
+
+bool GateCrossingOpen();
 
 Unit units[kUnitCount];
 SosCheatBindings game{};
 Saved saved;
 Session session;
 std::recursive_mutex lock;
+std::mutex gate_lifecycle;  // a crossing cannot start between Off deciding it is idle and removing the hooks
 std::atomic<bool> used{false};
 std::atomic<bool> any_available{false};
 
 constexpr UnitId UnitOf(Toggle toggle) {
     switch (toggle) {
     case Toggle::GodMode: return kGod;
+    case Toggle::SuperArmor: return kSuperArmor;
     case Toggle::InfiniteSpirit: return kSpirit;
     case Toggle::InfiniteMagic: return kMagic;
+    case Toggle::PassThroughGates: return kGate;
     }
     return kGod;
 }
@@ -153,6 +177,14 @@ bool Enable(UnitId id) {
     if (!unit.available) {
         return false;
     }
+    if (unit.pending) {
+        unit.pending = false;
+        unit.active.store(true);
+        if (id != kWallet) {
+            MarkUsed();
+        }
+        return true;
+    }
     if (unit.failed) {
         unit.failed = false;
         unit.active.store(true);
@@ -181,11 +213,25 @@ bool Enable(UnitId id) {
 void Disable(UnitId id) {
     Unit& unit = units[id];
     const bool was = unit.active.exchange(false);
-    if (!was && !unit.failed) {
+    if (!was && !unit.failed && !unit.pending) {
         return;
+    }
+    // Off during a crossing must keep the gate hooks installed until the player is out of the gate. The lock also keeps a
+    // crossing from starting between this check and the restore, which would leave its pairs ignored with no handler.
+    std::unique_lock<std::mutex> gate_guard;
+    if (id == kGate) {
+        gate_guard = std::unique_lock<std::mutex>(gate_lifecycle);
+        if (GateCrossingOpen()) {
+            if (!unit.pending) {
+                std::printf("Cheats: %s disable pending\n", kSpecs[id].name);
+            }
+            unit.pending = true;
+            return;
+        }
     }
     const SosCheatWrite result = Transition(unit, false);
     unit.failed = result != SOS_CHEAT_WRITE_DONE && Installed(unit);
+    unit.pending = false;
     if (unit.failed) {
         std::printf("Cheats: %s is still patched: %s; it has no effect\n", kSpecs[id].name, WriteFailure(result));
     }
@@ -220,6 +266,9 @@ int StateOf(UnitId id) {
     }
     if (!unit.available) {
         return SOS_CHEAT_UNAVAILABLE;
+    }
+    if (unit.pending) {
+        return SOS_CHEAT_PENDING;
     }
     return unit.active.load() ? SOS_CHEAT_ON : SOS_CHEAT_OFF;
 }
@@ -290,38 +339,72 @@ SOS_CHEAT_SYSV int Magic(SosCheatContext* context, SosCheatVector* vectors) {
     return 0;
 }
 
-using ApplyModule = void(SOS_CHEAT_SYSV*)(void* module, void* args, const void* method);
-std::atomic<int> damage_depth{0};
-
-// Replaces the hit's damageModule.ApplyModule(eventModuleArgs) call: the damage is multiplied for this call only and
-// restored after it, so a config shared by other hits is never left changed. A hit inside it is not multiplied again.
+// EventModule_Damage::ApplyModule: scales the private cloned DamageConfig before TakeDamage runs,
+// so no shared config is mutated and no host frame sits on the stack during death callbacks or unwinding.
 SOS_CHEAT_SYSV int Damage(SosCheatContext* context, SosCheatVector*) {
     const int factor = units[kDamage].factor.load(std::memory_order_relaxed);
-    void* module = reinterpret_cast<void*>(context->rdi);
-    void* hit = reinterpret_cast<void*>(context->rbx);
-    if (!units[kDamage].active.load(std::memory_order_relaxed) || factor <= kOff || module == nullptr ||
-        damage_depth.load(std::memory_order_relaxed) != 0) {
+    void* args = reinterpret_cast<void*>(context->rbx);
+    void* target = reinterpret_cast<void*>(context->r12);
+    void* config = reinterpret_cast<void*>(context->r13);
+    if (!units[kDamage].active.load(std::memory_order_relaxed) || factor <= kOff || args == nullptr || config == nullptr) {
         return 0;
     }
-    void* config = Field<void*>(module, kDamageConfig);
-    if (config == nullptr) {
-        return 0;
-    }
+    void* source = Field<void*>(args, kArgsInstigator);
     float& damage = Field<float>(config, kDamageValue);
-    void* target = Field<void*>(hit, kHitTarget);
     const bool target_player = !Alive(target) || OnPlayer(target);
-    if (!MultipliesHit(factor, PlayerObject(Field<void*>(hit, kHitSource)), target_player,
-                       Field<uint8_t>(config, kUnmodifiableDamage) != 0, damage)) {
+    if (!MultipliesHit(factor, PlayerObject(source), target_player, Field<uint8_t>(config, kUnmodifiableDamage) != 0, damage)) {
         return 0;
     }
-    const auto apply = *reinterpret_cast<ApplyModule*>(context->rax + kApplyModuleSlot);
     const float original = damage;
     damage = MultipliedDamage(factor, original);
-    damage_depth.fetch_add(1, std::memory_order_relaxed);
-    apply(module, reinterpret_cast<void*>(context->rsi), reinterpret_cast<void*>(context->rdx));
-    damage_depth.fetch_sub(1, std::memory_order_relaxed);
-    damage = original;
+    return 0;
+}
+
+// HitReactor::OnHitReceived: marks the player's HitEventData with the game's native hitAffectedBySuperArmor flag so
+// HitReactionElement::CheckIfConditionsAreMet skips normal stun/stagger/knockdown while keeping allowedInSuperArmor.
+SOS_CHEAT_SYSV int SuperArmorReact(SosCheatContext* context, SosCheatVector*) {
+    if (!units[kSuperArmor].active.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    void* hit = reinterpret_cast<void*>(context->rbx);
+    void* reactor = context->rbp ? *reinterpret_cast<void**>(context->rbp - kHitReactorThisOffset) : nullptr;
+    if (hit == nullptr || !SuperArmorActive(true, OnPlayer(reactor))) {
+        return 0;
+    }
+    Field<uint8_t>(hit, kHitAffectedBySuperArmor) = 1;
+    return 0;
+}
+
+// Hittable::ExecuteHitEvent: zeros the player's hit-impulse vector before movement.ApplyForce(Vector2).
+SOS_CHEAT_SYSV int SuperArmorImpulse(SosCheatContext* context, SosCheatVector* vectors) {
+    if (!units[kSuperArmor].active.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    void* movement = reinterpret_cast<void*>(context->r12);
+    if (!SuperArmorActive(true, OnPlayer(movement))) {
+        return 0;
+    }
+    vectors[0].f[0] = 0.0f;
+    vectors[0].f[1] = 0.0f;
     return 1;
+}
+
+// EventModule_ApplyKnockbackFromTrigger::ApplyKnockback: skips charaMove.ApplyForce(knockbackForce) for players.
+SOS_CHEAT_SYSV int SuperArmorTriggerKnockback(SosCheatContext* context, SosCheatVector*) {
+    if (!units[kSuperArmor].active.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    void* movement = reinterpret_cast<void*>(context->rbx);
+    return SuperArmorActive(true, OnPlayer(movement)) ? 1 : 0;
+}
+
+// EventModule_ApplyImpulseFromLastReceivedHit::ApplyModule: skips ApplyForceToTarget for players.
+SOS_CHEAT_SYSV int SuperArmorLastHitImpulse(SosCheatContext* context, SosCheatVector*) {
+    if (!units[kSuperArmor].active.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    void* target = reinterpret_cast<void*>(context->rdi);
+    return SuperArmorActive(true, PlayerObject(target)) ? 1 : 0;
 }
 
 // Replaces TickPseudoPhysics's call to GetSlopeAlignedVersionOfMovementDelta with the input delta, so only the input
@@ -352,6 +435,513 @@ SOS_CHEAT_SYSV int Jump(SosCheatContext* context, SosCheatVector* vectors) {
         JumpDirection(factor, OnPlayer(Field<void*>(state, kJumpContext)), {vectors[0].f[0], vectors[0].f[1]});
     vectors[0].f[0] = direction.x;
     vectors[0].f[1] = direction.y;
+    return 0;
+}
+
+// ---- Pass Through Gates ----------------------------------------------------------------------------------------------
+
+using namespace sos::gatepass;
+
+constexpr size_t kHitPlayerMovement = 0x30;  // EvaluateFilter's TryGetComponent<PlayerMovement> result, after the hit
+constexpr size_t kHitNormal = 0x10;
+constexpr size_t kHitColliderId = 0x20;
+constexpr size_t kHitSize = 0x24;
+constexpr size_t kInputX = 0x2c;  // MovementComponent.currentMovementInput.x
+constexpr float kGateInput = 0.5f;
+constexpr float kGateClearance = 0.01f;
+constexpr float kGateAbandonDistance = 1.0f;
+constexpr float kTeleportDistance = 1.0f;
+constexpr int kGateAwayTicks = 30;
+constexpr int kMaxPassMembers = 8;
+constexpr int kMaxPassDecisions = 32;
+constexpr int kPassDepth = 4;
+constexpr int kDefaultLayer = 0;
+constexpr int kNoBody = -1;
+constexpr uint64_t kGateRequestMs = 250;
+constexpr uint64_t kGateStaleMs = 500;
+
+void* NameString(void* object) { return Alive(object) ? game.object_name(object, nullptr) : nullptr; }
+
+void NameOf(void* object, char* out, size_t size) {
+    size_t used = 0;
+    void* name = NameString(object);
+    if (name != nullptr) {
+        const auto* chars = reinterpret_cast<const char16_t*>(static_cast<uint8_t*>(name) + 0x14);
+        const int length = Field<int>(name, 0x10);
+        for (int i = 0; i < length && used + 1 < size; ++i) {
+            out[used++] = chars[i] >= 32 && chars[i] < 127 ? static_cast<char>(chars[i]) : '?';
+        }
+    }
+    out[used] = '\0';
+}
+
+void* TransformOf(void* component) { return Alive(component) ? game.transform_of(component, nullptr) : nullptr; }
+void* ParentOf(void* transform) { return Alive(transform) ? game.parent_of(transform, nullptr) : nullptr; }
+int InstanceIdOf(void* object) { return Alive(object) ? game.instance_id(object, nullptr) : 0; }
+
+// RaycastHit2D.collider resolves the instance ID: null once the collider is destroyed, and for anything that is not a Collider2D.
+void* ColliderById(int id) {
+    alignas(8) uint8_t hit[kHitSize] = {};
+    std::memcpy(hit + kHitColliderId, &id, sizeof(id));
+    return game.hit_collider(hit, nullptr);
+}
+
+bool Solid(void* collider) { return Alive(collider) && game.is_trigger(collider, nullptr) == 0; }
+
+bool ColliderEnabled(void* collider) { return Alive(collider) && game.enabled(collider, nullptr) != 0; }
+
+int BodyOf(void* collider) {
+    void* body = Alive(collider) ? game.attached_rigidbody(collider, nullptr) : nullptr;
+    return Alive(body) ? game.body_type(body, nullptr) : kNoBody;
+}
+
+struct PassDecision {
+    int id = 0;
+    Family family = Family::NoPass;
+    int key = 0;
+    int root_level = 0;
+};
+
+PassDecision Identify(void* collider, int id) {
+    PassDecision decision;
+    decision.id = id;
+    void* transforms[kPassDepth] = {};
+    NameSignal signals[kPassDepth];
+    int levels = 0;
+    for (void* transform = TransformOf(collider); levels < kPassDepth && Alive(transform);
+         transform = ParentOf(transform), ++levels) {
+        char name[64];
+        NameOf(transform, name, sizeof(name));
+        transforms[levels] = transform;
+        signals[levels] = Signal(name);
+    }
+    if (levels == 0) {
+        return decision;
+    }
+    void* game_object = Alive(collider) ? game.get_game_object(collider, nullptr) : nullptr;
+    if (!Alive(game_object)) {
+        return decision;
+    }
+    if (game.layer(game_object, nullptr) != kDefaultLayer) {
+        return decision;
+    }
+    if (signals[0].excluded) {
+        return decision;
+    }
+    for (int level = 1; level < levels; ++level) {
+        if (signals[level].dropthrough) {
+            return decision;
+        }
+    }
+    Family family = Family::NoPass;
+    int anchor = -1;
+    for (int level = 0; level < levels; ++level) {
+        const NameSignal& signal = signals[level];
+        const bool counts =
+            level == 0 ||
+            (!signal.excluded && (signal.family == Family::Collider ? level == 1 && signal.collider_only : !signal.plural));
+        if (signal.family != Family::NoPass && counts && (anchor < 0 || signal.family < family)) {
+            family = signal.family;
+            anchor = level;
+        }
+    }
+    if (anchor < 0) {
+        return decision;
+    }
+    if (KinematicRejected(family, BodyOf(collider))) {
+        return decision;
+    }
+    int root = anchor;
+    while (family != Family::Collider && root + 1 < levels && signals[root + 1].family == family &&
+           !signals[root + 1].plural && !signals[root + 1].excluded) {
+        ++root;
+    }
+    decision.family = family;
+    decision.root_level = root;
+    decision.key = InstanceIdOf(transforms[root]);
+    return decision;
+}
+
+// Per scene, so a wall pressed against every frame is named once; instance IDs may name other objects in the next scene.
+PassDecision decisions[kMaxPassDecisions];
+int next_decision = 0;
+
+PassDecision Decide(void* collider, int id) {
+    if (id == 0) {
+        return PassDecision{};
+    }
+    if (!Solid(collider)) {
+        PassDecision none;
+        none.id = id;
+        return none;
+    }
+    for (const PassDecision& decision : decisions) {
+        if (decision.id == id) {
+            return decision;
+        }
+    }
+    const PassDecision decision = Identify(collider, id);
+    decisions[next_decision] = decision;
+    next_decision = (next_decision + 1) % kMaxPassDecisions;
+    return decision;
+}
+
+void Reject(int id) {
+    for (PassDecision& decision : decisions) {
+        if (decision.id == id) {
+            decision.family = Family::NoPass;
+        }
+    }
+}
+
+Span HorizontalSpan(void* collider) {
+    const SosBounds bounds = game.collider_bounds(collider, nullptr);
+    return {bounds.center_x - bounds.extent_x, bounds.center_x + bounds.extent_x};
+}
+
+struct GateCrossing {
+    uintptr_t player = 0;
+    Family family = Family::NoPass;
+    int direction = 0;  // -1 to the left, 1 to the right
+    int players[2] = {};
+    int members[kMaxPassMembers] = {};
+    int member_count = 0;
+    bool original[2][kMaxPassMembers] = {};
+    uint64_t last_tick = 0;
+    SosVector2 position{}, delta{};
+    int away_ticks = 0;
+};
+GateCrossing crossing;
+std::atomic<bool> crossing_open{false};
+
+bool GateCrossingOpen() { return crossing_open.load(std::memory_order_relaxed); }
+
+struct GateRequest {
+    uintptr_t player = 0;
+    int seed = 0;
+    int direction = 0;
+    uint64_t at = 0;
+};
+GateRequest request;
+
+bool CrossingMember(int id) {
+    for (int m = 0; m < crossing.member_count; ++m) {
+        if (crossing.members[m] == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AddMember(int id) {
+    if (id != 0 && !CrossingMember(id) && crossing.member_count < kMaxPassMembers) {
+        crossing.members[crossing.member_count++] = id;
+    }
+}
+
+void AddSolidColliders(void* transform, Family family) {
+    void* game_object = Alive(transform) ? game.get_game_object(transform, nullptr) : nullptr;
+    const int components = Alive(game_object) ? game.component_count(game_object, nullptr) : 0;
+    for (int i = 0; i < components; ++i) {
+        void* component = game.component_at(game_object, i, nullptr);
+        const int id = InstanceIdOf(component);
+        void* member = id != 0 ? ColliderById(id) : nullptr;
+        if (Solid(member) && ColliderEnabled(member) && !KinematicRejected(family, BodyOf(member))) {
+            AddMember(id);
+        }
+    }
+}
+
+void AddFamily(void* root, Family family) {
+    AddSolidColliders(root, family);
+    const int children = Alive(root) ? game.child_count(root, nullptr) : 0;
+    for (int i = 0; i < children; ++i) {
+        void* child = game.child_at(root, i, nullptr);
+        char name[64];
+        NameOf(child, name, sizeof(name));
+        if (!Signal(name).excluded) {
+            AddSolidColliders(child, family);
+        }
+    }
+}
+
+bool CrossingPlayerSpan(Span* span) {
+    void* main = ColliderById(crossing.players[0]);
+    if (!Alive(main)) {
+        return false;
+    }
+    *span = HorizontalSpan(main);
+    void* falling = ColliderById(crossing.players[1]);
+    if (Alive(falling) && ColliderEnabled(falling)) {
+        *span = Union(*span, HorizontalSpan(falling));
+    }
+    return true;
+}
+
+int FamilySpan(Span* family) {
+    int live = 0;
+    for (int m = 0; m < crossing.member_count; ++m) {
+        void* member = ColliderById(crossing.members[m]);
+        if (!Alive(member)) {
+            continue;
+        }
+        const Span span = HorizontalSpan(member);
+        *family = live == 0 ? span : Union(*family, span);
+        ++live;
+    }
+    return live;
+}
+
+void SetPairs(bool ignore) {
+    for (int p = 0; p < 2; ++p) {
+        void* collider = ColliderById(crossing.players[p]);
+        for (int m = 0; Alive(collider) && m < crossing.member_count; ++m) {
+            void* member = ColliderById(crossing.members[m]);
+            if (Alive(member)) {
+                const uint8_t value = ignore || crossing.original[p][m] ? 1 : 0;
+                game.ignore_collision(collider, member, value, nullptr);
+            }
+        }
+    }
+}
+
+// -1 without that player collider.
+int IgnoredPairs(int p) {
+    void* collider = ColliderById(crossing.players[p]);
+    if (!Alive(collider)) {
+        return -1;
+    }
+    int ignored = 0;
+    for (int m = 0; m < crossing.member_count; ++m) {
+        void* member = ColliderById(crossing.members[m]);
+        if (Alive(member) && game.get_ignore_collision(collider, member, nullptr) != 0) {
+            ++ignored;
+        }
+    }
+    return ignored;
+}
+
+const char* FamilyName(Family family) {
+    switch (family) {
+    case Family::Gate: return "gate";
+    case Family::Barrier: return "barrier";
+    case Family::Block: return "block";
+    case Family::Collider: return "collider";
+    case Family::NoPass: break;
+    }
+    return "none";
+}
+
+void EndCrossing(const char* reason) {
+    if (crossing.family == Family::NoPass) {
+        return;
+    }
+    const Family family = crossing.family;
+    const int members = crossing.member_count;
+    SetPairs(false);
+    crossing = GateCrossing{};
+    crossing_open.store(false, std::memory_order_relaxed);
+    std::printf("Cheats: Pass Through Gates collisions restored (%s, %s, %d colliders)\n", reason,
+                FamilyName(family), members);
+}
+
+void BeginCrossing(void* movement, int seed, int direction, uint64_t now) {
+    void* seed_collider = ColliderById(seed);
+    const PassDecision decision = Decide(seed_collider, seed);
+    void* main = Field<void*>(movement, 0x90);
+    if (decision.family == Family::NoPass || !Alive(main)) {
+        return;
+    }
+    if (KinematicRejected(decision.family, BodyOf(seed_collider))) {
+        Reject(seed);
+        return;
+    }
+    void* root = TransformOf(seed_collider);
+    for (int level = 0; level < decision.root_level; ++level) {
+        root = ParentOf(root);
+    }
+    if (InstanceIdOf(root) != decision.key) {
+        return;
+    }
+    crossing = GateCrossing{};
+    crossing.player = reinterpret_cast<uintptr_t>(movement);
+    crossing.family = decision.family;
+    crossing.direction = direction;
+    crossing.last_tick = now;
+    crossing.position = game.my_position_2d(movement, nullptr);
+    crossing.players[0] = InstanceIdOf(main);
+    crossing.players[1] = InstanceIdOf(Field<void*>(movement, 0x178));
+    AddMember(seed);
+    AddFamily(root, decision.family);
+    if (crossing.member_count == 0) {
+        crossing = GateCrossing{};
+        return;
+    }
+    for (int p = 0; p < 2; ++p) {
+        void* collider = ColliderById(crossing.players[p]);
+        for (int m = 0; Alive(collider) && m < crossing.member_count; ++m) {
+            void* member = ColliderById(crossing.members[m]);
+            crossing.original[p][m] =
+                Alive(member) && game.get_ignore_collision(collider, member, nullptr) != 0;
+        }
+    }
+    SetPairs(true);
+    crossing_open.store(true, std::memory_order_relaxed);
+    char name[64];
+    NameOf(root, name, sizeof(name));
+    std::printf("Cheats: Pass Through Gates crossing started (%s \"%s\", %d colliders, %d pairs)\n",
+                FamilyName(decision.family), name, crossing.member_count, crossing.member_count * 2);
+}
+
+void BeginCrossingWhenOn(void* movement, int seed, int direction, uint64_t now) {
+    const std::lock_guard guard(gate_lifecycle);
+    if (units[kGate].active.load(std::memory_order_relaxed)) {
+        BeginCrossing(movement, seed, direction, now);
+    }
+}
+
+void ContinueCrossing(void* movement, SosVector2 delta, uint64_t now, bool on) {
+    const SosVector2 position = game.my_position_2d(movement, nullptr);
+    Span player{}, family{};
+    const bool player_live = InstanceIdOf(Field<void*>(movement, 0x90)) == crossing.players[0] &&
+                             InstanceIdOf(Field<void*>(movement, 0x178)) == crossing.players[1] &&
+                             CrossingPlayerSpan(&player);
+    const int live = player_live ? FamilySpan(&family) : 0;
+    const bool teleported = std::fabs(position.x - crossing.position.x - crossing.delta.x) > kTeleportDistance ||
+                            std::fabs(position.y - crossing.position.y - crossing.delta.y) > kTeleportDistance;
+    // A tick gap means a world transition, physics lock or pause.
+    bool end = now - crossing.last_tick > kGateStaleMs || !player_live || live < crossing.member_count || teleported;
+    if (!end) {
+        const bool past = Past(player, family, crossing.direction, kGateClearance);
+        if (!on) {
+            // Off waits until the player is out of the gate, then gives the collisions back.
+            end = past || !Overlaps(player, family);
+        } else if (past) {
+            end = true;
+        } else if (Before(player, family, crossing.direction) > kGateClearance) {
+            const bool toward = Field<float>(movement, kInputX) * static_cast<float>(crossing.direction) >= kGateInput;
+            crossing.away_ticks = toward ? 0 : crossing.away_ticks + 1;
+            end = crossing.away_ticks >= kGateAwayTicks ||
+                  Before(player, family, crossing.direction) > kGateAbandonDistance;
+        } else {
+            crossing.away_ticks = 0;
+        }
+    }
+    if (end) {
+        EndCrossing(on ? "crossing completed" : "disabled after the crossing");
+        return;
+    }
+    const int falling = IgnoredPairs(1);
+    if (IgnoredPairs(0) < live || (falling >= 0 && falling < live)) {
+        SetPairs(true);
+    }
+    crossing.last_tick = now;
+    crossing.position = position;
+    crossing.delta = delta;
+}
+
+void GatePassTick(void* movement, SosVector2 delta) {
+    const auto player = reinterpret_cast<uintptr_t>(movement);
+    const uint64_t now = NowMs();
+    if (crossing.family != Family::NoPass && crossing.player != player) {
+        if (now - crossing.last_tick < kGateStaleMs) {
+            return;
+        }
+        EndCrossing("other player");
+    }
+    const bool on = units[kGate].active.load(std::memory_order_relaxed);
+    if (crossing.family != Family::NoPass) {
+        ContinueCrossing(movement, delta, now, on);
+        return;
+    }
+    const GateRequest pending = request;
+    request = GateRequest{};
+    if (!on) {
+        return;
+    }
+    // PS4's LazyPlayerPhysicsContactMap caches coverage floats, not a PlayerPhysicsContactMap; CollisionBlockedAhead is
+    // the only safe source of a gate collider.
+    if (pending.seed != 0 && pending.player == player && now - pending.at <= kGateRequestMs) {
+        BeginCrossingWhenOn(movement, pending.seed, pending.direction, now);
+    }
+    if (crossing.family != Family::NoPass) {
+        crossing.delta = delta;
+    }
+}
+
+// Instance IDs may name other objects in the next scene: the crossing ends while the old scene is still intact.
+void ForgetGates(const char* reason) {
+    if (crossing.family != Family::NoPass) {
+        EndCrossing(reason);
+    }
+    request = GateRequest{};
+    for (PassDecision& decision : decisions) {
+        decision = PassDecision{};
+    }
+    next_decision = 0;
+}
+
+bool WorldTransitionLock(void* lock_id) {
+    constexpr char kLock[] = "WorldTransitioning";
+    if (lock_id == nullptr || Field<int>(lock_id, 0x10) != static_cast<int>(sizeof(kLock) - 1)) {
+        return false;
+    }
+    const auto* chars = reinterpret_cast<const char16_t*>(static_cast<uint8_t*>(lock_id) + 0x14);
+    for (size_t i = 0; i + 1 < sizeof(kLock); ++i) {
+        if (chars[i] != static_cast<char16_t>(kLock[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+SOS_CHEAT_SYSV int GateMove(SosCheatContext* context, SosCheatVector* vectors) {
+    void* movement = reinterpret_cast<void*>(context->rdi);
+    const SosVector2 delta{vectors[0].f[0], vectors[0].f[1]};
+    GatePassTick(movement, delta);
+    game.move_position(movement, delta, nullptr);
+    return 1;
+}
+
+// Replaces CollisionBlockedAhead's hit.collider. For the player with Pass Through Gates on and the stick pointing into it,
+// a gate hit reads as no hit, so the movement states keep moving toward the gate; any other evaluation sees the collider.
+SOS_CHEAT_SYSV int GateBlocked(SosCheatContext* context, SosCheatVector*) {
+    auto* hit = reinterpret_cast<uint8_t*>(context->rdi);
+    void* collider = hit != nullptr ? game.hit_collider(hit, nullptr) : nullptr;
+    void* movement = hit != nullptr ? Field<void*>(hit, kHitPlayerMovement) : nullptr;
+    if (collider == nullptr || movement == nullptr) {
+        return 0;
+    }
+    const int id = Field<int>(hit, kHitColliderId);
+    const auto player = reinterpret_cast<uintptr_t>(movement);
+    if (crossing.player == player && CrossingMember(id)) {
+        context->rax = 0;
+        return 1;
+    }
+    if (!units[kGate].active.load(std::memory_order_relaxed) || !Alive(movement)) {
+        return 0;
+    }
+    const float input = Field<float>(movement, kInputX);
+    const SosVector2 normal = Field<SosVector2>(hit, kHitNormal);
+    if (std::fabs(input) < kGateInput || !OnPlayer(movement)) {
+        return 0;
+    }
+    const PassDecision decision = Decide(collider, id);
+    if (input * normal.x >= 0.0f || decision.family == Family::NoPass) {
+        return 0;
+    }
+    request = {player, id, input < 0.0f ? -1 : 1, NowMs()};
+    context->rax = 0;
+    return 1;
+}
+
+// Observes SetPhysicsLockState after its prologue (movement in rbx, lock ID in r14, enabled in r15d): the player's
+// WorldTransitioning lock turns on before the old scene is torn down.
+SOS_CHEAT_SYSV int GatePhysicsLock(SosCheatContext* context, SosCheatVector*) {
+    if ((context->r15 & 0xff) != 0 && WorldTransitionLock(reinterpret_cast<void*>(context->r14)) &&
+        OnPlayer(reinterpret_cast<void*>(context->rbx))) {
+        ForgetGates("world transition");
+    }
     return 0;
 }
 
@@ -451,7 +1041,23 @@ void ExpireAction(uint64_t now) {
     Finish(static_cast<Action>(wallet_action.load()), "no player in the game", nullptr);
 }
 
-constexpr SosCheatHandler kHandlers[SOS_CHEAT_SITE_COUNT] = {GodHp, GodGrey, Spirit, Magic, Damage, Movement, Jump, WalletTick};
+constexpr SosCheatHandler kHandlers[SOS_CHEAT_SITE_COUNT] = {
+    GodHp,
+    GodGrey,
+    Spirit,
+    Magic,
+    Damage,
+    Movement,
+    Jump,
+    GateMove,
+    GateBlocked,
+    GatePhysicsLock,
+    WalletTick,
+    SuperArmorReact,
+    SuperArmorImpulse,
+    SuperArmorTriggerKnockback,
+    SuperArmorLastHitImpulse,
+};
 
 std::string ReadFile(const char* path) {
     std::ifstream in(path ? path : "", std::ios::binary);
@@ -473,6 +1079,25 @@ SosCheatBindings ResolveBindings(uint8_t* image, const SosCheatBuild* build) {
     b.wallet_add = reinterpret_cast<decltype(b.wallet_add)>(at(SOS_CHEAT_FN_WALLET_ADD));
     b.slope_aligned = reinterpret_cast<decltype(b.slope_aligned)>(at(SOS_CHEAT_FN_SLOPE_ALIGNED));
     b.string_new = reinterpret_cast<decltype(b.string_new)>(image + build->string_new);
+    b.transform_of = reinterpret_cast<decltype(b.transform_of)>(at(SOS_CHEAT_FN_TRANSFORM_OF));
+    b.parent_of = reinterpret_cast<decltype(b.parent_of)>(at(SOS_CHEAT_FN_PARENT_OF));
+    b.child_count = reinterpret_cast<decltype(b.child_count)>(at(SOS_CHEAT_FN_CHILD_COUNT));
+    b.child_at = reinterpret_cast<decltype(b.child_at)>(at(SOS_CHEAT_FN_CHILD_AT));
+    b.object_name = reinterpret_cast<decltype(b.object_name)>(at(SOS_CHEAT_FN_OBJECT_NAME));
+    b.layer = reinterpret_cast<decltype(b.layer)>(at(SOS_CHEAT_FN_LAYER));
+    b.instance_id = reinterpret_cast<decltype(b.instance_id)>(at(SOS_CHEAT_FN_INSTANCE_ID));
+    b.hit_collider = reinterpret_cast<decltype(b.hit_collider)>(at(SOS_CHEAT_FN_HIT_COLLIDER));
+    b.is_trigger = reinterpret_cast<decltype(b.is_trigger)>(at(SOS_CHEAT_FN_IS_TRIGGER));
+    b.enabled = reinterpret_cast<decltype(b.enabled)>(at(SOS_CHEAT_FN_ENABLED));
+    b.attached_rigidbody = reinterpret_cast<decltype(b.attached_rigidbody)>(at(SOS_CHEAT_FN_ATTACHED_RIGIDBODY));
+    b.body_type = reinterpret_cast<decltype(b.body_type)>(at(SOS_CHEAT_FN_BODY_TYPE));
+    b.collider_bounds = reinterpret_cast<decltype(b.collider_bounds)>(at(SOS_CHEAT_FN_COLLIDER_BOUNDS));
+    b.ignore_collision = reinterpret_cast<decltype(b.ignore_collision)>(at(SOS_CHEAT_FN_IGNORE_COLLISION));
+    b.get_ignore_collision = reinterpret_cast<decltype(b.get_ignore_collision)>(at(SOS_CHEAT_FN_GET_IGNORE_COLLISION));
+    b.component_count = reinterpret_cast<decltype(b.component_count)>(at(SOS_CHEAT_FN_COMPONENT_COUNT));
+    b.component_at = reinterpret_cast<decltype(b.component_at)>(at(SOS_CHEAT_FN_COMPONENT_AT));
+    b.move_position = reinterpret_cast<decltype(b.move_position)>(at(SOS_CHEAT_FN_MOVE_POSITION));
+    b.my_position_2d = reinterpret_cast<decltype(b.my_position_2d)>(at(SOS_CHEAT_FN_MY_POSITION_2D));
     return b;
 }
 
@@ -492,6 +1117,7 @@ void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatB
         unit.active.store(false);
         unit.factor.store(kOff);
         unit.failed = false;
+        unit.pending = false;
         unit.detour_count = 0;
         const char* why = build ? nullptr : "not a supported game build";
         if (!why && !sos_cheat_functions_verify(image, size, build, spec.functions, size_t(spec.function_count), &why)) {
@@ -522,6 +1148,12 @@ void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatB
     if (build) {
         game = bindings ? *bindings : ResolveBindings(image, build);
     }
+    if (units[kSuperArmor].available) {
+        std::printf("Cheats: Super Armor ready\n");
+    }
+    if (units[kGate].available) {
+        std::printf("Cheats: Pass Through Gates ready\n");
+    }
     any_available.store(ready > 0);
     if (message && message_size) {
         std::snprintf(message, message_size, "%d of %d ready for %s%s%s", ready, int(kUnitCount), build ? build->build : "this build",
@@ -536,6 +1168,12 @@ void runtime_cheats_install(uint8_t* image, uint64_t size, const char* build_key
 
 void runtime_cheats_start_text(const char* settings_text) {
     const std::lock_guard guard(lock);
+    if (GateCrossingOpen()) {
+        EndCrossing("new session");
+    }
+    for (Unit& unit : units) {
+        unit.pending = false;
+    }
     saved = ParseSaved(settings_text ? settings_text : "");
     session.Reset();
     for (const ToggleInfo& info : kToggles) {
@@ -604,7 +1242,7 @@ void runtime_cheat_toggle(int toggle) {
     const std::lock_guard guard(lock);
     const Toggle which = static_cast<Toggle>(toggle);
     const UnitId id = UnitOf(which);
-    const bool on = !(units[id].active.load() || units[id].failed);
+    const bool on = !(units[id].active.load() || units[id].pending || units[id].failed);
     if (!SetToggleUnit(id, on)) {
         std::printf("Cheats: %s unavailable: %s\n", Info(which).label, units[id].why);
         return;
@@ -657,7 +1295,15 @@ void runtime_cheat_action(int action) {
     }
 }
 
-void runtime_cheats_frame(void) { ExpireAction(NowMs()); }
+void runtime_cheats_frame(void) {
+    ExpireAction(NowMs());
+    if (units[kGate].pending && !GateCrossingOpen()) {
+        const std::lock_guard guard(lock);
+        Disable(kGate);
+        std::printf("Cheats: %s %s\n", kSpecs[kGate].name,
+                    StateOf(kGate) == SOS_CHEAT_FAILED ? kFailed : "Off");
+    }
+}
 
 int runtime_cheats_used(void) { return used.load() ? 1 : 0; }
 

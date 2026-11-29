@@ -239,6 +239,37 @@ void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image
     });
     const auto pipeline = ResamplePipeline(format, stencil);
     const auto layout = *resample_layout;
+    vk::RenderPass classic_pass;
+    vk::Framebuffer classic_framebuffer;
+    if (instance.UsesClassicRenderPass()) {
+        GpuCompat::ClassicPass pass{};
+        pass.depth_stencil = {
+            .format = u32(format),
+            .samples = 1,
+            .layout = GpuCompat::DepthStencilAttachmentOptimal,
+            .load = GpuCompat::LoadOp::DontCare,
+            .store = GpuCompat::StoreOp::Store,
+            .stencil_layout = GpuCompat::DepthStencilAttachmentOptimal,
+            .stencil_load = stencil_bits ? GpuCompat::LoadOp::Clear
+                                         : GpuCompat::LoadOp::DontCare,
+            .stencil_store = stencil ? GpuCompat::StoreOp::Store : GpuCompat::StoreOp::DontCare,
+            .depth_aspect = true,
+            .stencil_aspect = stencil,
+        };
+        classic_pass = instance.GetClassicRenderPass(pass);
+        classic_framebuffer =
+            Check(device.createFramebuffer({
+                .renderPass = classic_pass,
+                .attachmentCount = 1,
+                .pAttachments = &target_view,
+                .width = dst_size.width,
+                .height = dst_size.height,
+                .layers = 1,
+            }));
+        scheduler.DeferOperation([device, classic_framebuffer] {
+            device.destroyFramebuffer(classic_framebuffer);
+        });
+    }
     scheduler.Record([=](vk::CommandBuffer cmd) {
         const vk::RenderingAttachmentInfo attachment{
             .imageView = target_view,
@@ -251,11 +282,26 @@ void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image
             stencil_attachment.loadOp = vk::AttachmentLoadOp::eClear;
             stencil_attachment.clearValue.depthStencil = vk::ClearDepthStencilValue{0.f, 0};
         }
-        cmd.beginRendering({
-            .renderArea = {{0, 0}, dst_size}, .layerCount = 1,
-            .pDepthAttachment = &attachment,
-            .pStencilAttachment = stencil ? &stencil_attachment : nullptr,
-        });
+        if (classic_pass) {
+            const vk::ClearValue clear{
+                .depthStencil = vk::ClearDepthStencilValue{.depth = 0.f, .stencil = 0},
+            };
+            cmd.beginRenderPass(
+                {
+                    .renderPass = classic_pass,
+                    .framebuffer = classic_framebuffer,
+                    .renderArea = {{0, 0}, dst_size},
+                    .clearValueCount = 1,
+                    .pClearValues = &clear,
+                },
+                vk::SubpassContents::eInline);
+        } else {
+            cmd.beginRendering({
+                .renderArea = {{0, 0}, dst_size}, .layerCount = 1,
+                .pDepthAttachment = &attachment,
+                .pStencilAttachment = stencil ? &stencil_attachment : nullptr,
+            });
+        }
         const std::array infos{
             vk::DescriptorImageInfo{{}, depth_view, vk::ImageLayout::eShaderReadOnlyOptimal},
             vk::DescriptorImageInfo{{}, stencil_view, vk::ImageLayout::eShaderReadOnlyOptimal},
@@ -287,7 +333,11 @@ void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image
         } else {
             cmd.draw(3, 1, 0, 0);
         }
-        cmd.endRendering();
+        if (classic_pass) {
+            cmd.endRenderPass();
+        } else {
+            cmd.endRendering();
+        }
     });
     // The guest pipelines' dynamic state must be emitted again after this pipeline.
     scheduler.GetDynamicState().Invalidate();
@@ -361,17 +411,36 @@ vk::Pipeline SceneTargets::ResamplePipeline(vk::Format format, bool stencil) {
         .depthAttachmentFormat = format,
         .stencilAttachmentFormat = stencil ? format : vk::Format::eUndefined,
     };
+    vk::RenderPass classic_pass;
+    if (instance.UsesClassicRenderPass()) {
+        GpuCompat::ClassicPass pass{};
+        pass.depth_stencil = {
+            .format = u32(format),
+            .samples = 1,
+            .layout = GpuCompat::DepthStencilAttachmentOptimal,
+            .load = GpuCompat::LoadOp::Load,
+            .store = GpuCompat::StoreOp::Store,
+            .stencil_layout = GpuCompat::DepthStencilAttachmentOptimal,
+            .stencil_load = stencil ? GpuCompat::LoadOp::Load : GpuCompat::LoadOp::DontCare,
+            .stencil_store = stencil ? GpuCompat::StoreOp::Store : GpuCompat::StoreOp::DontCare,
+            .depth_aspect = true,
+            .stencil_aspect = stencil,
+        };
+        classic_pass =
+            instance.GetClassicRenderPass(GpuCompat::ClassicPassCompatibleOnly(pass));
+    }
     const vk::PipelineColorBlendStateCreateInfo color_blending{};
     const vk::PipelineViewportStateCreateInfo viewport_info{};
     const vk::PipelineVertexInputStateCreateInfo vertex_input{};
     const vk::PipelineRasterizationStateCreateInfo raster{.lineWidth = 1.f};
     auto pipeline = Check(instance.GetDevice().createGraphicsPipelineUnique(VK_NULL_HANDLE, {
-        .pNext = &rendering, .stageCount = u32(stages.size()), .pStages = stages.data(),
-        .pVertexInputState = &vertex_input, .pInputAssemblyState = &input_assembly,
-        .pViewportState = &viewport_info, .pRasterizationState = &raster,
-        .pMultisampleState = &multisampling, .pDepthStencilState = &depth_state,
-        .pColorBlendState = &color_blending, .pDynamicState = &dynamic_info,
-        .layout = *resample_layout,
+        .pNext = classic_pass ? nullptr : &rendering, .stageCount = u32(stages.size()),
+        .pStages = stages.data(), .pVertexInputState = &vertex_input,
+        .pInputAssemblyState = &input_assembly, .pViewportState = &viewport_info,
+        .pRasterizationState = &raster, .pMultisampleState = &multisampling,
+        .pDepthStencilState = &depth_state, .pColorBlendState = &color_blending,
+        .pDynamicState = &dynamic_info, .layout = *resample_layout,
+        .renderPass = classic_pass,
     }));
     const auto result = *pipeline;
     resample_pipelines.emplace_back(key, std::move(pipeline));

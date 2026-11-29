@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Sons of Sparta's overlay: the F10 cheat menu, the frame counter, the start-up and background shader-cache notes and
+// Sons of Sparta's overlay: the Cheats menu, the frame counter, the start-up and background shader-cache notes and
 // short notices, drawn by the presenter into the swapchain image.
 #include "dcp_overlay.h"
 
@@ -45,7 +45,7 @@ std::chrono::steady_clock::time_point last_present{}, last_game_frame{};
 float frame_ms_avg = 0.0f;
 float last_interval_ms = 0.0f;
 std::atomic<u64> presented_frames{0};
-// The F10 menu: open, or closing and still holding the game's input until what the menu received is released.
+// The Cheats menu: open, or closing and still holding the game's input until what the menu received is released.
 std::atomic<bool> cheat_open{false};
 sos::cheats::CloseGate menu_close;
 std::bitset<ImGuiKey_NamedKey_COUNT> menu_pressed;
@@ -271,6 +271,14 @@ void CheatKeyboardInput() {
     }
 }
 
+std::string KeyLabel(int scancode) {
+    if (scancode == SDL_SCANCODE_RETURN) {
+        return "Enter";
+    }
+    const char* name = SDL_GetScancodeName(static_cast<SDL_Scancode>(scancode));
+    return name && *name ? name : "";
+}
+
 sos::cheats::Box FpsBox() {
     const DcpOverlayBox::Rect r = PlacePanel(FrameCounterText().c_str(), DcpSettings::Get().overlay_corner).box.rect;
     return {r.x0, r.y0, r.x1, r.y1};
@@ -340,7 +348,8 @@ void CheatMenu() {
             sos::cheats::ActivateRow(sos::cheats::kMenuRows[size_t(clicked)]);
         }
         ImGui::Separator();
-        ImGui::TextColored(dim, "%s", sos::cheats::kMenuCloseHint);
+        const std::string close_hint = sos::cheats::MenuCloseHint(KeyLabel(DcpSettings::Get().menu_key));
+        ImGui::TextColored(dim, "%s", close_hint.c_str());
         ImGui::TextColored(dim, "%s", sos::cheats::kMenuNote);
     }
     ImGui::End();
@@ -473,8 +482,8 @@ void InitOpenGL() {
     initialized = true;
 }
 
-// F10 opens and closes the cheat menu. While it is open it takes the keyboard, mouse and controller events; F11 and
-// every other window shortcut still reach the window.
+// The Cheats menu key opens and closes the menu. While it is open it takes the keyboard, mouse and controller events;
+// the window mode key and every other window shortcut still reach the window.
 bool HandleEvent(const SDL_Event& event) {
     std::scoped_lock lock{imgui_mutex};
     if (!initialized) {

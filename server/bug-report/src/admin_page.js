@@ -594,7 +594,8 @@ export const ADMIN_JS = String.raw`(function () {
     launcher_no_play: 'No PLAY', play_blocked: 'PLAY blocked', graphics_preflight_failed: 'Graphics check failed',
     settings_save_failed: 'Settings not saved', launcher_close_hang: 'Launcher close hang',
     runtime_handoff_failed: 'Handoff failed', startup_hang: 'Startup hang', startup_crash: 'Startup crash',
-    black_screen: 'Black screen', device_lost: 'Device lost', memory_failure: 'Out of memory', crash: 'Crash',
+    black_screen: 'Black screen', device_lost: 'Device lost', gpu_driver_access_violation: 'Graphics driver access violation',
+    memory_failure: 'Out of memory', crash: 'Crash',
     normal_exit: 'Normal exit', ended_unexpectedly: 'No closing record', install_failed: 'Install failed', unknown: '-'
   };
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(sons_of_sparta_pc VERSION 0.1.1 LANGUAGES C CXX)
+project(sons_of_sparta_pc VERSION 0.1.2 LANGUAGES C CXX)
 
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "Build with Clang: MSYS2 CLANG64 on Windows.")
@@ -105,8 +105,11 @@ set(SOS_RUNTIME_SOURCES
     src/redzone_cache.c
     src/startup_profile.c
     src/sos_skip_intro.c
+    src/sos_skip_dialogue.c
     src/sos_hermes_unlock.c
     src/sos_pit_unlock.c
+    src/sos_reveal_full_map.c
+    src/sos_reveal_map_points.c
     src/sos_exit_game.c
     src/sos_cheat_patch.c
     src/runtime_cheats.cpp

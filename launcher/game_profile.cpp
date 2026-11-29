@@ -15,11 +15,26 @@ constexpr const char* kGameDataFiles[] = {
     "Media/StreamingAssets/aa/catalog.json",
 };
 constexpr const char* kUpdate101Files[] = {
-    "sce_discmap_patch.plt",
     "Media/globalgamemanagers.assets",
     "Media/Resources/unity default resources",
     "Media/StreamingAssets/aa/catalog.json",
 };
+
+constexpr FileFingerprint kUpdate101Fingerprints[] = {
+    {kBundledModules[0], "af714262c46a94403d7fee8291c657333d195bc917ce44079e3b97ea4cd6b5dd"},
+    {kBundledModules[1], "b1ff215f77f73ecf3573b16a673cde085f59b02bc70aa399605211d2c938d670"},
+    {kBundledModules[2], "fa5a4e7296223ebb5df9b05f3af2193499458e5b8c013b98a0c53624ad378207"},
+    {kBundledModules[3], "800ac670436e1fd1aa7040817d6231ec99c0cfef0d3a6fb5aa6d29257b6b2fae"},
+    {kIl2cppMetadata, "82f70edad70ede037ed9a64e192b5e3d48643fa5d8bf9c803d56e774e4e9753e"},
+    {"Media/Plugins/CommonDialog.prx", "aed34edd4a2fd8fe84881577b124c547d01626213fe319e6cd491029e0edf59e"},
+    {"Media/Plugins/SaveData.prx", "3c8597c82ce41df88e403b2c77efc0580bda26014c2e58f80943fb28fcc3daa8"},
+    {"Media/Plugins/UnityNpToolkit2.prx", "1e4e4cdab2762784caacfe6721a42162bfcf2256d2d6d43b8730204584e33081"},
+    {"Media/Plugins/lib_burst_generated.prx", "5ee74e0bf0d2492bab6b6fdbed300bdbcf08409694544dd0d14499c395113f98"},
+    {"Media/Plugins/libfmod.prx", "b3b28b5ae319d377ae69090254c129b06d97bd54a4758e4c530998036cc43057"},
+    {"Media/Plugins/libfmodstudio.prx", "86bb9fa7bc5c5743aee80a7074e3a557bf5dd321b2f7f24174d6f0f3f7ec0aee"},
+    {"Media/Plugins/libresonanceaudio.prx", "409625e98b1d8ae465dd324f0e2336cc2ae0ad6247a12b1ed22efe22c8591d6a"},
+};
+constexpr ConsolidatedPackage kConsolidated101 = {{"01.00", "01.01", false}, kUpdate101Fingerprints};
 
 // The Unity player's own sites: the same bytes at the same offsets in both builds.
 #define SOS_UNITY_RESOLUTION_SITES                                                                                      \
@@ -44,7 +59,8 @@ constexpr GameBuild kGameBuilds[] = {
     {.title_id = "CUSA57767", .content_id = kContentId, .version = "1.01", .folder = "CUSA57767-1.01",
      .eboot_sha256 = "aafe8a2ab8e55e0044fe371248749026c494a07d6864fbb6a7fa89fe39999d58",
      .regional_archive = nullptr, .extra_files = kUpdate101Files, .label = "CUSA57767 1.01 USA", .region = "USA",
-     .layers = kUpdate101Layers, .skip_intro = true, .resolution_sites = kResolutionSites_1_01},
+     .layers = kUpdate101Layers, .skip_intro = true, .resolution_sites = kResolutionSites_1_01,
+     .consolidated = &kConsolidated101, .update_discmap = "sce_discmap_patch.plt"},
 };
 
 } // namespace

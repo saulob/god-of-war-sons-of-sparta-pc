@@ -122,6 +122,7 @@ def main():
     info['kind'] = classify(info)
     info['title_id'] = title_id(info)
     layer = game_profiles.package_layer(info)
+    consolidated = game_profiles.consolidated_version(game_profiles.package_identity(info))
     info['profile'] = None if layer is None else {'title_id': layer[0], 'version': layer[1], 'layer': layer[2]}
     if args.json:
         print(json.dumps(info, indent=2))
@@ -141,8 +142,13 @@ def main():
     print(f"entries       : {info['entry_count']} (within file: {info['entries_within_file']}), "
           f"delta info: {info['has_delta_info']}")
     print(f"PFS image     : {info['pfs_size']} bytes at {info['pfs_offset']:#x} (within file: {info['pfs_within_file']})")
-    print(f"profile       : " + (f"{layer[0]} {layer[1]}, layer {layer[2] + 1} of "
-          f"{len(game_profiles.PROFILES[layer[0]]['versions'][layer[1]]['layers'])}" if layer else "not a supported build"))
+    if consolidated:
+        print(f"profile       : {layer[0]} {consolidated}, consolidated metadata (requires fingerprint validation)")
+    elif layer:
+        count = len(game_profiles.PROFILES[layer[0]]['versions'][layer[1]]['layers'])
+        print(f"profile       : {layer[0]} {layer[1]}, layer {layer[2] + 1} of {count}")
+    else:
+        print("profile       : not a supported build")
     print(f"image key idx : {info['image_key_index']} -> "
           f"{'fake PKG (extractable with public keys)' if info['fake_pkg'] else 'NOT a fake PKG (needs console keys)'}")
     return 0

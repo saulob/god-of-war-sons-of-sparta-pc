@@ -76,6 +76,7 @@ void TestDefaults() {
           "gameplay defaults");
     Check(v.overlay_scale == 100 && v.overlay_corner == 1 && v.graphics_card.empty(), "overlay and card defaults");
     Check(v.window_mode_key == SDL_SCANCODE_F11, "F11 is the window mode key");
+    Check(v.menu_key == SDL_SCANCODE_F10, "F10 is the Cheats menu key");
 }
 
 void TestDisplaySettings() {
@@ -310,6 +311,14 @@ void TestWindowSettings() {
 
     const DcpSettings::Values& key = ReadValues("hotkey_window_mode = f10\n");
     Check(key.window_mode_key == SDL_SCANCODE_F10, "the window mode key is rebindable");
+    const DcpSettings::Values& menu = ReadValues("hotkey_cheats_menu = f8\n");
+    Check(menu.menu_key == SDL_SCANCODE_F8, "the Cheats menu key is rebindable");
+    const DcpSettings::Values& invalid = ReadValues("hotkey_cheats_menu = nonsense\n");
+    Check(invalid.menu_key == SDL_SCANCODE_F10, "an unknown Cheats menu key keeps F10");
+    const std::string overlay = Source("gpu/shim/dcp_overlay_generic.cpp");
+    Check(Contains(overlay, "sos::cheats::MenuCloseHint(KeyLabel(DcpSettings::Get().menu_key))") &&
+              Contains(overlay, "event.key.scancode == DcpSettings::Get().menu_key"),
+          "the overlay opens, closes and labels the menu with the saved key");
 
     const fs::path file = TempFile();
     Write(file, "# header\nlauncher_x = 40\ncustom = keep\n");

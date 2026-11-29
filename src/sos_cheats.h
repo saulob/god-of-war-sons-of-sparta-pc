@@ -1,4 +1,4 @@
-// The cheats: one list for the launcher page, the F10 menu and the saved settings, the session layer the menu changes,
+// The cheats: one list for the launcher page, the Cheats menu and the saved settings, the session layer the menu changes,
 // and the rules the game hooks apply. Logic only: no game memory, no window.
 #pragma once
 
@@ -14,8 +14,8 @@
 
 namespace sos::cheats {
 
-enum class Toggle : uint8_t { GodMode, InfiniteSpirit, InfiniteMagic };
-inline constexpr size_t kToggleCount = 3;
+enum class Toggle : uint8_t { GodMode, SuperArmor, InfiniteSpirit, InfiniteMagic, PassThroughGates };
+inline constexpr size_t kToggleCount = 5;
 
 enum class Multiplier : uint8_t { Damage, MovementSpeed, JumpHeight };
 inline constexpr size_t kMultiplierCount = 3;
@@ -36,8 +36,12 @@ struct ToggleInfo {
 
 inline constexpr ToggleInfo kToggles[] = {
     {Toggle::GodMode, "cheat_god_mode", "God Mode", "Keeps the player's health full; damage and grey health take nothing"},
+    {Toggle::SuperArmor, "cheat_super_armor", "Super Armor",
+     "Take damage normally without knockback, hit stun or knockdown"},
     {Toggle::InfiniteSpirit, "cheat_infinite_spirit", "Infinite Spartan Spirit", "Keeps the player's Spartan Spirit full"},
     {Toggle::InfiniteMagic, "cheat_infinite_magic", "Infinite Magic", "Keeps the player's magic full"},
+    {Toggle::PassThroughGates, "cheat_pass_through_gates", "Pass Through Gates",
+     "Pass through closed gates and supported barriers without disabling normal world collisions"},
 };
 static_assert(std::size(kToggles) == kToggleCount);
 
@@ -49,7 +53,7 @@ struct Choice {
 
 inline constexpr int kOff = 1;
 
-inline constexpr Choice kDamageChoices[] = {{1, "1", "Off"}, {2, "2", "2x"}, {4, "4", "4x"}, {6, "6", "6x"}};
+inline constexpr Choice kDamageChoices[] = {{1, "1", "Off"}, {2, "2", "2x"}, {4, "4", "4x"}, {6, "6", "6x"}, {10, "10", "10x"}};
 inline constexpr Choice kMovementChoices[] = {{1, "1", "Off"}, {2, "2", "2x"}};
 inline constexpr Choice kJumpChoices[] = {{1, "1", "Off"}, {2, "2", "2x"}, {4, "4", "4x"}, {6, "6", "6x"}};
 
@@ -191,10 +195,12 @@ constexpr Saved ParseSaved(std::string_view text) {
     return saved;
 }
 
-// What the F10 menu changed this session, kept as a difference from the saved value: the saved value is never altered,
+// What the Cheats menu changed this session, kept as a difference from the saved value: the saved value is never altered,
 // and a cheat changed back follows the launcher again.
 class Session {
 public:
+    Session() { Reset(); }
+
     bool Effective(Toggle toggle, const Saved& saved) const {
         const int state = toggles_[Index(toggle)].load(std::memory_order_relaxed);
         return state == kFollowsSaved ? saved.toggles[Index(toggle)] : state == kOn;
@@ -243,8 +249,9 @@ private:
     static constexpr int kFollowsSaved = -1;
     static constexpr int kOffState = 0;
     static constexpr int kOn = 1;
-    std::array<std::atomic<int>, kToggleCount> toggles_{kFollowsSaved, kFollowsSaved, kFollowsSaved};
-    std::array<std::atomic<int>, kMultiplierCount> multipliers_{kFollowsSaved, kFollowsSaved, kFollowsSaved};
+
+    std::array<std::atomic<int>, kToggleCount> toggles_{};
+    std::array<std::atomic<int>, kMultiplierCount> multipliers_{};
 };
 
 // God Mode: the green bar is current minus grey health, so both stay full; a change that would shrink it is dropped.
@@ -285,12 +292,14 @@ constexpr float HeldMana(bool on, bool player, float max, float stored) { return
 
 // Damage Multiplier: only a hit the player deals to something that is not a player, with a finite nonzero damage the
 // game lets modifiers change, is multiplied; the product must be finite too.
+constexpr bool SuperArmorActive(bool on, bool player) { return on && player; }
+
 constexpr bool MultipliesHit(int factor, bool source_player, bool target_player, bool unmodifiable, float damage) {
-    if (factor <= kOff || !source_player || target_player || unmodifiable || damage == 0.0f) {
+    if (factor <= kOff || !source_player || target_player || unmodifiable || !(damage > 0.0f)) {
         return false;
     }
     const float product = damage * static_cast<float>(factor);
-    return damage == damage && product == product && product - product == 0.0f && damage - damage == 0.0f;
+    return product == product && product - product == 0.0f && damage - damage == 0.0f;
 }
 
 constexpr float MultipliedDamage(int factor, float damage) { return damage * static_cast<float>(factor); }

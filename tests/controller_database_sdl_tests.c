@@ -29,6 +29,7 @@ int runtime_log_printf(const char *format, ...) {
 }
 
 int dcpgpu_overlay_captures_input(void) { return 0; }
+uint32_t dcpgpu_input_focus(void) { return 1; }
 void dcpgpu_choice_set_input(uint32_t (*read)(void)) { (void)read; }
 int dcpgpu_latency_trace_enabled(void) { return 0; }
 uint64_t dcpgpu_latency_press_ns(void) { return 0; }

@@ -197,6 +197,7 @@ InstallStatus FromCheck(const GameCheck& check) {
     case GameFileState::kValid: return InstallStatus::kInstalled;
     case GameFileState::kMissing: return InstallStatus::kIncomplete;
     case GameFileState::kReadError: return InstallStatus::kReadFailed;
+    case GameFileState::kIncompatibleContent: return InstallStatus::kIncompatibleContent;
     case GameFileState::kDifferentVersion:
         return check.detail.starts_with("param.sfo TITLE_ID") || check.detail.starts_with("param.sfo CONTENT_ID")
                    ? InstallStatus::kWrongGame
@@ -207,10 +208,12 @@ InstallStatus FromCheck(const GameCheck& check) {
 
 // A God of War: Sons of Sparta the port does not support is reported with its diagnostics; anything else keeps its failure.
 InstallResult UnsupportedOrFailure(const GameCheck& check, const GameSource& source, const std::string& sfo) {
-    if (check.state == GameFileState::kDifferentVersion) {
+    if (check.state == GameFileState::kDifferentVersion || check.metadata_variant) {
         UnsupportedReport report = DiagnoseUnsupportedBuild(source, sfo);
         if (report.recognized) {
-            InstallResult result = Failure(InstallStatus::kUnsupportedBuild, check.detail);
+            const InstallStatus status = check.state == GameFileState::kDifferentVersion ? InstallStatus::kUnsupportedBuild
+                                                                                         : FromCheck(check);
+            InstallResult result = Failure(status, check.detail);
             result.diagnostics = std::move(report.lines);
             return result;
         }
@@ -222,7 +225,7 @@ InstallResult UnsupportedOrFailure(const GameCheck& check, const GameSource& sou
 }
 
 InstallResult UnsupportedOrFailure(const GameCheck& check, const fs::path& folder) {
-    if (check.state != GameFileState::kDifferentVersion) {
+    if (check.state != GameFileState::kDifferentVersion && !check.metadata_variant) {
         return Failure(FromCheck(check), check.detail);
     }
     const std::unique_ptr<GameSource> source = OpenFolderSource(folder);
@@ -557,10 +560,11 @@ std::optional<InstallResult> RejectForeignExecutable(Package& package, const Gam
     return result;
 }
 
-// A package that finishes its build by itself: the base package of a build without updates.
-InstallResult InstallBasePackage(const fs::path& source, Package& package, const PackageResult& loaded, const Layout& layout,
-                                 const InstallHooks& hooks, std::span<const GameBuild> builds, const GameBuild& build,
-                                 InstallPaths& paths, Leftovers& leftovers) {
+InstallResult InstallStandalonePackage(const fs::path& source, Package& package, const Layout& layout,
+                                       const GameRoots& roots, const InstallHooks& hooks,
+                                       std::span<const GameBuild> builds, const GameCheck& identity,
+                                       InstallPaths& paths, Leftovers& leftovers) {
+    const GameBuild& build = *identity.build;
     const auto phase = [&](const char* text) {
         if (hooks.phase) {
             hooks.phase(text);
@@ -568,9 +572,6 @@ InstallResult InstallBasePackage(const fs::path& source, Package& package, const
     };
     if (!IsReplaceable(layout.app0, kPreparedMarker) || !IsReplaceable(layout.image, "boot.bin")) {
         return Failure(InstallStatus::kForeignFolder, Utf8(layout.app0) + " or " + Utf8(layout.image));
-    }
-    if (!loaded.ok()) {
-        return FromPackageResult(loaded);
     }
     if (std::optional<InstallResult> refused = MeasurePaths(layout, RelativesOf(package.Files()), paths)) {
         return *refused;
@@ -590,8 +591,16 @@ InstallResult InstallBasePackage(const fs::path& source, Package& package, const
     }
     phase("Checking the game files...");
     const GameCheck unpacked = CheckGameTree(layout.app0_stage, builds);
-    if (unpacked.state != GameFileState::kValid || unpacked.build != &build) {
+    if (unpacked.state != GameFileState::kValid) {
         return UnsupportedOrFailure(unpacked, layout.app0_stage);
+    }
+    if (unpacked.build != &build || unpacked.metadata_variant != identity.metadata_variant) {
+        return Failure(InstallStatus::kWrongVersion, "the unpacked param.sfo does not match the package metadata");
+    }
+    if (identity.metadata_variant) {
+        if (std::optional<InstallResult> reused = ReuseInstalledBuild(roots, builds, build, hooks.replace_active)) {
+            return *reused;
+        }
     }
     if (InstallResult activated = BuildAndActivate(layout, app0_guard, image_guard, hooks, builds, build, total);
         !activated.ok()) {
@@ -606,7 +615,7 @@ InstallResult InstallBasePackage(const fs::path& source, Package& package, const
 }
 
 // An update laid over the installed base build of its title, staged and checked like any other installation.
-InstallResult InstallUpdatePackage(const fs::path& source, Package& package, const PackageResult& loaded, const Layout& layout,
+InstallResult InstallUpdatePackage(const fs::path& source, Package& package, const Layout& layout,
                                    const GameRoots& roots, const InstallHooks& hooks, std::span<const GameBuild> builds,
                                    const GameBuild& build, InstallPaths& paths, Leftovers& leftovers) {
     const auto phase = [&](const char* text) {
@@ -626,9 +635,6 @@ InstallResult InstallUpdatePackage(const fs::path& source, Package& package, con
     }
     if (!IsReplaceable(layout.app0, kPreparedMarker) || !IsReplaceable(layout.image, "boot.bin")) {
         return Failure(InstallStatus::kForeignFolder, Utf8(layout.app0) + " or " + Utf8(layout.image));
-    }
-    if (!loaded.ok()) {
-        return FromPackageResult(loaded);
     }
     std::vector<SourceFile> base_files;
     if (FsError error; !installfs::ListFiles(base.app0, base_files, error)) {
@@ -670,8 +676,11 @@ InstallResult InstallUpdatePackage(const fs::path& source, Package& package, con
     }
     phase("Checking the game files...");
     const GameCheck merged = CheckGameTree(layout.app0_stage, builds);
-    if (merged.state != GameFileState::kValid || merged.build != &build) {
+    if (merged.state != GameFileState::kValid) {
         return UnsupportedOrFailure(merged, layout.app0_stage);
+    }
+    if (merged.build != &build || merged.metadata_variant) {
+        return Failure(InstallStatus::kWrongVersion, "the unpacked param.sfo does not match the separate update metadata");
     }
     if (InstallResult activated = BuildAndActivate(layout, app0_guard, image_guard, hooks, builds, build, total);
         !activated.ok()) {
@@ -872,6 +881,13 @@ static std::string PackageRecognition(const fs::path& file, const GameCheck& ide
     return text + ")";
 }
 
+static std::string ConsolidatedRecognition(const GameBuild& build) {
+    const PackageLayer& metadata = build.consolidated->metadata;
+    return std::string("known consolidated metadata variant (APP_VER ") + metadata.app_ver + ", VERSION " +
+           metadata.sfo_version + ", CATEGORY " + (metadata.update ? "gp" : "gd") + "): verified content for " +
+           build.label;
+}
+
 // A failure reports the step the player saw, not the cleanup after it.
 template <class Body>
 static InstallResult Tracked(const InstallHooks& hooks, Body body) {
@@ -939,11 +955,23 @@ static InstallResult InstallFromPackageFile(const fs::path& package_file, const 
         return Failure(FromCheck(identity), identity.detail);
     }
     const GameBuild& build = *identity.build;
-    const std::string recognition = PackageRecognition(source, identity, builds);
     const auto recognized = [&](InstallResult result) {
-        result.recognition = recognition;
+        if (identity.metadata_variant) {
+            if (result.ok()) {
+                result.recognition = ConsolidatedRecognition(build);
+            }
+        } else {
+            result.recognition = PackageRecognition(source, identity, builds);
+            if (identity.layer > 0 &&
+                (result.status == InstallStatus::kWrongVersion || result.status == InstallStatus::kUnsupportedBuild)) {
+                result.status = InstallStatus::kIncompatibleUpdate;
+            }
+        }
         return result;
     };
+    if (identity.metadata_variant && package.content_id() != build.content_id) {
+        return Failure(InstallStatus::kWrongGame, "the package header CONTENT_ID does not match param.sfo");
+    }
     if (hooks.expected == PackageKind::kBase && identity.layer > 0) {
         return recognized(Failure(InstallStatus::kExpectedBasePackage, std::string("update package for ") + build.label));
     }
@@ -953,21 +981,25 @@ static InstallResult InstallFromPackageFile(const fs::path& package_file, const 
     if (std::optional<InstallResult> refused = RefuseUpdateOfOtherTitle(roots, hooks, builds, build)) {
         return recognized(*refused);
     }
-    if (std::optional<InstallResult> reused = ReuseInstalledBuild(roots, builds, build, hooks.replace_active)) {
-        return recognized(*reused);
-    }
     const PackageResult loaded = package.LoadFiles();
-    if (loaded.ok()) {
-        if (std::optional<InstallResult> foreign = RejectForeignExecutable(package, identity)) {
-            return recognized(*foreign);
+    if (!loaded.ok()) {
+        return recognized(FromPackageResult(loaded));
+    }
+    if (std::optional<InstallResult> foreign = RejectForeignExecutable(package, identity)) {
+        return recognized(*foreign);
+    }
+    if (!identity.metadata_variant) {
+        if (std::optional<InstallResult> reused = ReuseInstalledBuild(roots, builds, build, hooks.replace_active)) {
+            return recognized(*reused);
         }
     }
     const Layout layout(BuildPaths(roots, build));
     if (identity.layer > 0) {
         return recognized(
-            InstallUpdatePackage(source, package, loaded, layout, roots, hooks, builds, build, paths, leftovers));
+            InstallUpdatePackage(source, package, layout, roots, hooks, builds, build, paths, leftovers));
     }
-    return recognized(InstallBasePackage(source, package, loaded, layout, hooks, builds, build, paths, leftovers));
+    return recognized(InstallStandalonePackage(source, package, layout, roots, hooks, builds, identity, paths,
+                                               leftovers));
 }
 
 InstallResult InstallFromPackage(const fs::path& package_file, const GameRoots& roots, const InstallHooks& hooks,
@@ -998,16 +1030,19 @@ static InstallResult InstallFromGameFolder(const fs::path& source_dir, const Gam
         return UnsupportedOrFailure(check, source);
     }
     const GameBuild& build = *check.build;
-    if (hooks.expected == PackageKind::kBase && IsUpdateBuild(build)) {
+    if (hooks.expected == PackageKind::kBase && IsUpdateBuild(build) && !check.metadata_variant) {
         return Failure(InstallStatus::kExpectedBasePackage, std::string("update folder for ") + build.label);
     }
-    if (hooks.expected == PackageKind::kUpdate && !IsUpdateBuild(build)) {
+    if (hooks.expected == PackageKind::kUpdate && (!IsUpdateBuild(build) || check.metadata_variant)) {
         return Failure(InstallStatus::kExpectedUpdatePackage, std::string("base folder for ") + build.label);
     }
     if (std::optional<InstallResult> refused = RefuseUpdateOfOtherTitle(roots, hooks, builds, build)) {
         return *refused;
     }
     if (std::optional<InstallResult> reused = ReuseInstalledBuild(roots, builds, build, hooks.replace_active)) {
+        if (check.metadata_variant) {
+            reused->recognition = ConsolidatedRecognition(build);
+        }
         return *reused;
     }
     const Layout layout(BuildPaths(roots, build));
@@ -1067,6 +1102,9 @@ static InstallResult InstallFromGameFolder(const fs::path& source_dir, const Gam
     result.files = files.size();
     result.linked = linked;
     result.build = &build;
+    if (check.metadata_variant) {
+        result.recognition = ConsolidatedRecognition(build);
+    }
     return result;
 }
 
@@ -1087,6 +1125,7 @@ const char* InstallStatusKey(InstallStatus status) {
     case InstallStatus::kWrongGame: return "wrong_game";
     case InstallStatus::kWrongVersion: return "wrong_version";
     case InstallStatus::kIncomplete: return "incomplete";
+    case InstallStatus::kIncompatibleContent: return "incompatible_content";
     case InstallStatus::kReadFailed: return "read_failed";
     case InstallStatus::kOverlapping: return "overlapping";
     case InstallStatus::kForeignFolder: return "foreign_folder";
@@ -1099,6 +1138,7 @@ const char* InstallStatusKey(InstallStatus status) {
     case InstallStatus::kExpectedBasePackage: return "expected_base_package";
     case InstallStatus::kExpectedUpdatePackage: return "expected_update_package";
     case InstallStatus::kUpdateForOtherTitle: return "update_for_other_title";
+    case InstallStatus::kIncompatibleUpdate: return "incompatible_update";
     case InstallStatus::kPathTooLong: return "path_too_long";
     }
     return "unknown";
@@ -1126,6 +1166,9 @@ InstallMessage DescribeInstall(InstallStatus status) {
     case InstallStatus::kIncomplete:
         return {Tr("Game files missing"),
                 Tr("The package is incomplete or some of the game's files are missing. Copy or download it again.")};
+    case InstallStatus::kIncompatibleContent:
+        return {Tr("Incompatible game files"),
+                Tr("Some game modules or metadata do not match the supported build. The log has the details.")};
     case InstallStatus::kReadFailed:
         return {Tr("Could not read the game files"),
                 Tr("The package could not be read or is damaged. Check the file, then try again.")};
@@ -1158,6 +1201,9 @@ InstallMessage DescribeInstall(InstallStatus status) {
     case InstallStatus::kUpdateForOtherTitle:
         return {Tr("Update for another game version"),
                 Tr("Install the matching game version before applying this update.")};
+    case InstallStatus::kIncompatibleUpdate:
+        return {Tr("Incompatible game update"),
+                Tr("The update does not match the supported build. The log has the details.")};
     case InstallStatus::kUnsupportedBuild:
         return {Tr("God of War: Sons of Sparta version not supported yet"),
                 Tr("Diagnostic information was written to the latest log. Please share the latest log when reporting "

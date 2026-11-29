@@ -23,8 +23,10 @@
 - **Local two-player co-op in The Pit**: the original local co-op, with Kratos and Deimos on the same PC. The story campaign stays single-player
 - **Unlock The Pit Early** and **Unlock Hermes Mode**: two independent launcher options, off by default, that open The Pit and the game's own Hermes Mode from the start. Your campaign save is never modified. See [Hermes Mode](#hermes-mode)
 - **Skip Intro**: skips the startup logos and video and continues to the title screen
-- **Cheats**: God Mode, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier, Movement Speed and Jump Height, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** changes them for the current session only. See [Cheats](#cheats)
-- **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu and The Pit
+- **Skip Dialogue** advances one spoken line per confirm press and can briefly speed up supported cinematic timelines. See [Skip Dialogue](#skip-dialogue).
+- **Reveal Full Map** uncovers unexplored areas while keeping the game's real exploration progress. See [Reveal Full Map](#reveal-full-map).
+- **Cheats**: God Mode, Super Armor, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (up to 10x), Movement Speed, Jump Height and Pass Through Gates, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** (configurable under Controls > Port hotkeys) changes them for the current session only. See [Cheats](#cheats)
+- **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu, the Map and Region Report screens and The Pit
 - **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection
 - **Display**: Windowed and Borderless Fullscreen (**F11** switches while playing), monitor selection, and the 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4 shapes
 - **Exit Game** in the title menu
@@ -52,20 +54,82 @@ without completing the campaign or entering the secret code. Turning the option 
 requirement; the original cheat-code unlock and existing Hermes saves keep working. As in the original game, the selected
 game mode is stored with the save and cannot be changed afterwards.
 
+## Skip Dialogue
+
+Set **Skip Dialogue** to **On** on the launcher's **Gameplay** page, then start the game. The default is **Off**,
+including after Reset and in older settings files.
+
+The shortcuts are separate from the game's confirmation and jump button and live on **Controls > Port hotkeys**. Press
+**G** on the keyboard or **Y** on an Xbox controller (**Triangle** on PlayStation, the top face button on Nintendo
+layouts) to advance the current spoken line. Keyboard and controller work at the same time, one press advances one line,
+and a held key or button never repeats. **A/Cross** keeps jumping and confirming the game's own prompts without
+triggering Skip Dialogue. On Xbox and PlayStation layouts the game may also use **Y/Triangle** for one of its own
+actions while a line is showing; that native action is not blocked, so the shortcut can both skip the line and perform it.
+
+Click a shortcut and press the new key, or click the Skip Dialogue controller row and press the new button, to change
+them; Esc or Back cancels and keeps the previous value. **Reset Keys**, also on Controls, puts every keyboard control,
+the port hotkeys and the Skip Dialogue button back to their defaults without changing the On/Off option. The Gameplay
+description and the Cheats menu close hint always name the saved shortcuts. A port hotkey cannot share a key with
+another port hotkey, so one press never opens a menu and skips a line at the same time. The defaults avoid the keys the
+game already uses: **Tab** is the touchpad and **F** is R2.
+
+The same option includes Cutscene Fast Forward. Eligible cinematic timelines of at least 15 seconds may run at 10×
+temporarily after an accepted press. The game continues to evaluate the timeline, and its original speed returns
+when the pending continues are handled, the timeline stops, or the three-second timeout expires. Other sequences can still advance
+individual spoken lines. The game's own full-cutscene controls remain separate.
+
+The hooks use the CUSA57767 1.00 USA and 1.01 USA profiles, including the consolidated 1.01 installation.
+They require AVX. The game log reports when a line advances, when a timeline speeds up, and why its speed returns.
+The PS5 behaviour reference is [SoS-PS5](https://github.com/OverkillLabs3/SoS-PS5).
+
+## Reveal Full Map
+
+In the launcher's **Gameplay** page, set **Reveal Full Map** to **On** before starting the game. It is **Off** by default,
+including after Reset and in older settings files. It supports CUSA57767 1.00 USA and 1.01 USA, including the consolidated
+1.01 installation.
+
+The map shows the terrain under the exploration cover, eligible Region Report entries, and authored map markers on
+valid tiles. Opening the map refreshes the original tracker for NPCs, Sacred Olive Trees and Sacred Monuments. The
+game's other marker conditions still apply.
+
+Campsites and Temples of Olympus use the original map icons. A locked destination appears dimmed and the game replaces
+its preview with the live marker when you discover it. The previews never enter the fast-travel list. The original quest,
+route, player and screenshot markers follow their own availability rules. Exploration totals, collectible and objective
+completion, saves and trophies continue to use the game's actual progress. Turn the setting **Off** and restart to see
+the map based on that progress, including any areas you explored while it was **On**.
+
+Both builds ship 46 campsite and 10 temple entries. On map open, `Reveal Full Map points:` reports the catalog,
+original and preview counts by category, along with duplicates, invalid positions and entries awaiting an original
+marker. It also counts the NPC, olive-tree and monument records read from the authored catalog. The preview hooks
+require an AVX-capable host and matching code fingerprints. A refused hook group leaves the
+terrain and authored-marker reveal available.
+
 ## Cheats
 
 The launcher's **Cheats** page holds the defaults for the next game, saved in `user\sons_of_sparta.ini`; every cheat is
-Off until you turn it on. While playing, **F10** opens the Cheats menu over the game, below the frame counter when it is shown. Keyboard, mouse
-and controller work in it (D-pad or left stick to move, A/Cross to change a row; F10, Escape or B/Circle close it). Changes made there apply to the current session only and are never saved; the next game starts from
+Off until you turn it on. While playing, **F10** (or the key saved under **Controls > Port hotkeys > Cheats menu**) opens
+the Cheats menu over the game, below the frame counter when it is shown. Keyboard, mouse
+and controller work in it (D-pad or left stick to move, A/Cross to change a row; the Cheats menu key, Escape or B/Circle
+close it). Changes made there apply to the current session only and are never saved; the next game starts from
 the launcher's values again.
 
 | Group | Cheat | Values |
 | --- | --- | --- |
 | Player | God Mode, Infinite Spartan Spirit, Infinite Magic | Off / On |
-| Combat | Damage Multiplier (the player's hits on enemies) | Off, 2x, 4x, 6x |
+| Combat | Super Armor (take damage normally without knockback, hit stun or knockdown; independent of God Mode) | Off / On |
+| Combat | Damage Multiplier (the player's hits on enemies) | Off, 2x, 4x, 6x, 10x |
 | Movement | Movement Speed (the player's own walking and running) | Off, 2x |
 | Movement | Jump Height | Off, 2x, 4x, 6x |
-| Items (F10 only) | Add 1000 Blood Orbs, Add 10 Upgrade Materials | one-shot actions |
+| Movement | Pass Through Gates (closed gates and supported barriers; normal collisions stay solid) | Off / On |
+| Items (Cheats menu only) | Add 1000 Blood Orbs, Add 10 Upgrade Materials | one-shot actions |
+
+**Pass Through Gates** is selective, not a global NoClip: only closed gates, barriers and blocks the game names as such are
+ignored, and only for the player's colliders; floors, walls, platforms, ladders, terrain, enemies and everything else stay
+solid. The gate is never opened and no quest, save or progression flag is changed. Turning it Off during a crossing keeps the
+collisions ignored until the player is clear of the gate (the row shows **Pending** meanwhile), then restores each pair to
+the state it had before. Crossing gates out of the order the game expects can reach areas early, and the game may react to
+that; no guarantee is made for paths the game was not designed to allow. See [docs/CHEATS.md](docs/CHEATS.md) for the
+supported name families, the PS4 hooks and the known limits.
 
 Both CUSA57767 1.00 and 1.01 are supported. A cheat changes the game's code only while it is On; Off is the original
 code. See [docs/CHEATS.md](docs/CHEATS.md) for how each
@@ -86,14 +150,18 @@ one works and its limits.
 | `CUSA57767` USA **1.00** | The base game package |
 | `CUSA57767` USA **1.01** | The official 1.01 update, installed over 1.00 |
 
-Both builds have the same features. The PC port version (`0.1.1`) identifies the port, launcher, runtime and renderer; the
+Some USA 1.01 packages ship as one consolidated package whose metadata says `APP_VER 01.00`, `VERSION 01.01`. The
+launcher recognizes it as 1.01, verifies the bundled executable and modules against the supported 1.01 build, and installs
+it directly; an unknown executable is refused even when the metadata matches.
+
+Both builds have the same features. The PC port version (`0.1.2`) identifies the port, launcher, runtime and renderer; the
 game build (`1.00` or `1.01`) identifies the original game content installed from your own `.pkg` files.
 
 ## Installing
 
 1. Download **SonsOfSpartaPC-v&lt;version&gt;-windows-x64.zip** from the [latest release](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/latest) and extract it into a folder you can write to.
 2. Run **sons_of_sparta.exe**. The launcher opens.
-3. On the **Play** page click **Install game...** and select your own `CUSA57767` 1.00 `.pkg` file.
+3. On the **Play** page click **Install game...** and select your own `CUSA57767` 1.00 `.pkg` file, or a consolidated USA 1.01 package.
 4. *(Optional)* Click **Install update...** and select your own official `CUSA57767` 1.01 update `.pkg`. **Remove Update...** returns to 1.00 at any time; your saves are kept.
 5. Press **PLAY**. To bring the launcher back after turning **Show this launcher** off, hold **Shift** while starting or start with `--launcher`.
 
@@ -109,7 +177,7 @@ game build (`1.00` or `1.01`) identifies the original game content installed fro
 
 **Experimental.** This is a native Linux build, not Proton or Wine, with the same launcher and options as Windows; the only
 Windows-only option is **Allow overlay programs**. The AppImage is built on Ubuntu 20.04 and passes the automated Linux
-tests and packaging checks. v0.1.1 includes fixes based on reports from real Linux and Steam Deck systems, but runtime
+tests and packaging checks. v0.1.2 includes fixes based on reports from real Linux and Steam Deck systems, but runtime
 coverage is still more limited than on Windows. Please report Linux-specific problems with the log (see
 [Reporting problems](#reporting-problems)).
 
@@ -177,6 +245,10 @@ from the `logs` folder.
 - **4K and the other resolutions above 1080p** need a powerful graphics card.
 - **Vulkan 1.3 is required**: update the graphics driver if Vulkan device creation fails. On laptops with two graphics
   cards, choose the discrete one on the launcher's **Display** page.
+- **Legacy Intel graphics on Windows**: Skylake and Gen9.5 integrated GPUs using an Intel 101.x Windows driver switch
+  every guest graphics pass to classic render passes, avoiding a known `igvk64.dll` crash inside
+  `vkCmdBeginRendering`. NVIDIA, AMD, Intel Arc, Iris Xe and Mesa ANV keep dynamic rendering. The HD Graphics 530
+  workaround is not yet confirmed on that hardware; see [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md).
 - **Overlays**: third-party Vulkan overlays (RivaTuner, Bandicam, OBS hooks) can interfere with graphics start-up. Keep
   **Allow overlay programs** off unless you need it.
 

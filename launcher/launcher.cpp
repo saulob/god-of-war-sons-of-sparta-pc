@@ -44,6 +44,7 @@
 #include "localization/ui_text.h"
 #include "options.h"
 #include "package_browser.h"
+#include "pad_capture.h"
 #include "page_icons.h"
 #include "placement.h"
 #include "play_gate.h"
@@ -107,6 +108,49 @@ int ScancodeOf(ImGuiKey key) {
         }
     }
     return 0;
+}
+
+// The controller buttons a shortcut may use, as Dear ImGui reports them.
+struct PadBinding {
+    ImGuiKey key;
+    SDL_GamepadButton button;
+};
+
+constexpr PadBinding kPadBindings[] = {
+    {ImGuiKey_GamepadFaceDown, SDL_GAMEPAD_BUTTON_SOUTH},
+    {ImGuiKey_GamepadFaceRight, SDL_GAMEPAD_BUTTON_EAST},
+    {ImGuiKey_GamepadFaceLeft, SDL_GAMEPAD_BUTTON_WEST},
+    {ImGuiKey_GamepadFaceUp, SDL_GAMEPAD_BUTTON_NORTH},
+    {ImGuiKey_GamepadBack, SDL_GAMEPAD_BUTTON_BACK},
+    {ImGuiKey_GamepadStart, SDL_GAMEPAD_BUTTON_START},
+    {ImGuiKey_GamepadL1, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER},
+    {ImGuiKey_GamepadR1, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
+    {ImGuiKey_GamepadL3, SDL_GAMEPAD_BUTTON_LEFT_STICK},
+    {ImGuiKey_GamepadR3, SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+    {ImGuiKey_GamepadDpadUp, SDL_GAMEPAD_BUTTON_DPAD_UP},
+    {ImGuiKey_GamepadDpadDown, SDL_GAMEPAD_BUTTON_DPAD_DOWN},
+    {ImGuiKey_GamepadDpadLeft, SDL_GAMEPAD_BUTTON_DPAD_LEFT},
+    {ImGuiKey_GamepadDpadRight, SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
+};
+
+uint32_t HeldPadButtons() {
+    uint32_t held = 0;
+    for (const PadBinding& binding : kPadBindings) {
+        if (ImGui::IsKeyDown(binding.key)) {
+            held |= 1u << static_cast<unsigned>(binding.button);
+        }
+    }
+    return held;
+}
+
+uint32_t PressedPadButtons() {
+    uint32_t pressed = 0;
+    for (const PadBinding& binding : kPadBindings) {
+        if (ImGui::IsKeyPressed(binding.key, false)) {
+            pressed |= 1u << static_cast<unsigned>(binding.button);
+        }
+    }
+    return pressed;
 }
 
 std::string GameFilesHelp() {
@@ -273,6 +317,7 @@ const char* StatusTitle(GameFileState state) {
     case GameFileState::kMissing: return Tr("Game files needed");
     case GameFileState::kDifferentVersion: return Tr("Different version of Sons of Sparta");
     case GameFileState::kReadError: return Tr("Could not read the game files");
+    case GameFileState::kIncompatibleContent: return Tr("Incompatible game files");
     }
     return "";
 }
@@ -283,6 +328,7 @@ std::string StatusDetail(GameFileState state) {
     case GameFileState::kMissing: return Tr("Install the game from your own .pkg file.");
     case GameFileState::kDifferentVersion: return Tr("Install a supported build from your own .pkg file.");
     case GameFileState::kReadError: return Tr("Check that the game folder can be read, then install again.");
+    case GameFileState::kIncompatibleContent: return Tr("Install a supported build from your own .pkg file.");
     }
     return "";
 }
@@ -368,6 +414,12 @@ public:
             std::move(install_folders),
         });
         os_text_ = OperatingSystemText();
+        int locale_count = 0;
+        SDL_Locale** locales = SDL_GetPreferredLocales(&locale_count);
+        if (locales && locale_count > 0) {
+            SetUiLocale(locales[0]->language, locales[0]->country ? locales[0]->country : "");
+        }
+        SDL_free(locales);
         trg::SetTranslator(&TranslateLauncherText);
         launcher_ = std::make_unique<trg::Launcher>(MakeConfig());
         updater_ = std::make_unique<trg::update::UpdateController>(MakeUpdateConfig(InstallDir()));
@@ -1002,8 +1054,11 @@ private:
     const Display* SelectedDisplay() const { return DisplayForSetting(displays_, settings_.GetInt(kMonitorKey, 1)); }
 
     void PageDisplay(trg::Ui& ui) {
-        ui.Choice("Display mode", "Borderless Fullscreen fills the monitor. F11 switches while playing.", kDisplayModeKey,
-                  "windowed", {{"windowed", "Windowed"}, {"borderless", "Borderless Fullscreen"}}, 2);
+        const std::string window_mode_key = KeyDisplayName(SavedKey(settings_, SOS_KEY_HOTKEY_WINDOW_MODE));
+        const std::string display_help = std::string("Borderless Fullscreen fills the monitor. ") + window_mode_key +
+                                         " switches while playing.";
+        ui.Choice("Display mode", display_help.c_str(), kDisplayModeKey, "windowed",
+                  {{"windowed", "Windowed"}, {"borderless", "Borderless Fullscreen"}}, 2);
         ui.Row("Window size", kWindowSizeHelp);
         WindowSizeCombo();
         ui.Row("Monitor", kMonitorHelp);
@@ -1136,6 +1191,9 @@ private:
         }
         ui.Toggle("Unlock Hermes Mode", kUnlockHermesModeHelp, kUnlockHermesModeKey, false, "Off", "On");
         ui.Toggle("Unlock The Pit Early", kUnlockThePitHelp, kUnlockThePitKey, false, "Off", "On");
+        ui.Toggle(kSkipDialogueLabel, SkipDialogueHelp(settings_, PromptStyle()).c_str(), kSkipDialogueKey, false, "Off",
+                  "On");
+        ui.Toggle(kRevealFullMapLabel, kRevealFullMapHelp, kRevealFullMapKey, false, "Off", "On");
         if (kSeparateGameProcessAvailable) {
             ui.Toggle("Allow overlay programs", kAllowOverlayProgramsHelp, kAllowOverlayProgramsKey, false, "Off", "On");
         }
@@ -1156,9 +1214,10 @@ private:
         ui.Combo(info.label, info.help, info.key, "1", options);
     }
 
-    // The saved values are the defaults of the next game; F10 changes them for one session only.
+    // The saved values are the defaults of the next game; the Cheats menu hotkey changes them for one session only.
     void PageCheats(trg::Ui& ui) {
-        ui.Help(Tr(cheats::kLauncherHelp));
+        const std::string menu_key = KeyDisplayName(SavedKey(settings_, SOS_KEY_HOTKEY_CHEATS_MENU));
+        ui.Help(CheatsMenuHelp(Tr(cheats::kLauncherHelp), menu_key).c_str());
         const bool available = build_ && sos_cheat_build(BuildKey(*build_).c_str()) != nullptr;
         if (!available) {
             ui.Help(Tr("Cheats are not available for this game build."));
@@ -1169,13 +1228,15 @@ private:
         CheatToggle(ui, cheats::Toggle::InfiniteSpirit);
         CheatToggle(ui, cheats::Toggle::InfiniteMagic);
         ui.Heading("COMBAT");
+        CheatToggle(ui, cheats::Toggle::SuperArmor);
         CheatChoice(ui, cheats::Multiplier::Damage);
         ui.Heading("MOVEMENT");
         CheatChoice(ui, cheats::Multiplier::MovementSpeed);
         CheatChoice(ui, cheats::Multiplier::JumpHeight);
+        CheatToggle(ui, cheats::Toggle::PassThroughGates);
         ImGui::EndDisabled();
         ui.Heading("ITEMS");
-        ui.Help(Tr(cheats::kActionsHelp));
+        ui.Help(CheatsMenuHelp(Tr(cheats::kActionsHelp), menu_key).c_str());
         ui.EndRows();
     }
 
@@ -1188,7 +1249,9 @@ private:
         }
         ui.Info("Controller", "Automatic: PlayStation and Xbox controllers work without setup.");
         ui.Info("Keyboard", "Always on, together with the controller.");
-        if (ui.ConfirmRow("Keyboard defaults", "Puts the keyboard controls and the port hotkeys back to their defaults.",
+        if (ui.ConfirmRow("Keyboard defaults",
+                          "Puts the keyboard controls, the port hotkeys and the Skip Dialogue controller button back to "
+                          "their defaults.",
                           "Reset to defaults", "Put every key back to its default?", "Reset")) {
             ResetKeys(settings_);
             ui.SetStatus("Keys reset to defaults.");
@@ -1200,10 +1263,20 @@ private:
             }
         }
         if (ui.Section("Port hotkeys", true)) {
+            ui.Help(Tr(kPortHotkeysHelp));
             for (int action = SOS_KEY_FIRST_HOTKEY; action < SOS_KEY_COUNT; ++action) {
                 KeyRow(ui, static_cast<SosKeyAction>(action));
+                if (action == SOS_KEY_HOTKEY_SKIP_DIALOGUE) {
+                    ControllerButtonRow(ui);
+                }
             }
         }
+    }
+
+    int PromptStyle() const {
+        int style = SOS_PROMPTS_AUTOMATIC;
+        sos_prompt_style_parse(settings_.Get(kControllerPromptsKey, kDefaultControllerPrompts).c_str(), &style);
+        return style;
     }
 
     void KeyRow(trg::Ui& ui, SosKeyAction action) {
@@ -1213,9 +1286,37 @@ private:
             return;
         }
         if (const int scancode = ScancodeOf(*key)) {
+            if (const char* used = PortHotkeyConflict(settings_, action, scancode)) {
+                char text[160];
+                std::snprintf(text, sizeof(text), Tr(kHotkeyTakenHelp), KeyDisplayName(scancode).c_str(), Tr(used));
+                ui.SetStatus(text);
+                return;
+            }
             SetKey(settings_, action, scancode);
         } else {
             ui.SetStatus("That key cannot be used.");
+        }
+    }
+
+    // Skip Dialogue's controller button: the next button pressed binds it; Back or a click on the row cancels.
+    void ControllerButtonRow(trg::Ui& ui) {
+        const int saved = SavedSkipDialogueButton(settings_);
+        ui.Row(Tr(kSkipDialogueButtonLabel));
+        if (pad_capture_.Active()) {
+            // Not reachable by navigation: the next controller button must be captured, A included.
+            ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+            const bool cancelled = ui.AccentButton(Tr(kPressButtonHelp), ImVec2(-FLT_MIN, 0));
+            ImGui::PopItemFlag();
+            const bool back = ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false);
+            const int button = pad_capture_.Step(HeldPadButtons(), PressedPadButtons(), ImGui::GetFrameCount(),
+                                                 cancelled || LauncherEscape().Take() || back);
+            if (button >= 0) {
+                SetSkipDialogueButton(settings_, button);
+            }
+            return;
+        }
+        if (ImGui::Button(ControllerButtonDisplayName(saved, PromptStyle()).c_str(), ImVec2(-FLT_MIN, 0))) {
+            pad_capture_.Begin(HeldPadButtons(), ImGui::GetFrameCount());
         }
     }
 
@@ -1333,6 +1434,7 @@ private:
     PlayGate play_;
     ProblemDialog problem_;
     PlacementTracker placement_;
+    PadCapture pad_capture_;
     double play_started_ = 0.0;
     std::shared_ptr<InstallResult> outcome_;
     trg::Task install_;

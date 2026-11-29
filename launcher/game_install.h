@@ -24,6 +24,7 @@ enum class InstallStatus {
     kWrongGame,
     kWrongVersion,
     kIncomplete,
+    kIncompatibleContent,
     kReadFailed,
     kOverlapping,
     kForeignFolder,
@@ -36,6 +37,7 @@ enum class InstallStatus {
     kExpectedBasePackage,
     kExpectedUpdatePackage,
     kUpdateForOtherTitle,
+    kIncompatibleUpdate,
     // The installed game's longest file would not fit MAX_PATH and the process has no long paths.
     kPathTooLong,
 };

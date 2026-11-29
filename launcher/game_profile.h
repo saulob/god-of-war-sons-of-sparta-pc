@@ -22,6 +22,16 @@ struct PackageLayer {
     bool update;
 };
 
+struct FileFingerprint {
+    const char* path;
+    const char* sha256;
+};
+
+struct ConsolidatedPackage {
+    PackageLayer metadata;
+    std::span<const FileFingerprint> fingerprints;
+};
+
 struct GameBuild {
     const char* title_id;
     const char* content_id;
@@ -37,6 +47,8 @@ struct GameBuild {
     const char* code_build = "";
     bool skip_intro = false; // the game code the skip uses is verified for this build (src/sos_skip_intro.c)
     std::span<const SosResolutionSite> resolution_sites = {}; // empty: the build runs only at its native size
+    const ConsolidatedPackage* consolidated = nullptr;
+    const char* update_discmap = nullptr;
 };
 
 bool IsBuildExecutable(const GameBuild& build, std::string_view sha256);
@@ -69,6 +81,7 @@ inline constexpr const char* kBundledModules[] = {
     "Media/Modules/Il2cppUserAssemblies.prx",
 };
 
+inline constexpr char kIl2cppMetadata[] = "Media/Metadata/global-metadata.dat";
 inline constexpr char kPreparedMarker[] = ".sos_view.json";
 
 } // namespace sos

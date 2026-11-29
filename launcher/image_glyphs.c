@@ -41,6 +41,10 @@ static const int8_t kIconMapSheet[] = {
     SOS_GLYPH_RIGHT_STICK_PRESS, SOS_GLYPH_LEFT_STICK_PRESS, SOS_GLYPH_TOUCHPAD,
 };
 static const int8_t kFilledSheet[] = {SOS_GLYPH_WEST, SOS_GLYPH_EAST, SOS_GLYPH_SOUTH, SOS_GLYPH_NORTH};
+static const int8_t kPlaystationSheet[] = {
+    NONE, NONE, NONE, NONE, NONE, NONE, NONE, SOS_GLYPH_LEFT_SHOULDER,
+    NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE, SOS_GLYPH_RIGHT_SHOULDER,
+};
 #undef NONE
 
 #define SHEET(prefix, glyphs) {prefix, sizeof(prefix) - 1, glyphs, sizeof(glyphs)}
@@ -54,6 +58,7 @@ static const struct {
     SHEET("PS_ButtonPrompts_", kIconMapSheet),
     SHEET("PS4_ButtonPrompts_", kIconMapSheet),
     SHEET("ButtonPromptSheetTemp(256,64)_", kFilledSheet),
+    SHEET("Playstation_SpriteSheet_", kPlaystationSheet),
 };
 
 SosGlyph sos_image_glyph_of_name(const uint16_t *name, int32_t length) {

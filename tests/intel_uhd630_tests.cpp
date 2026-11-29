@@ -1,9 +1,9 @@
-// Issue #2 (Intel UHD Graphics 630, driver 101.2135, Vulkan 1.3.215): an access violation reading 0x298 in a host DLL
-// that v0.1.0 named only "module+0x5cfab2", under Scheduler::BeginRendering on the Vulkan recorder thread. Checks that a
-// report now names the DLL with its base, offset and file version and no path, that the Bug Report scrubber keeps that
-// line, that the newest vkCmdBeginRendering is reported with its attachments and whether the driver was still inside it,
-// the UHD 630 capability profile (interpolation route, no pipeline binaries without maintenance5), and the production
-// wiring. No window, GPU, launcher or game.
+// Issue #2 and SOS-FMMSGD (Intel Gen9/Gen9.5, driver 101.x, Vulkan 1.3.215): an access violation reading 0x298 in a
+// host DLL under Scheduler::BeginRendering on the Vulkan recorder thread. Checks that a report names the DLL with its
+// base, offset and file version and no path, that the Bug Report scrubber keeps that line, that the newest render pass is
+// reported with its attachments, whether the driver was still inside it and the active rendering mode, the Intel Gen9
+// device and 101 driver policy, classic render pass completeness/compatibility for color, depth, stencil, MRT, MSAA and
+// unbound slots, the UHD 630 capability profile, and the production wiring. No window, GPU, launcher or game.
 #include <windows.h>
 
 #include <cstdint>
@@ -262,6 +262,27 @@ void TestRenderingTrace() {
           "the packed shape keeps every field at the device limits");
     char small[16];
     Check(trace.Describe(small, sizeof(small)) == 15 && small[15] == 0, "a short buffer stays terminated");
+
+    DcpRendering::Details details{.command_buffer = 0x1234};
+    details.colors[0] = {.format = 37, .layout = 2, .samples = 1, .clear = true};
+    trace.Begin({.colors = 1, .width = 1280, .height = 720, .layers = 1}, 8912, details, true);
+    char extended[768];
+    trace.Describe(extended, sizeof(extended));
+    Check(Contains(extended, "vkCmdBeginRenderPass #4 IN PROGRESS") &&
+              Contains(extended, "cmd=0x1234 last_completed=vkCmdBeginRendering") &&
+              Contains(extended, "c0=[format=37 layout=2 samples=1 load=clear]"),
+          "legacy begin records command buffer, attachment and last completed operation");
+    trace.End();
+    trace.BeginEnd();
+    trace.Describe(extended, sizeof(extended));
+    Check(Contains(extended, "vkCmdEndRenderPass #4 IN PROGRESS") &&
+              Contains(extended, "last_completed=vkCmdBeginRenderPass"),
+          "legacy end is reported independently from legacy begin");
+    trace.End();
+    trace.Describe(extended, sizeof(extended));
+    Check(Contains(extended, "vkCmdEndRenderPass #4 returned") &&
+              Contains(extended, "last_completed=vkCmdEndRenderPass"),
+          "legacy end completion is reported");
 }
 
 void TestUhd630Profile() {
@@ -284,18 +305,168 @@ void TestUhd630Profile() {
     Check(!PipelineBinariesUsable(true, false, true) && !PipelineBinariesUsable(true, true, false),
           "an extension without its feature does not enable pipeline binaries");
     Check(PipelineBinariesUsable(true, true, true), "pipeline binaries with maintenance5 and both features");
+
+    constexpr std::uint32_t intel = 0x8086;
+    constexpr std::uint32_t v2115 = (101u << 14) | 2115u;
+    constexpr std::uint32_t v2135 = (101u << 14) | 2135u;
+    constexpr std::uint32_t v2145 = (101u << 14) | 2145u;
+    Check(NeedsClassicRenderPass(intel, 0x1912, true, v2115), "HD 530 selects Classic Render Pass on 101.2115");
+    Check(NeedsClassicRenderPass(intel, 0x191b, true, v2115), "mobile HD 530 selects the same route");
+    Check(NeedsClassicRenderPass(intel, 0x1916, true, v2115), "HD 520 shares the reported fault signature");
+    Check(NeedsClassicRenderPass(intel, 0x1902, true, v2115) &&
+              NeedsClassicRenderPass(intel, 0x1926, true, v2115) &&
+              NeedsClassicRenderPass(intel, 0x1927, true, v2115), "HD 510/540/550 belong to Skylake Gen9");
+    Check(NeedsClassicRenderPass(intel, 0x5912, true, v2115) &&
+              NeedsClassicRenderPass(intel, 0x591b, true, v2115) &&
+              NeedsClassicRenderPass(intel, 0x5916, true, v2145), "HD 610/620/630 belong to Kaby Lake Gen9.5");
+    Check(NeedsClassicRenderPass(intel, 0x3e92, true, v2135) &&
+              NeedsClassicRenderPass(intel, 0x3e93, true, v2115) &&
+              NeedsClassicRenderPass(intel, 0x9b41, true, v2145) &&
+              NeedsClassicRenderPass(intel, 0x9bc5, true, v2115), "UHD 610/620/630 cover Coffee and Comet Lake");
+    Check(NeedsClassicRenderPass(intel, 0x3184, true, v2115) &&
+              NeedsClassicRenderPass(intel, 0x3185, true, v2115), "UHD 600/605 cover Gemini Lake");
+    Check(!NeedsClassicRenderPass(intel, 0x1912, false, v2115), "Mesa Intel stays dynamic");
+    Check(!NeedsClassicRenderPass(intel, 0x1912, true, 27u << 14), "drivers outside the 101 family stay dynamic");
+    Check(!NeedsClassicRenderPass(intel, 0x56a0, true, v2115) &&
+              !NeedsClassicRenderPass(intel, 0x9a49, true, v2115),
+          "Intel Arc and Iris Xe stay dynamic");
+    Check(!NeedsClassicRenderPass(0x10de, 0x1912, true, v2115), "NVIDIA stays dynamic");
+    Check(!NeedsClassicRenderPass(0x1002, 0x3e92, true, v2115), "AMD stays dynamic");
+    Check(!NeedsClassicRenderPass(0x1002, 0x163f, false, v2115), "Steam Deck stays dynamic");
+    Check(!NeedsClassicRenderPass(intel, 0x1234, true, v2115), "an unknown Intel device stays dynamic");
+}
+
+void TestClassicPasses() {
+    using namespace Vulkan::GpuCompat;
+    const auto color = [](std::uint32_t format, std::uint32_t samples, LoadOp load = LoadOp::Load) {
+        return ClassicAttachment{.format = format, .samples = samples, .layout = ColorAttachmentOptimal,
+                                 .load = load, .store = StoreOp::Store};
+    };
+    const auto depth = [](std::uint32_t format, std::uint32_t samples, bool stencil) {
+        return ClassicAttachment{.format = format, .samples = samples, .layout = DepthStencilAttachmentOptimal,
+                                 .load = LoadOp::Clear, .store = StoreOp::Store,
+                                 .stencil_layout = DepthStencilAttachmentOptimal,
+                                 .stencil_load = stencil ? LoadOp::Clear : LoadOp::DontCare,
+                                 .stencil_store = stencil ? StoreOp::Store : StoreOp::DontCare,
+                                 .depth_aspect = true, .stencil_aspect = stencil};
+    };
+
+    // SOS-FMMSGD: color-only, one attachment, no depth/stencil, 1280x720, one layer.
+    ClassicPass report_pass{};
+    report_pass.color_count = 1;
+    report_pass.colors[0] = color(37, 1, LoadOp::Clear);
+    Check(ClassicPassComplete(report_pass), "SOS-FMMSGD color-only pass is representable");
+    const ClassicPass compatible = ClassicPassCompatibleOnly(report_pass);
+    Check(ClassicPassCompatible(report_pass, compatible), "load/layout differences do not break compatibility");
+    Check(!ClassicPassCompatible(report_pass, ClassicPass{}), "an unbound slot is not compatible with a bound one");
+
+    ClassicPass depth_only{};
+    depth_only.depth_stencil = depth(126, 1, false);
+    Check(ClassicPassComplete(depth_only), "depth-only pass is representable");
+
+    ClassicPass stencil_only{};
+    stencil_only.depth_stencil = depth(126, 1, true);
+    stencil_only.depth_stencil.depth_aspect = false;
+    Check(ClassicPassComplete(stencil_only), "stencil-only pass is representable");
+
+    ClassicPass color_depth_stencil{};
+    color_depth_stencil.color_count = 2;
+    color_depth_stencil.colors[0] = color(37, 1);
+    color_depth_stencil.colors[1] = color(44, 1);
+    color_depth_stencil.depth_stencil = depth(126, 1, true);
+    Check(ClassicPassComplete(color_depth_stencil), "two colours with depth and stencil are representable");
+
+    ClassicPass msaa{};
+    msaa.color_count = 1;
+    msaa.colors[0] = color(37, 4);
+    Check(ClassicPassComplete(msaa), "a 4x colour attachment is representable");
+
+    ClassicPass missing_format{};
+    missing_format.color_count = 1;
+    Check(ClassicPassComplete(missing_format), "an unbound color slot with no view is legal");
+    missing_format.colors[0] = color(37, 0);
+    Check(!ClassicPassComplete(missing_format), "a bound slot without samples is refused");
+    ClassicPass too_many{};
+    too_many.color_count = MaxClassicColorAttachments + 1;
+    Check(!ClassicPassComplete(too_many), "more than eight colours are refused");
+
+    ClassicPass format_mismatch = report_pass;
+    format_mismatch.colors[0].format = 44;
+    ClassicPass sample_mismatch = report_pass;
+    sample_mismatch.colors[0].samples = 4;
+    Check(!ClassicPassCompatible(report_pass, format_mismatch), "format mismatch is incompatible");
+    Check(!ClassicPassCompatible(report_pass, sample_mismatch), "sample-count mismatch is incompatible");
+
+    ClassicPass gap{};
+    gap.color_count = 2;
+    gap.colors[0] = color(37, 1);
+    Check(ClassicPassComplete(gap) && ClassicPassCompatible(gap, ClassicPassCompatibleOnly(gap)),
+          "an unbound slot inside an MRT mask compacts to VK_ATTACHMENT_UNUSED");
+}
+
+void TestRenderingMode() {
+    DcpRendering::SetMode("classic_render_pass");
+    DcpRendering::Tracker trace{[](const char*) {}};
+    trace.Begin({.colors = 1, .width = 1280, .height = 720, .layers = 1}, 8912);
+    trace.End();
+    char text[256];
+    trace.Describe(text, sizeof(text));
+    Check(std::string(text).find("rendering_mode=classic_render_pass") != std::string::npos,
+          std::string("the crash summary names the active renderer: ") + text);
+    DcpRendering::SetMode(nullptr);
+    trace.Describe(text, sizeof(text));
+    Check(std::string(text).find("rendering_mode=") == std::string::npos,
+          "no mode is printed when none was selected");
 }
 
 void TestWiring() {
     const std::string scheduler = Source("gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp");
-    const size_t begin = scheduler.find("trace.Begin(RenderingShape(info), Common::GpuTrace::CurrentThreadId());");
+    const size_t begin = scheduler.find("trace.Begin(RenderingShape(info), Common::GpuTrace::CurrentThreadId(),");
     const size_t call = scheduler.find("cmdbuf.beginRendering(info);", begin);
     const size_t end = scheduler.find("trace.End();", call);
     Check(begin != std::string::npos && call != std::string::npos && end != std::string::npos &&
-              call - begin < 120 && end - call < 60,
+              call - begin < 180 && end - call < 60,
           "every replayed vkCmdBeginRendering is bracketed by the rendering trace");
     Check(Contains(scheduler, "if (!info.pColorAttachments[i].imageView) {\n            shape.unbound_colors |= 1u << i;"),
           "unbound colour attachments are the ones with a null image view");
+    Check(Contains(scheduler, "if (instance.UsesClassicRenderPass())") &&
+              Contains(scheduler, "const auto desc = DescribeClassicPass(new_state);") &&
+              Contains(scheduler, "GpuCompat::ClassicPassComplete(desc)") &&
+              Contains(scheduler, "DeferOperation(") &&
+              Contains(scheduler, "cmdbuf.beginRenderPass(info, vk::SubpassContents::eInline);") &&
+              Contains(scheduler, "cmdbuf.endRenderPass();"),
+          "every representable guest pass uses Classic Render Pass, pairs begin/end and defers framebuffer destruction");
+    Check(Contains(scheduler, "clearValueCount = clear_count,") &&
+              Contains(scheduler, "for (u32 i = 0; i < state.num_color_attachments; ++i) {"),
+          "classic clear values cover every bound attachment in framebuffer order");
+    Check(Contains(scheduler, "GPU compatibility: Classic Render Pass cannot represent this pass"),
+          "an unrepresentable pass is named, not silently sent to the driver");
+
+    const std::string pipeline = Source("gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp");
+    Check(Contains(pipeline, "if (instance.UsesClassicRenderPass())") &&
+              Contains(pipeline, "GpuCompat::ClassicPassComplete(pass)") &&
+              Contains(pipeline, "classic_pass = instance.GetClassicRenderPass(") &&
+              Contains(pipeline, ".pNext = classic_pass ? nullptr : &pipeline_rendering_ci,") &&
+              Contains(pipeline, ".renderPass = classic_pass,"),
+          "guest pipelines use the classic pass for colour, depth, stencil and MRT state");
+
+    const std::string blit = Source("gpu/shadps4/video_core/texture_cache/blit_helper.cpp");
+    Check(Contains(blit, "Vulkan::GpuCompat::ClassicPass pass{};") &&
+              Contains(blit, ".renderPass = classic_pass,"),
+          "texture-cache blit pipelines are created for the same classic pass as their draw");
+
+    const std::string scene = Source("gpu/shadps4/video_core/renderer_vulkan/vk_scene_resolution.cpp");
+    Check(Contains(scene, "if (instance.UsesClassicRenderPass())") &&
+              Contains(scene, ".renderPass = classic_pass,") &&
+              Contains(scene, "cmd.beginRenderPass("),
+          "the depth/stencil scene resample uses the same classic pass");
+
+    const std::string instance = Source("gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp");
+    Check(Contains(instance, "GpuCompat::NeedsClassicRenderPass(") &&
+              Contains(instance, "GPU compatibility: Classic Render Pass enabled") &&
+              Contains(instance, "DcpRendering::SetMode(classic_render_pass ? \"classic_render_pass\"") &&
+              Contains(instance, "createRenderPass2Unique"),
+          "the device selects the classic path before the first pass and records it in crash diagnostics");
 
     const std::string guard = Source("src/crash_guard.c");
     size_t uses = 0;
@@ -316,8 +487,14 @@ void TestWiring() {
     Check(windows != std::string::npos && thread.find("sos_thread_label_set(name);", windows) - windows < 120,
           "host threads such as dcp:VkRecorder are named in crash reports");
 
-    Check(Contains(Source("gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp"), "GpuCompat::PipelineBinariesUsable("),
-          "the device uses the tested pipeline-binary rule");
+    Check(Contains(instance, "GpuCompat::PipelineBinariesUsable("), "the device uses the tested pipeline-binary rule");
+    Check(Contains(instance, "GpuCompat::NeedsClassicRenderPass(") &&
+              Contains(instance, "vulkan13.dynamicRendering && vulkan13.synchronization2"),
+          "device selection checks the required features and the Intel Gen9 driver policy");
+    Check(Contains(instance, "get<vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT>().vertexInputDynamicState &&") &&
+              Contains(instance, ".attachmentFeedbackLoopLayout &&") &&
+              Contains(instance, ".attachmentFeedbackLoopDynamicState &&"),
+          "optional rendering features are checked before enabling their extensions");
     Check(Contains(Source("CMakeLists.txt"), "src/crash_guard.c src/host_module.c"), "the game links host_module.c");
 }
 
@@ -329,6 +506,8 @@ int main() {
     TestScrubberKeepsModuleLine();
     TestRenderingTrace();
     TestUhd630Profile();
+    TestClassicPasses();
+    TestRenderingMode();
     TestWiring();
     std::printf("intel-uhd630: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

@@ -47,6 +47,35 @@ FUNCTIONS = [
      "UnityEngine.Vector2 (UnityEngine.Vector2 moveDelta)", "Assembly-CSharp.dll"),
     ("jump_angle", "MoveStateJump", "GetJumpAngleAsForwardDirectionVector",
      "UnityEngine.Vector2 (float customForwardAdjustmentFactor)", "Assembly-CSharp.dll"),
+    ("transform_of", "UnityEngine.Component", "get_transform", "UnityEngine.Transform ()", "UnityEngine.CoreModule.dll"),
+    ("parent_of", "UnityEngine.Transform", "get_parent", "UnityEngine.Transform ()", "UnityEngine.CoreModule.dll"),
+    ("child_count", "UnityEngine.Transform", "get_childCount", "int ()", "UnityEngine.CoreModule.dll"),
+    ("child_at", "UnityEngine.Transform", "GetChild", "UnityEngine.Transform (int index)", "UnityEngine.CoreModule.dll"),
+    ("object_name", "UnityEngine.Object", "get_name", "string ()", "UnityEngine.CoreModule.dll"),
+    ("layer", "UnityEngine.GameObject", "get_layer", "int ()", "UnityEngine.CoreModule.dll"),
+    ("instance_id", "UnityEngine.Object", "GetInstanceID", "int ()", "UnityEngine.CoreModule.dll"),
+    ("hit_collider", "UnityEngine.RaycastHit2D", "get_collider", "UnityEngine.Collider2D ()",
+     "UnityEngine.Physics2DModule.dll"),
+    ("is_trigger", "UnityEngine.Collider2D", "get_isTrigger", "bool ()", "UnityEngine.Physics2DModule.dll"),
+    ("enabled", "UnityEngine.Behaviour", "get_enabled", "bool ()", "UnityEngine.CoreModule.dll"),
+    ("attached_rigidbody", "UnityEngine.Collider2D", "get_attachedRigidbody", "UnityEngine.Rigidbody2D ()",
+     "UnityEngine.Physics2DModule.dll"),
+    ("body_type", "UnityEngine.Rigidbody2D", "get_bodyType", "UnityEngine.RigidbodyType2D ()",
+     "UnityEngine.Physics2DModule.dll"),
+    ("collider_bounds", "UnityEngine.Collider2D", "get_bounds", "UnityEngine.Bounds ()", "UnityEngine.Physics2DModule.dll"),
+    ("ignore_collision", "UnityEngine.Physics2D", "IgnoreCollision",
+     "static void (UnityEngine.Collider2D collider1, UnityEngine.Collider2D collider2, bool ignore)",
+     "UnityEngine.Physics2DModule.dll"),
+    ("get_ignore_collision", "UnityEngine.Physics2D", "GetIgnoreCollision",
+     "static bool (UnityEngine.Collider2D collider1, UnityEngine.Collider2D collider2)", "UnityEngine.Physics2DModule.dll"),
+    ("component_count", "UnityEngine.GameObject", "GetComponentCount", "int ()", "UnityEngine.CoreModule.dll"),
+    ("component_at", "UnityEngine.GameObject", "GetComponentAtIndex", "UnityEngine.Component (int index)",
+     "UnityEngine.CoreModule.dll"),
+    ("move_position", "CharacterMovement", "MovePosition", "void (UnityEngine.Vector2 delta)", "Assembly-CSharp.dll"),
+    ("my_position_2d", "CharacterMovement", "MyPosition2D", "UnityEngine.Vector2 ()", "Assembly-CSharp.dll"),
+    ("apply_force_to_target", "EventModules.PhysicsEventModules.EventModule_ApplyPhysicsForce", "ApplyForceToTarget",
+     "static void (UnityEngine.GameObject target, UnityEngine.Vector2 force, bool bypassPhysicsLockCheck, generic maxMagnitude)",
+     "Assembly-CSharp.dll"),
 ]
 
 # (key, type, field, offset, image): the layout the handlers read; a build with another offset is refused.
@@ -63,6 +92,9 @@ FIELDS = [
     ("hit_target", "EntityComponents.HitEventData", "hitEntity", 0x20, "Assembly-CSharp.dll"),
     ("hit_config", "EntityComponents.HitEventData", "hitConfig", 0x28, "Assembly-CSharp.dll"),
     ("hit_args", "EntityComponents.HitEventData", "eventModuleArgs", 0x30, "Assembly-CSharp.dll"),
+    ("hit_affected_by_super_armor", "EntityComponents.HitEventData", "hitAffectedBySuperArmor", 0x43, "Assembly-CSharp.dll"),
+    ("allowed_in_super_armor", "EntityComponents.HitReactionElement", "allowedInSuperArmor", 0x54, "Assembly-CSharp.dll"),
+    ("args_instigator", "EventModuleApplicationArgs", "optionalInstigator", 0x18, "Assembly-CSharp.dll"),
     ("damage_module", "EventModules.HitConfig", "damageModule", 0x10, "Assembly-CSharp.dll"),
     ("damage_config", "EventModules.EventModule_Damage", "damageConfig", 0x10, "Assembly-CSharp.dll"),
     ("damage_value", "DamageConfig", "damage", 0x10, "Assembly-CSharp.dll"),
@@ -71,6 +103,18 @@ FIELDS = [
     ("jump_forward_adjustment", "MoveStateJump", "forwardAdjustmentFactor", 0x9C, "Assembly-CSharp.dll"),
     ("jump_context", "MoveStateAerialBase", "context", 0x58, "Assembly-CSharp.dll"),
     ("wallet_count", "PersistentData.PlayerWallet", "walletCount", 0x20, "Assembly-CSharp.dll"),
+    ("falling_collider", "PlayerMovement", "fallingCollider", 0x178, "Assembly-CSharp.dll"),
+    ("contact_map", "PlayerMovement", "contactMap", 0x190, "Assembly-CSharp.dll"),
+    ("main_collider", "CharacterMovement", "collider", 0x90, "Assembly-CSharp.dll"),
+    ("movement_input", "MovementComponent", "currentMovementInput", 0x2C, "Assembly-CSharp.dll"),
+    ("lazy_contact_results", "LazyPlayerPhysicsContactMap", "cachedResults", 0x18, "Assembly-CSharp.dll"),
+    ("left_contacts", "PlayerPhysicsContactMap", "leftContacts", 0x18, "Assembly-CSharp.dll"),
+    ("right_contacts", "PlayerPhysicsContactMap", "rightContacts", 0x20, "Assembly-CSharp.dll"),
+    ("contact_contacts", "ContactEdge", "contacts", 0x10, "Assembly-CSharp.dll"),
+    ("contact_count", "ContactEdge", "numContactsMet", 0x18, "Assembly-CSharp.dll"),
+    # RaycastHit2D is a value type: these metadata offsets include the 0x10 object header, so the runtime local uses -0x10.
+    ("hit_normal", "UnityEngine.RaycastHit2D", "m_Normal", 0x20, "UnityEngine.Physics2DModule.dll"),
+    ("hit_collider_id", "UnityEngine.RaycastHit2D", "m_Collider", 0x30, "UnityEngine.Physics2DModule.dll"),
 ]
 
 # Item ids: Add 1000 Blood Orbs and Add 10 Upgrade Materials. Boss trophies (loot_boss_*) only their boss gives.
@@ -96,16 +140,40 @@ SITES = [
      hexpattern("c5 f8 28 c8 c5 f2 58 43 20 c5 fa 10 4b 24"), 4, 5, 5, None, False),
     ("magic", "Infinite Magic", "EntityComponents.ManaState", "OffsetMana", "void (float amount, bool fromRegeneration)",
      hexpattern("c5 f8 55 c1 c5 fa 11 43 28 48 8b 7b 38"), 4, 5, 5, None, False),
-    ("damage", "Damage Multiplier", "EntityComponents.Hittable", "ExecuteHitEvent", None,
-     hexpattern("48 8b 43 28 48 85 c0 0f 84 ?? ?? ?? ?? 48 8b 78 10 48 85 ff 74 ?? 48 8b 07 48 8b 73 30 "
-                "48 8b 90 80 01 00 00 ff 90 78 01 00 00"), 36, 6, 6, None, False),
+    ("damage", "Damage Multiplier", "EventModules.EventModule_Damage", "ApplyModule",
+     "void (EventModuleApplicationArgs args)",
+     hexpattern("c4 c1 7a 10 45 10 c5 f8 54 05 ?? ?? ?? ?? 4c 89 ef 48 83 c7 40 c4 c1 7a 11 45 10"), 0, 6, 6, None, False),
     ("movement", "Movement Speed", "PlayerMovement", "TickPseudoPhysics", None,
      hexpattern("c5 fb 10 83 e0 00 00 00 48 89 df 31 f6 e8 ?? ?? ?? ??"), 13, 5, 5, "slope_aligned", False),
     ("jump", "Jump Height", "<DelayStartJumping>d__27", "MoveNext", None,
      hexpattern("c5 fa 10 83 9c 00 00 00 4c 8b 73 58 48 89 df e8 ?? ?? ?? ?? 80 3d ?? ?? ?? ?? 00"), 20, 7, 7,
      "jump_angle", True),
+    # GateMove(movement, delta) replaces the tick's MovePosition call: it ticks the crossing, then moves the player.
+    ("gate_move", "Pass Through Gates", "PlayerMovement", "TickPseudoPhysics",
+     "void (float deltaTime, RootMotionResult rootMotionResult)",
+     hexpattern("c5 f8 28 45 c0 48 89 df 31 f6 e8 ?? ?? ?? ?? c5 fa 12 45 90"), 10, 5, 5, "move_position", False),
+    # The first RaycastHit2D.get_collider in CollisionBlockedAhead: a compatible gate reads as no hit.
+    ("gate_blocked", "Pass Through Gates",
+     "BooleanEvaluators.BooleanEvaluators_Navigation.BooleanEvaluator_CollisionBlockedAhead", "EvaluateFilter",
+     "bool (BooleanEvaluators.BooleanEvaluationArgs args)",
+     hexpattern("48 8d 7d 90 31 f6 e8 ?? ?? ?? ?? 48 8b 3d"), 6, 5, 5, "hit_collider", False),
+    # SetPhysicsLockState's check of the lock list, with the arguments in rbx/r14/r15d and one atomic instruction.
+    ("gate_lock", "Pass Through Gates", "CharacterMovement", "SetPhysicsLockState", "void (string lockID, bool lockEnabled)",
+     hexpattern("48 83 bb 18 01 00 00 00 4c 8d a3 18 01 00 00 0f 84"), 0, 8, 8, None, False),
     ("wallet_tick", "Item actions", "PlayerController", "Update", "void ()",
      hexpattern("c3 00 00 00 00"), 0, 5, 1, None, False),
+    ("super_armor_react", "Super Armor", "EntityComponents.HitReactor", "OnHitReceived",
+     "void (EntityComponents.HitEventData hitEventData)",
+     hexpattern("48 83 7b 28 00 0f 84 ?? ?? ?? ??"), 0, 5, 5, None, False),
+    ("super_armor_impulse", "Super Armor", "EntityComponents.Hittable", "ExecuteHitEvent", None,
+     hexpattern("c5 fa 12 c0 c5 f8 59 85 60 ff ff ff 49 8b 04 24 4c 89 e7 48 8b b0 40 02 00 00 ff 90 38 02 00 00"),
+     4, 8, 8, None, False),
+    ("super_armor_trigger_kb", "Super Armor", "EventModules.EventModule_ApplyKnockbackFromTrigger", "ApplyKnockback",
+     "static void (UnityEngine.GameObject source, UnityEngine.GameObject target, float knockbackForceMagnitude, float knockbackPitch)",
+     hexpattern("48 8b 03 c5 f8 28 45 90 48 89 df 48 8b b0 40 02 00 00 ff 90 38 02 00 00"), 18, 6, 6, None, False),
+    ("super_armor_last_impulse", "Super Armor", "EventModules.EventModule_ApplyImpulseFromLastReceivedHit", "ApplyModule",
+     "void (EventModuleApplicationArgs args)",
+     hexpattern("c5 fa 12 c0 c5 f0 59 c0 e8 ?? ?? ?? ??"), 8, 5, 5, "apply_force_to_target", False),
 ]
 
 PRIMITIVES = {1: "void", 2: "bool", 3: "char", 4: "sbyte", 5: "byte", 6: "short", 7: "ushort", 8: "int", 9: "uint",
@@ -403,9 +471,23 @@ def locate(version):
             raise ValueError(f"{key}: the padding ends before the detour")
         starts, targets = sweep(code)
         offset = site - begin
-        if offset not in starts or decode(code, offset)[0] != executed:
-            raise ValueError(f"{key}: {site:#x} is not one whole {executed}-byte instruction of {type_name}::{name}")
-        if any(offset < t < offset + length for t in targets) or any(offset < s < offset + executed for s in starts):
+        if offset not in starts:
+            raise ValueError(f"{key}: {site:#x} is not an instruction of {type_name}::{name}")
+        at2, whole = offset, 0
+        while whole < executed:
+            try:
+                size = decode(code, at2)[0]
+            except IndexError:
+                size = 0
+            if size <= 0 or whole + size > executed:
+                raise ValueError(f"{key}: the {executed} bytes it runs are not whole instructions")
+            at2 += size
+            whole += size
+        if whole != executed:
+            raise ValueError(f"{key}: the {executed} bytes it runs are not whole instructions")
+        if any(offset < t < offset + length for t in targets):
+            raise ValueError(f"{key}: a branch lands inside the replaced bytes")
+        if executed == decode(code, offset)[0] and any(offset < s < offset + executed for s in starts):
             raise ValueError(f"{key}: a branch lands inside the replaced instruction")
         if post and offset in targets:
             raise ValueError(f"{key}: the instruction after the call is also a branch target")

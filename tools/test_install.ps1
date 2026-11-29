@@ -35,7 +35,8 @@ function Test-Inside([string]$Child, [string]$Folder) {
 
 # Refuses anything but this run's own folder or what is in it.
 function Assert-RemovableTemp([string]$Path) {
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathRooted($Path)) { throw "refusing to remove '$Path'" }
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathRooted($Path) -or
+        $Path -match '(^|[\\/])\.{1,2}([\\/]|$)') { throw "refusing to remove '$Path'" }
     $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
     $repo = [IO.Path]::GetFullPath($root).TrimEnd('\')
     $own = [IO.Path]::GetFullPath($temp).TrimEnd('\')
@@ -46,8 +47,13 @@ function Assert-RemovableTemp([string]$Path) {
         (Split-Path $own -Leaf) -notmatch '^sosi_[0-9a-f]{8}$') {
         throw "refusing to remove '$Path': not this run's test folder"
     }
-    $item = Get-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue
-    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "refusing to remove the link '$Path'" }
+    for ($current = $full; $current; $current = Split-Path -Path $current -Parent) {
+        $item = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "refusing to follow '$current'" }
+    }
+    if ((Test-Path -LiteralPath $full) -and (Resolve-Path -LiteralPath $full).ProviderPath.TrimEnd('\') -ne $full) {
+        throw "refusing to remove '$Path': resolved path differs"
+    }
 }
 
 function Remove-TempItem([string]$Path) {
@@ -116,7 +122,7 @@ try {
     $objects = Build-Objects $base (Join-Path $base 'obj') $sources $strict
     if (-not $objects) { throw 'could not compile the installer sources' }
     $trgObject = Join-Path $base 'obj\trg_platform.o'
-    & $clangxx $target '-std=c++17' '-O1' '-D_CRT_SECURE_NO_WARNINGS' '-I' $trgInclude '-c' `
+    & $clangxx $target '-std=c++17' '-O1' @strict '-D_CRT_SECURE_NO_WARNINGS' '-I' $trgInclude '-c' `
         (Join-Path $root 'third_party\trg-launcher\src\platform.cpp') '-o' $trgObject
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the TRG task' }
     $objects += $trgObject
@@ -151,7 +157,7 @@ try {
     $baseline = Join-Path $temp 'v010'
     New-Item -ItemType Directory -Force -Path $baseline | Out-Null
     $archive = Join-Path $temp 'v010.tar'
-    & git -C $root archive --format=tar -o $archive v0.1.0 launcher 2>$null
+    & git -C $root -c core.excludesFile=NUL archive --format=tar -o $archive v0.1.0 launcher 2>$null
     if ($LASTEXITCODE -ne 0) {
         $failures++
         Write-Host '  [fail] the v0.1.0 tag is not in this clone: the legacy reproduction cannot run'
@@ -252,7 +258,7 @@ try {
 set -e
 out=`$(mktemp -d /tmp/sos_install_build.XXXXXX)
 case "`$out" in /tmp/sos_install_build.??????) ;; *) echo "unexpected build folder '`$out'"; exit 70 ;; esac
-trap 'case "`$out" in /tmp/sos_install_build.??????) rm -rf -- "`$out" ;; esac' EXIT
+trap 'case "`$out" in /tmp/sos_install_build.??????) if [ "`$(realpath -e -- "`$out")" = "`$out" ]; then rm -rf -- "`$out"; fi ;; esac' EXIT
 clang++ -std=c++17 -O1 -I '$wslRoot/third_party/trg-launcher/include' -c '$wslRoot/third_party/trg-launcher/src/platform.cpp' -o "`$out/trg_platform.o"
 clang++ -std=c++23 -O1 -Wall -Wextra -Werror -DSOS_PORT_VERSION='"$version"' -I '$wslBase/launcher' \
   -I '$wslRoot/third_party/trg-launcher/include' '$wslRoot/tests/install_tests.cpp' $($linuxSources -join ' ') \
@@ -269,6 +275,11 @@ clang++ -std=c++23 -O1 -Wall -Wextra -Werror -DSOS_PORT_VERSION='"$version"' -I 
         Write-Host (($linux | ForEach-Object { "$_" }) -join "`n")
         if ($linuxCode -ne 0) { $failures++; Write-Host "  [fail] the Linux run exited with $linuxCode" }
     }
+
+    $python = Get-Python
+    if (-not $python) { throw 'Python is required for the consolidated preparation tests' }
+    & $python.Exe @($python.Args) '-I' '-B' (Join-Path $root 'tests\consolidated_prepare_tests.py') $temp
+    if ($LASTEXITCODE -ne 0) { $failures++; Write-Host '  [fail] consolidated preparation tests failed' }
 } finally {
     Remove-TempItem $temp
 }

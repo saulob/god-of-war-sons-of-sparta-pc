@@ -1,5 +1,5 @@
-/* The cheats in the game process: the hooks on the loaded image, the launcher's saved values with this session's F10
- * changes over them, and the item actions. The F10 menu (video core, window thread) and the hooks (game thread) share it. */
+/* The cheats in the game process: the hooks on the loaded image, the launcher's saved values with this session's Cheats menu
+ * changes over them, and the item actions. The Cheats menu (video core, window thread) and the hooks (game thread) share it. */
 #ifndef SOS_RUNTIME_CHEATS_H
 #define SOS_RUNTIME_CHEATS_H
 
@@ -23,6 +23,10 @@ typedef struct {
     float x, y;
 } SosVector2;
 
+typedef struct {
+    float center_x, center_y, center_z, extent_x, extent_y, extent_z;
+} SosBounds;
+
 /* The game functions the handlers call. Resolved from the verified image; tests supply their own. */
 typedef struct {
     void *(SOS_CHEAT_SYSV *get_game_object)(void *component, const void *method);
@@ -35,6 +39,25 @@ typedef struct {
     void(SOS_CHEAT_SYSV *wallet_add)(void *wallet, void *item, int64_t count, SosNullableBool hide, const void *method);
     SosVector2(SOS_CHEAT_SYSV *slope_aligned)(void *movement, SosVector2 delta, const void *method);
     void *(SOS_CHEAT_SYSV *string_new)(const char *text);
+    void *(SOS_CHEAT_SYSV *transform_of)(void *component, const void *method);
+    void *(SOS_CHEAT_SYSV *parent_of)(void *transform, const void *method);
+    int32_t(SOS_CHEAT_SYSV *child_count)(void *transform, const void *method);
+    void *(SOS_CHEAT_SYSV *child_at)(void *transform, int32_t index, const void *method);
+    void *(SOS_CHEAT_SYSV *object_name)(void *object, const void *method);
+    int32_t(SOS_CHEAT_SYSV *layer)(void *game_object, const void *method);
+    int32_t(SOS_CHEAT_SYSV *instance_id)(void *object, const void *method);
+    void *(SOS_CHEAT_SYSV *hit_collider)(void *hit, const void *method);
+    uint8_t(SOS_CHEAT_SYSV *is_trigger)(void *collider, const void *method);
+    uint8_t(SOS_CHEAT_SYSV *enabled)(void *behaviour, const void *method);
+    void *(SOS_CHEAT_SYSV *attached_rigidbody)(void *collider, const void *method);
+    int32_t(SOS_CHEAT_SYSV *body_type)(void *body, const void *method);
+    SosBounds(SOS_CHEAT_SYSV *collider_bounds)(void *collider, const void *method);
+    void(SOS_CHEAT_SYSV *ignore_collision)(void *collider, void *other, uint8_t ignore, const void *method);
+    uint8_t(SOS_CHEAT_SYSV *get_ignore_collision)(void *collider, void *other, const void *method);
+    int32_t(SOS_CHEAT_SYSV *component_count)(void *game_object, const void *method);
+    void *(SOS_CHEAT_SYSV *component_at)(void *game_object, int32_t index, const void *method);
+    void(SOS_CHEAT_SYSV *move_position)(void *movement, SosVector2 delta, const void *method);
+    SosVector2(SOS_CHEAT_SYSV *my_position_2d)(void *movement, const void *method);
 } SosCheatBindings;
 
 /* Before the image is made executable: verifies each cheat's sites and functions on the image of `build_key` and builds
@@ -45,12 +68,12 @@ void runtime_cheats_install(uint8_t *image, uint64_t size, const char *build_key
 void runtime_cheats_install_build(uint8_t *image, uint64_t size, const SosCheatBuild *build, uint8_t *stubs,
                                   size_t stubs_size, const SosCheatBindings *bindings, char *message, size_t message_size);
 
-/* The start of a game session: every F10 override is cleared and the saved values of the settings file apply. */
+/* The start of a game session: every Cheats menu override is cleared and the saved values of the settings file apply. */
 void runtime_cheats_start(const char *settings_file);
 /* The same from the settings text (tests). */
 void runtime_cheats_start_text(const char *settings_text);
 
-/* The launcher's saved value this session started from; F10 never changes it. */
+/* The launcher's saved value this session started from; The menu never changes it. */
 int runtime_cheat_saved_toggle(int toggle);
 int runtime_cheat_saved_multiplier(int multiplier);
 
@@ -61,7 +84,7 @@ int runtime_cheat_action_state(int action);
 /* "+1000", "+10", "Busy" or "Unavailable" for two seconds after the action, else NULL. */
 const char *runtime_cheat_action_notice(int action);
 
-/* F10 changes, for this session only: nothing is written to the settings file. */
+/* Menu changes, for this session only: nothing is written to the settings file. */
 void runtime_cheat_toggle(int toggle);
 void runtime_cheat_cycle(int multiplier);
 void runtime_cheat_action(int action);

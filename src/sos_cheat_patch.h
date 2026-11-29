@@ -19,7 +19,14 @@ enum {
     SOS_CHEAT_SITE_DAMAGE,
     SOS_CHEAT_SITE_MOVEMENT,
     SOS_CHEAT_SITE_JUMP,
+    SOS_CHEAT_SITE_GATE_MOVE,
+    SOS_CHEAT_SITE_GATE_BLOCKED,
+    SOS_CHEAT_SITE_GATE_LOCK,
     SOS_CHEAT_SITE_WALLET_TICK,
+    SOS_CHEAT_SITE_SUPER_ARMOR_REACT,
+    SOS_CHEAT_SITE_SUPER_ARMOR_IMPULSE,
+    SOS_CHEAT_SITE_SUPER_ARMOR_TRIGGER_KB,
+    SOS_CHEAT_SITE_SUPER_ARMOR_LAST_IMPULSE,
     SOS_CHEAT_SITE_COUNT
 };
 
@@ -34,6 +41,26 @@ enum {
     SOS_CHEAT_FN_WALLET_ADD,
     SOS_CHEAT_FN_SLOPE_ALIGNED,
     SOS_CHEAT_FN_JUMP_ANGLE,
+    SOS_CHEAT_FN_TRANSFORM_OF,
+    SOS_CHEAT_FN_PARENT_OF,
+    SOS_CHEAT_FN_CHILD_COUNT,
+    SOS_CHEAT_FN_CHILD_AT,
+    SOS_CHEAT_FN_OBJECT_NAME,
+    SOS_CHEAT_FN_LAYER,
+    SOS_CHEAT_FN_INSTANCE_ID,
+    SOS_CHEAT_FN_HIT_COLLIDER,
+    SOS_CHEAT_FN_IS_TRIGGER,
+    SOS_CHEAT_FN_ENABLED,
+    SOS_CHEAT_FN_ATTACHED_RIGIDBODY,
+    SOS_CHEAT_FN_BODY_TYPE,
+    SOS_CHEAT_FN_COLLIDER_BOUNDS,
+    SOS_CHEAT_FN_IGNORE_COLLISION,
+    SOS_CHEAT_FN_GET_IGNORE_COLLISION,
+    SOS_CHEAT_FN_COMPONENT_COUNT,
+    SOS_CHEAT_FN_COMPONENT_AT,
+    SOS_CHEAT_FN_MOVE_POSITION,
+    SOS_CHEAT_FN_MY_POSITION_2D,
+    SOS_CHEAT_FN_APPLY_FORCE_TO_TARGET,
     SOS_CHEAT_FN_COUNT
 };
 
@@ -99,6 +126,15 @@ uint64_t sos_cheat_guest_rsp(const SosCheatContext *context);
  * Returns its size, or 0 when `capacity` is too small or the stub is out of rel32 reach of the image. */
 size_t sos_cheat_stub_build(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
                             SosCheatHandler handler);
+/* For a detour at a method entry with a void return, a positive handler result can return to the caller. */
+size_t sos_cheat_stub_build_with_return(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                                        SosCheatHandler handler);
+/* For the pop rbx; pop rbp; ret epilogue, a positive result replaces ret with a guest tail jump. */
+size_t sos_cheat_stub_build_with_tail(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                                      SosCheatHandler handler, const uint8_t *target);
+/* For a near JNE, a positive result takes the branch with the saved flags intact. */
+size_t sos_cheat_stub_build_with_branch(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                                       SosCheatHandler handler);
 
 typedef struct {
     uint8_t *at;

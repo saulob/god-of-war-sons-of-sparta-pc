@@ -113,8 +113,8 @@ static void vectors(Emit *e, int load) {
     }
 }
 
-size_t sos_cheat_stub_build(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
-                            SosCheatHandler handler) {
+static size_t stub_build(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                         SosCheatHandler handler, int return_on_skip, const uint8_t *target, int tail) {
     if (!stub || !image || !site || !handler || site->executed == 0 || site->executed > site->length) return 0;
     Emit e = {stub, stub, stub + capacity};
     const uint8_t *back = image + site->rva + site->length;
@@ -163,7 +163,13 @@ size_t sos_cheat_stub_build(uint8_t *stub, size_t capacity, const uint8_t *image
     uint8_t *skipped = e.at;
     EMIT(&e, 0x9d);
     EMIT(&e, 0x48, 0x8d, 0xa4, 0x24, 0x88, 0x00, 0x00, 0x00);
-    if (!emit_jmp(&e, back)) return 0;
+    if (tail)
+        bytes(&e, site->original, site->executed - 1);
+    if (return_on_skip) {
+        EMIT(&e, 0xc3);
+    } else if (!emit_jmp(&e, target ? target : back)) {
+        return 0;
+    }
     while (e.at && ((uintptr_t)e.at & 7)) EMIT(&e, 0xcc);
     uint8_t *slot = e.at;
     bytes(&e, (const uint8_t *)&handler, sizeof(handler));
@@ -174,6 +180,34 @@ size_t sos_cheat_stub_build(uint8_t *stub, size_t capacity, const uint8_t *image
     if (!rel32(slot_disp + 4, slot, &distance)) return 0;
     memcpy(slot_disp, &distance, 4);
     return (size_t)(e.at - stub);
+}
+
+size_t sos_cheat_stub_build(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                            SosCheatHandler handler) {
+    return stub_build(stub, capacity, image, site, handler, 0, NULL, 0);
+}
+
+size_t sos_cheat_stub_build_with_return(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                                        SosCheatHandler handler) {
+    return stub_build(stub, capacity, image, site, handler, 1, NULL, 0);
+}
+
+size_t sos_cheat_stub_build_with_tail(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                                      SosCheatHandler handler, const uint8_t *target) {
+    if (!target || !site || site->executed != 3 || memcmp(site->original, "\x5b\x5d\xc3", 3) ||
+        site->rip_displacement >= 0 || site->relative_branch) return 0;
+    return stub_build(stub, capacity, image, site, handler, 0, target, 1);
+}
+
+size_t sos_cheat_stub_build_with_branch(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                                       SosCheatHandler handler) {
+    if (!image || !site || site->executed != 6 || site->rip_displacement != 2 || site->relative_branch ||
+        memcmp(site->original, "\x0f\x85", 2)) return 0;
+    int32_t displacement;
+    memcpy(&displacement, site->original + 2, sizeof(displacement));
+    const int64_t target = (int64_t)site->rva + site->executed + displacement;
+    if (target < site->method.begin || target >= site->method.end) return 0;
+    return stub_build(stub, capacity, image, site, handler, 0, image + target, 0);
 }
 
 int sos_cheat_detour_prepare(SosCheatDetour *detour, uint8_t *image, const SosCheatSite *site, const uint8_t *stub) {

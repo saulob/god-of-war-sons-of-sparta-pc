@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <map>
+#include <mutex>
 #include <span>
 #include <unordered_map>
 
@@ -59,6 +61,12 @@ public:
     vk::Device GetDevice() const {
         return *device;
     }
+
+    bool UsesClassicRenderPass() const {
+        return classic_render_pass;
+    }
+
+    vk::RenderPass GetClassicRenderPass(const GpuCompat::ClassicPass& desc) const;
 
     const vk::PipelineBinaryKeyKHR& GetPipelineBinaryGlobalKey() const {
         return pipeline_binary_global_key;
@@ -540,6 +548,9 @@ private:
     vk::UniqueInstance instance;
     vk::PhysicalDevice physical_device;
     vk::UniqueDevice device;
+    mutable std::mutex classic_render_pass_mutex;
+    mutable std::map<GpuCompat::ClassicPass, vk::UniqueRenderPass> classic_render_passes;
+    bool classic_render_pass{};
     vk::PhysicalDeviceProperties properties;
     vk::PhysicalDeviceMemoryProperties memory_properties;
     vk::PhysicalDeviceVulkan11Properties vk11_props;

@@ -446,8 +446,44 @@ GraphicsPipeline::GraphicsPipeline(
     // In practice, we use dynamic state for all of it.
     constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
 
+    vk::RenderPass classic_pass;
+    if (instance.UsesClassicRenderPass()) {
+        GpuCompat::ClassicPass pass{};
+        pass.color_count = key.num_color_attachments;
+        for (u32 i = 0; i < key.num_color_attachments && i < GpuCompat::MaxClassicColorAttachments;
+             ++i) {
+            if (color_formats[i] == vk::Format::eUndefined) {
+                continue;
+            }
+            pass.colors[i] = {
+                .format = u32(color_formats[i]),
+                .samples = u32(color_samples[i]),
+                .layout = GpuCompat::ColorAttachmentOptimal,
+                .load = GpuCompat::LoadOp::Load,
+                .store = GpuCompat::StoreOp::Store,
+            };
+        }
+        if (has_depth_stencil) {
+            pass.depth_stencil = {
+                .format = u32(depth_format),
+                .samples = u32(depth_samples),
+                .layout = GpuCompat::DepthStencilAttachmentOptimal,
+                .load = GpuCompat::LoadOp::Load,
+                .store = GpuCompat::StoreOp::Store,
+                .stencil_layout = GpuCompat::DepthStencilAttachmentOptimal,
+                .stencil_load = GpuCompat::LoadOp::Load,
+                .stencil_store = GpuCompat::StoreOp::Store,
+                .depth_aspect = key.z_format != AmdGpu::DepthBuffer::ZFormat::Invalid,
+                .stencil_aspect = key.stencil_format != AmdGpu::DepthBuffer::StencilFormat::Invalid,
+            };
+        }
+        if (GpuCompat::ClassicPassComplete(pass)) {
+            classic_pass = instance.GetClassicRenderPass(GpuCompat::ClassicPassCompatibleOnly(pass));
+        }
+    }
+
     const vk::GraphicsPipelineCreateInfo pipeline_info = {
-        .pNext = &pipeline_rendering_ci,
+        .pNext = classic_pass ? nullptr : &pipeline_rendering_ci,
         .stageCount = static_cast<u32>(shader_stages.size()),
         .pStages = shader_stages.data(),
         .pVertexInputState = !instance.IsVertexInputDynamicState() ? &vertex_input_info : nullptr,
@@ -461,6 +497,7 @@ GraphicsPipeline::GraphicsPipeline(
         .pColorBlendState = &color_blending,
         .pDynamicState = &dynamic_info,
         .layout = *pipeline_layout,
+        .renderPass = classic_pass,
     };
 
     const auto binary_directory = Storage::PipelineBinaryDirectory();

@@ -48,6 +48,8 @@ struct RenderAttachment {
             bool stencil_clear;
         };
     };
+    vk::Format format;
+    vk::SampleCountFlagBits samples;
 };
 static_assert(std::has_unique_object_representations_v<RenderAttachment>);
 
@@ -926,7 +928,10 @@ public:
 private:
     void AllocateWorkerCommandBuffers();
 
-    void ReplayBeginRendering(vk::CommandBuffer cmdbuf, const vk::RenderingInfo& info);
+    void ReplayBeginRendering(vk::CommandBuffer cmdbuf, const RenderState& state);
+    void ReplayBeginClassic(vk::CommandBuffer cmdbuf, const RenderState& state,
+                            vk::RenderPass pass, vk::Framebuffer framebuffer);
+    void OpenReplayRendering(vk::CommandBuffer cmdbuf, bool legacy);
     void ReplayEndRendering(vk::CommandBuffer cmdbuf);
 
     std::unique_ptr<RecordChunk> AcquireChunk();
@@ -960,6 +965,7 @@ private:
     RenderState render_state;
     bool is_rendering = false;
     RenderingScope replay_rendering;
+    bool replay_legacy{};
     // dcp: threaded recording
     std::unique_ptr<RecordChunk> record_chunk;
     std::atomic<std::thread::id> recording_owner{}; // see OwnsRecording()

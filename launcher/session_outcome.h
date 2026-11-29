@@ -23,7 +23,7 @@ inline const std::vector<std::string_view>& SessionOutcomeKeys() {
     static const std::vector<std::string_view> keys = {
         "launcher_no_play",       "play_blocked",      "graphics_preflight_failed", "settings_save_failed",
         "launcher_close_hang",    "runtime_handoff_failed", "startup_hang",          "startup_crash",
-        "black_screen",           "device_lost",       "memory_failure",            "crash",
+        "black_screen",           "device_lost",       "gpu_driver_access_violation", "memory_failure", "crash",
         "normal_exit",            "ended_unexpectedly", "install_failed",           "unknown",
     };
     return keys;
@@ -41,6 +41,7 @@ inline const char* SessionOutcomeLabel(std::string_view key) {
     if (key == "startup_crash") return "Crash while the game started";
     if (key == "black_screen") return "Black screen (frames made, none shown)";
     if (key == "device_lost") return "Vulkan device lost";
+    if (key == "gpu_driver_access_violation") return "Access violation in graphics driver";
     if (key == "memory_failure") return "Memory allocation failure";
     if (key == "crash") return "Crash during play";
     if (key == "normal_exit") return "Normal exit";
@@ -51,6 +52,30 @@ inline const char* SessionOutcomeLabel(std::string_view key) {
 namespace session_outcome_detail {
 
 inline bool Has(std::string_view line, std::string_view text) { return line.find(text) != std::string_view::npos; }
+
+inline std::string GraphicsFaultModule(std::string_view line) {
+    constexpr std::string_view module_prefix = "  host module: module=";
+    if (line.starts_with(module_prefix)) {
+        line.remove_prefix(module_prefix.size());
+        line = line.substr(0, line.find(' '));
+    } else if (line.starts_with("  rip ") && Has(line, " = ")) {
+        line.remove_prefix(line.find(" = ") + 3);
+        const size_t offset = line.find("+0x");
+        if (offset == std::string_view::npos) return {};
+        line = line.substr(0, offset);
+    } else {
+        return {};
+    }
+    std::string module(line);
+    for (char& c : module) {
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    }
+    for (const auto* driver : {"igvk64.dll", "ig9icd64.dll", "nvoglv64.dll", "amdvlk64.dll",
+                               "amdvlk.dll", "amdxc64.dll", "atio6axx.dll"}) {
+        if (module == driver) return module;
+    }
+    return {};
+}
 
 inline std::string StageOf(std::string_view line) {
     // "Stage: <name> started +T ms ..." / "Stage: <name> completed..." / "Stage: <name> failed..."
@@ -130,13 +155,14 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
     bool launcher_shown = false, play = false, play_starting = false, launcher_closed = false, handoff = false;
     bool game_child = false, first_present = false, first_flip = false, normal_exit = false, quit_requested = false;
     bool crash = false, fatal_stop = false, memory_near_end = false, black_screen = false, device_lost = false;
+    bool access_violation = false;
     bool watchdog = false, ended_by_signal = false;
     // A closing record counts for the game only when it comes after the handoff: "Launcher: closed, starting the game"
     // is in every in-process start. Logs with no Stage/Session line come from before 0.1.1, which wrote no closing
     // record at all, so their silence proves nothing.
     bool game_quit = false, modern = false;
     std::string blocked;  // the last PLAY refusal not followed by a start
-    std::string last_stage, watchdog_stage, signal_line;
+    std::string last_stage, watchdog_stage, signal_line, driver_module;
     std::string trace;  // the GPU trace summary of a device loss or GPU assertion, without its prefix
     std::vector<std::string> recent;  // the last lines before a crash, for the memory check
     InstallTrace install;
@@ -195,6 +221,9 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
             watchdog_stage = std::string(rest.substr(0, rest.find(" still running")));
         }
         const bool fatal_line = line.starts_with("CRASH:") || line.starts_with("STOP: ");
+        if (access_violation && driver_module.empty()) driver_module = GraphicsFaultModule(line);
+        access_violation = line.starts_with("CRASH: access violation (0xc0000005)") ||
+                           (access_violation && line.starts_with("  "));
         if (fatal_line) {
             for (const std::string& before : recent) memory_near_end |= IsMemoryLine(before);
             memory_near_end |= IsMemoryLine(line);
@@ -227,6 +256,9 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
 
     const std::string traced = trace.empty() ? std::string() : "GPU trace: " + trace;
     if (device_lost) return with("device_lost", joined(where, traced));
+    if (!driver_module.empty()) {
+        return with("gpu_driver_access_violation", joined(where, "faulting module: " + driver_module));
+    }
     if ((crash || fatal_stop) && memory_near_end) return with("memory_failure", joined(where, traced));
     if (crash || fatal_stop) {
         const bool starting = !first_present;

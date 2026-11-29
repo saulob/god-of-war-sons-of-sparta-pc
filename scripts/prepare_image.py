@@ -181,6 +181,8 @@ def link_modules(game, main, image, segments, relocs, imported, module_names):
 
 
 def build(game, out, module_names):
+    sfo = parse_sfo((game / 'sce_sys' / 'param.sfo').read_bytes())
+    game_profiles.check_consolidated(game, sfo)
     main = read_module(game / 'eboot.bin')
     libc = read_module(module_path(game, 'libc.prx'))
     init_env_ret = libc_init_env_is_ret(libc)
@@ -230,10 +232,10 @@ def build(game, out, module_names):
             f.write(struct.pack('<QQqq', *relocation))
         f.write(image)
 
-    sfo = parse_sfo((game / 'sce_sys' / 'param.sfo').read_bytes())
     libraries = collections.Counter(n.split('#')[1] for n in names)
     report = dict(
-        title_id=sfo.get('TITLE_ID'), app_ver=sfo.get('APP_VER'), eboot_sha256=main['sha256'],
+        title_id=sfo.get('TITLE_ID'), app_ver=sfo.get('APP_VER'), sfo_version=sfo.get('VERSION'),
+        category=sfo.get('CATEGORY'), content_id=sfo.get('CONTENT_ID'), eboot_sha256=main['sha256'],
         entry=hex(entry), image_bytes=len(image), eboot_image_bytes=eboot_size,
         sdk_version=hex(procparam_sdk_version(main) or 0), needed_modules=main['needed'],
         init_env_is_ret=init_env_ret, fs_loads_patched=fs_patched,
