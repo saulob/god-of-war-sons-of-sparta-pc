@@ -1263,7 +1263,7 @@ private:
             }
         }
         if (ui.Section("Port hotkeys", true)) {
-            ui.Help("Click a shortcut, then press the new key or controller button. Esc or Back cancels.");
+            ui.Help(Tr(kPortHotkeysHelp));
             for (int action = SOS_KEY_FIRST_HOTKEY; action < SOS_KEY_COUNT; ++action) {
                 KeyRow(ui, static_cast<SosKeyAction>(action));
                 if (action == SOS_KEY_HOTKEY_SKIP_DIALOGUE) {
@@ -1288,7 +1288,7 @@ private:
         if (const int scancode = ScancodeOf(*key)) {
             if (const char* used = PortHotkeyConflict(settings_, action, scancode)) {
                 char text[160];
-                std::snprintf(text, sizeof(text), Tr(kHotkeyTakenHelp), KeyDisplayName(scancode).c_str(), used);
+                std::snprintf(text, sizeof(text), Tr(kHotkeyTakenHelp), KeyDisplayName(scancode).c_str(), Tr(used));
                 ui.SetStatus(text);
                 return;
             }

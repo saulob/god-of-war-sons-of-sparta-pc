@@ -15,6 +15,8 @@ const char* Translation(std::string_view text) {
                "Controles > Atalhos do port";
     if (text == kSkipDialogueButtonLabel) return "Pular diálogos (controle)";
     if (text == kPressButtonHelp) return "Pressione um botão...  (Voltar cancela)";
+    if (text == kPortHotkeysHelp)
+        return "Clique em um atalho e pressione a nova tecla ou botão do controle. Esc ou Voltar cancela.";
     if (text == kHotkeyTakenHelp) return "%s já é o atalho de %s. Escolha outra tecla.";
     if (text == "Triangle") return "Triângulo";
     if (text == kRevealFullMapLabel) return "Revelar mapa completo";

@@ -278,6 +278,7 @@ std::string SettingsSummary(const LauncherSettings& settings, const GameBuild* b
     line(std::string("Controller prompts ") + sos_prompt_style_label(prompts));
     line(std::string("Skip Intro ") + OnOff(settings.GetBool(kSkipIntroKey, false)));
     line(std::string("Skip Dialogue ") + OnOff(settings.GetBool(kSkipDialogueKey, false)));
+    line(std::string("Reveal Full Map ") + OnOff(settings.GetBool(kRevealFullMapKey, false)));
     line(std::string("Unlock Hermes Mode ") + OnOff(settings.GetBool(kUnlockHermesModeKey, false)));
     line(std::string("Unlock The Pit Early ") + OnOff(settings.GetBool(kUnlockThePitKey, false)));
     line(std::string("Overlay programs ") +

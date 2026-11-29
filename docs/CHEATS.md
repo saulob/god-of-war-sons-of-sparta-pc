@@ -10,7 +10,8 @@ the cheat session flag. Dimmed campsite and temple previews are excluded from fa
 **Skip Dialogue** is a quality-of-life setting on the launcher's **Gameplay** page. It defaults to **Off** and
 includes temporary 10× fast-forward for supported cinematic timelines. Its keyboard key and controller button are set
 under **Controls > Port hotkeys** (**G** and **Y / Triangle** by default). See
-[Skip Dialogue in the README](../README.md#skip-dialogue).
+[Skip Dialogue in the README](../README.md#skip-dialogue). Y/Triangle can also perform the game's own action of that
+button during a dialogue; the port does not block that native input, so the same press may do both.
 
 | Group | Row | Values | Saved key |
 | --- | --- | --- | --- |
@@ -239,7 +240,7 @@ other build's table are refused, and with every cheat On only the site bytes dif
 byte for byte. `scripts/cheat_sites.py check` compares the header with both boot images; it and the test report `NO DATA`
 for a build without a local image instead of failing. The menu tests place it below the frame counter at several scales,
 drive every row with the D-pad, the left stick and A/Cross through the runtime (each press acts once, a held direction
-repeats at the set rate), close it with B/Circle and check the release gate, also with a controller unplugged. 41 mutated
+repeats at the set rate), close it with B/Circle and check the release gate, also with a controller unplugged. 45 mutated
 copies must fail. The build parity gate registers the tables.
 
 ## Not covered

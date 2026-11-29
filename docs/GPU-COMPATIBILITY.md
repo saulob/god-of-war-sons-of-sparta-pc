@@ -7,7 +7,7 @@ including the SOS-FMMSGD report on an Intel HD Graphics 530 with driver 31.0.101
 
 ## Legacy Intel policy
 
-Classic render passes (`vkCmdBeginRenderPass`) are enabled for the whole guest renderer on:
+Classic render passes (`vkCmdBeginRenderPass`) are enabled for the guest renderer on:
 
 | Property | Value |
 | --- | --- |

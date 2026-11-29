@@ -12,6 +12,7 @@ inline constexpr char kSkipDialogueHelp[] =
     "Port hotkeys";
 inline constexpr char kSkipDialogueButtonLabel[] = "Skip Dialogue (controller)";
 inline constexpr char kPressButtonHelp[] = "Press a button...  (Back cancels)";
+inline constexpr char kPortHotkeysHelp[] = "Click a shortcut, then press the new key or controller button. Esc or Back cancels.";
 inline constexpr char kHotkeyTakenHelp[] = "%s is already the %s hotkey. Choose another key.";
 
 inline constexpr char kRevealFullMapLabel[] = "Reveal Full Map";

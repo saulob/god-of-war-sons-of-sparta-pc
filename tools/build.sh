@@ -187,9 +187,51 @@ run_suite "launcher-core" bash -c "
     '$tmp/launcher_tests'
 "
 
+# 12. Skip Dialogue, Cutscene Fast Forward, Reveal Full Map and the pad hotkeys: platform-independent sources.
+run_suite "skip-dialogue" bash -c "
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/tests' \
+        '$root/tests/skip_dialogue_tests.c' '$root/src/sos_cheat_patch.c' '$root/src/sos_skip_intro.c' \
+        '$root/src/sos_reveal_full_map.c' -pthread -o '$tmp/skip_dialogue_tests' &&
+    '$tmp/skip_dialogue_tests'
+"
+
+run_suite "reveal-full-map" bash -c "
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/launcher' \
+        -c '$root/src/sos_reveal_full_map.c' -o '$tmp/sos_reveal_full_map.o' &&
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/launcher' \
+        -c '$root/src/sos_reveal_map_points.c' -o '$tmp/sos_reveal_map_points.o' &&
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/launcher' \
+        -c '$root/src/sos_hermes_unlock.c' -o '$tmp/sos_hermes_unlock.o' &&
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/launcher' \
+        -c '$root/src/sos_pit_unlock.c' -o '$tmp/sos_pit_unlock.o' &&
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/launcher' \
+        -c '$root/src/sos_skip_intro.c' -o '$tmp/sos_skip_intro.o' &&
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/launcher' \
+        -c '$root/src/sos_cheat_patch.c' -o '$tmp/sos_cheat_patch.o' &&
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/launcher' \
+        -c '$root/launcher/controller_prompts.c' -o '$tmp/controller_prompts.o' &&
+    '$CXX' -std=c++20 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/launcher' \
+        -DSOS_SOURCE_DIR='\"$root\"' '$root/tests/reveal_full_map_tests.cpp' '$root/launcher/game_profile.cpp' \
+        '$tmp/sos_reveal_full_map.o' '$tmp/sos_reveal_map_points.o' '$tmp/sos_hermes_unlock.o' \
+        '$tmp/sos_pit_unlock.o' '$tmp/sos_skip_intro.o' '$tmp/sos_cheat_patch.o' '$tmp/controller_prompts.o' \
+        -pthread -o '$tmp/reveal_full_map_tests' &&
+    '$tmp/reveal_full_map_tests' &&
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/tests' \
+        '$root/tests/reveal_map_points_model_tests.c' '$root/src/sos_cheat_patch.c' \
+        -pthread -o '$tmp/reveal_map_points_model_tests' &&
+    '$tmp/reveal_map_points_model_tests'
+"
+
+run_suite "pad-input" bash -c "
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/tools' $sdl_cflags \
+        -DPAD_SOURCE=\\\"$root/src/runtime_pad.c\\\" '$root/tools/pad_input_tests.c' \
+        -pthread -lm -o '$tmp/pad_input_tests' &&
+    '$tmp/pad_input_tests'
+"
+
 run_suite "ffmpeg-pin" bash "$root/tests/linux_ffmpeg_tests.sh" "$tmp/ffmpeg_pin"
 
-# 12. Window lifecycle static checks (shutdown, display, cursor)
+# 13. Window lifecycle static checks (shutdown, display, cursor)
 if command -v python3 >/dev/null; then
     for area in shutdown display cursor; do
         run_suite "lifecycle-$area" python3 -I "$root/scripts/window_lifecycle_check.py" --area "$area"
@@ -198,4 +240,4 @@ if command -v python3 >/dev/null; then
 fi
 
 echo "==> Linux headless test summary: PASS=$pass FAIL=$fail SKIPPED=$skipped"
-[[ $fail -eq 0 ]]
+(( fail == 0 )) || exit 1

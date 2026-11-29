@@ -267,7 +267,7 @@ void TestVersion() {
     const size_t at = cmake.find("project(sons_of_sparta_pc VERSION ");
     Check(at != std::string::npos, "project version is declared");
     const std::string declared = at == std::string::npos ? "" : cmake.substr(at + 34, 5);
-    Check(declared == "0.1.1", "project version is 0.1.1");
+    Check(declared == "0.1.2", "project version is 0.1.2");
     Check(std::string(SOS_PORT_VERSION) == declared, "launcher version comes from the project version");
     const std::string tagged = "v" + declared;
     const std::string packaged = ReadFile(kRoot / "packaging" / "README.txt");

@@ -162,21 +162,30 @@ try {
     $sections = @([regex]::Matches($template, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
     Check (($sections -join '|') -eq "What's new in v$released|What's fixed in v$released|Bug Reports addressed|GitHub Issues addressed|Highlights|Also included|Validation|VirusTotal|Known limitations|Downloads|SHA-256|Credits") "the changes since the previous release come first, then the Dragon release layout ($($sections -join ', '))"
     $new = Get-Section "What's new in v$released"
-    $cheats = @('God Mode', 'Infinite Spartan Spirit', 'Infinite Magic', 'Damage Multiplier', 'Movement Speed', 'Jump Height', 'Add 1000 Blood Orbs', 'Add 10 Upgrade Materials', 'F10')
-    Check ((@($cheats | Where-Object { -not $new.Contains($_) }).Count -eq 0) -and $new -match '\*\*Off by default\*\*' -and $new -match 'never saved' -and $new -notmatch '(?i)Pass Through Gates') 'the new cheats are listed, Off by default, with session-only F10 changes'
+    $newItems = @('Reveal Full Map', 'Undiscovered Location Markers', 'Skip Dialogue', 'Cutscene Fast Forward 10x', 'Pass Through Gates', 'Super Armor', 'Damage Multiplier', 'Configurable port hotkeys', 'Configurable Skip Dialogue hotkeys', 'Configurable Cheats menu hotkey', 'Xbox map and Region Report button prompts', 'Consolidated USA 1.01 packages')
+    Check ((@($newItems | Where-Object { -not $new.Contains($_) }).Count -eq 0) -and $new -match '\*\*Off by default\*\*' -and $new -match 'never saved' -and $new -match 'Damage Multiplier[^\n]*10x') 'the v0.1.2 gameplay, cheats, controls, Xbox prompt and consolidated package changes are listed, Off by default with session-only changes'
+    $also = Get-Section 'Also included'
+    $olderCheats = @('God Mode', 'Infinite Spartan Spirit', 'Infinite Magic', 'Movement Speed', 'Jump Height', 'Add 1000 Blood Orbs', 'Add 10 Upgrade Materials', 'F10')
+    Check ((@($olderCheats | Where-Object { -not $also.Contains($_) }).Count -eq 0) -and $new -notmatch '(?m)^- \*\*(God Mode|Infinite Spartan Spirit|Infinite Magic|Movement Speed|Jump Height)\*\*') 'the cheats from earlier releases stay in Also included, separate from the v0.1.2 changes'
     $changes = Get-Section "What's fixed in v$released"
-    $fixedAt = $changes.IndexOf('### Fixed'); $diagnosticsAt = $changes.IndexOf('### Diagnostics improved')
-    Check ($fixedAt -ge 0 -and $diagnosticsAt -gt $fixedAt) 'confirmed fixes and improved diagnostics are separate lists'
+    $fixedAt = $changes.IndexOf('### Fixed'); $candidateAt = $changes.IndexOf('### Candidate fixes'); $diagnosticsAt = $changes.IndexOf('### Diagnostics improved')
+    Check ($fixedAt -ge 0 -and $candidateAt -gt $fixedAt -and $diagnosticsAt -gt $candidateAt) 'confirmed fixes, candidate fixes and improved diagnostics are separate lists'
+    Check ($candidateAt -gt $fixedAt -and $diagnosticsAt -gt $candidateAt -and $changes.Substring($candidateAt, $diagnosticsAt - $candidateAt) -match 'Legacy Intel graphics' -and $changes.Substring($candidateAt, $diagnosticsAt - $candidateAt) -match '\*\*This is not confirmed fixed\*\*') 'the legacy Intel path is a candidate, not a confirmed fix'
     Check ($diagnosticsAt -lt 0 -or $changes.Substring($diagnosticsAt) -match 'UHD 630[^\n]*\*\*that crash is not confirmed fixed yet\*\*') 'the Intel UHD 630 crash is listed as diagnostics, not as a fix'
     Check ($fixedAt -lt 0 -or $diagnosticsAt -lt 0 -or $changes.Substring($fixedAt, $diagnosticsAt - $fixedAt) -notmatch 'UHD 630') 'no confirmed fix names the Intel UHD 630'
+    Check ($changes -match 'Installation diagnostics' -and $changes -match 'which path failed') 'the improved installation diagnostics are documented'
     $reports = Get-Section 'Bug Reports addressed'
     $reportIds = @([regex]::Matches($reports, '(?m)^\| \*\*(SOS-[A-Z0-9]{6})\*\* \|') | ForEach-Object { $_.Groups[1].Value })
     Check ($reportIds.Count -gt 0 -and $reports -match 'do not have public URLs unless the same problem also has a GitHub Issue' -and $reports -notmatch 'https://[^)]*SOS-') "Bug Report IDs are listed without public URLs ($($reportIds -join ', '))"
+    Check ($reports -match 'SOS-FMMSGD[^\n]*issues/9' -and $reports -match 'SOS-PN7DW2') 'SOS-FMMSGD links its public Issue #9 and the private SOS-PN7DW2 is acknowledged without a public URL'
     $issues = Get-Section 'GitHub Issues addressed'
     function Get-IssueRow([int]$Number) { return [regex]::Match($issues, '(?m)^\| \[#' + $Number + '\]\(https://github\.com/saulob/god-of-war-sons-of-sparta-pc/issues/' + $Number + '\).*$').Value }
     Check ((Get-IssueRow 2) -match '\*\*not fixed\*\*' -and (Get-IssueRow 2) -notmatch '\*\*Fixed\*\*') 'Issue #2 (Intel UHD 630) is diagnostics only, not a fix'
     Check ((Get-IssueRow 4) -eq '' -and (Get-Section 'Known limitations') -match 'issues/4\)[^\n]*\*\*not fixed\*\*') 'Issue #4 (ultrawide) is not claimed as addressed and stays listed as not fixed'
     Check ((Get-IssueRow 7) -match '\*\*Partially addressed\*\*' -and (Get-IssueRow 7) -match 'not implemented') 'Issue #7 (cheats) is only partially addressed'
+    Check ((Get-IssueRow 5) -match '\*\*Closed\*\*' -and (Get-IssueRow 6) -match '\*\*Closed\*\*') 'issues closed before v0.1.2 are shown as closed'
+    Check ((Get-IssueRow 8) -match '(?i)not confirmed|no confirmation' -and (Get-IssueRow 9) -match '(?i)candidate' -and (Get-IssueRow 9) -match '(?i)not confirmed|new log') 'Issues #8 and #9 do not claim confirmation'
+    Check ((Get-Section 'Known limitations') -match '(?i)DLSS/DLAA' -and (Get-Section 'Known limitations') -match 'issues/3\)' -and (Get-Section 'Known limitations') -match 'issues/4\)[^\n]*\*\*not fixed\*\*') 'Issues #3 and #4 stay in known limitations'
     Check ($template -notmatch '(?i)reporter[- ]confirmed|confirmed by the reporter') 'no reporter confirmation is claimed'
     $headline = Get-Section 'Highlights'
     $positions = @('True Ultrawide Hor+', 'Up to 4K', 'High frame rates', 'The Pit of Agonies from the beginning', 'Local two-player co-op in The Pit', 'Unlock The Pit Early', 'Unlock Hermes Mode', 'Skip Intro', 'Xbox and PlayStation controllers', 'Automatic controller prompts' | ForEach-Object { $headline.IndexOf("- **$_") })
@@ -184,7 +193,7 @@ try {
     Check ($headline -match '21:9 and 32:9' -and $headline -notmatch '16:10|4:3|5:4' -and $headline -match '30, 60 \(the original\), 90, \*\*120\*\*, 144, 165 or 240 FPS, or Unlimited' -and $headline -match 'Kratos and Deimos' -and $headline -match 'campaign stays single-player') 'True Ultrawide, frame rates and The Pit co-op are described exactly'
     Check ($template -notmatch '(?i)\bonline\b|\blobb(y|ies)\b|\bfriends?\b|\brelay\b') 'it advertises nothing online'
     $scan = Get-Section 'VirusTotal'
-    Check ($scan.Contains('@VIRUSTOTAL_STATUS@') -and $template -notmatch '(?i)checked with VirusTotal|PENDING') 'the scan status comes from the release run, never from the template'
+    Check ($scan.Contains('@VIRUSTOTAL_STATUS@') -and $template -notmatch '(?i)checked with VirusTotal|VirusTotal:\s*PENDING|\|\s*PENDING\s*\|') 'the scan status comes from the release run, never from the template'
     foreach ($row in @(@('@WINDOWS_ASSET@', 'WINDOWS_SHA256', 'WINDOWS'), @('@LINUX_ASSET@', 'LINUX_SHA256', 'LINUX'), @('sons_of_sparta.exe', 'WINDOWS_EXE_SHA256', 'WINDOWS_EXE'), @('trg-updater.exe', 'UPDATER_EXE_SHA256', 'UPDATER_EXE'))) {
         Check ($scan.Contains("| ``$($row[0])`` | ``@$($row[1])@`` | @$($row[2])_VIRUSTOTAL@ |")) "the VirusTotal table pairs $($row[0]) with its hash and scan"
     }
@@ -194,7 +203,9 @@ try {
     $base = 'https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v@VERSION@/'
     Check ($downloads.Contains("($base@WINDOWS_ASSET@)") -and $downloads.Contains("($base@WINDOWS_ASSET@.sha256)") -and $downloads.Contains("($base@LINUX_ASSET@)") -and $downloads.Contains("($base@LINUX_ASSET@.sha256)") -and $downloads.Contains('**sons_of_sparta.exe**')) 'the downloads point at this repository and version'
     $groups = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $root 'tools\test.ps1') -Raw), "(?m)^    @\{ Name = '")).Count
-    Check ((Get-Section 'Known limitations') -match 'Linux and Steam Deck remain experimental' -and (Get-Section 'Known limitations') -match 'runtime coverage is still more limited than on Windows' -and (Get-Section 'Validation') -match "$groups of $groups groups" -and (Get-Section 'Validation') -match 'not yet been confirmed on those systems') "the Linux status and the release gate of $groups groups are stated"
+    $validation = Get-Section 'Validation'; $limitations = Get-Section 'Known limitations'; $remaining = $groups - 1
+    Check ($limitations -match 'Linux and Steam Deck remain experimental' -and $limitations -match 'runtime coverage is still more limited than on Windows' -and $validation -match "\b$groups groups\b" -and $validation -match "$remaining passed in the full run" -and $validation -match 'packaging group' -and $validation -match "all $groups groups have passed" -and $validation -notmatch "$groups of $groups groups") "the Linux status and the release gate of $groups groups are stated without claiming a single $groups of $groups run"
+    Check ($validation -match 'PASS=17' -and $validation -match 'FAIL=0' -and $validation -match 'SKIPPED=4' -and $validation -match 'GLIBC 2\.30' -and $validation -match 'GLIBCXX 3\.4\.32' -and $validation -match 'CXXABI 1\.3\.13' -and $validation -match 'zero compiler warnings' -and $validation -match 'zero build errors') 'the Linux gate, required symbol versions, warnings and errors are stated'
     Check ($template -notmatch '(?i)\b\d+\s+(malicious|suspicious|detections?|engines?)\b|no detections|virus.free|malware.free|100% safe|guaranteed|\bclean\b') 'it gives no detection count and no safety claim'
     Check ($template -notmatch '(?i)dragon|DragonsCrown') 'nothing in it names another port'
     foreach ($name in 'VERSION', 'WINDOWS_ASSET', 'WINDOWS_SHA256', 'WINDOWS_EXE_SHA256', 'UPDATER_EXE_SHA256', 'LINUX_ASSET', 'LINUX_SHA256', 'VIRUSTOTAL_STATUS', 'WINDOWS_VIRUSTOTAL', 'WINDOWS_EXE_VIRUSTOTAL', 'UPDATER_EXE_VIRUSTOTAL', 'LINUX_VIRUSTOTAL') {

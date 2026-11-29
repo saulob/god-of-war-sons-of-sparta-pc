@@ -1,4 +1,4 @@
-God of War: Sons of Sparta — PC Port (v0.1.1)
+God of War: Sons of Sparta — PC Port (v0.1.2)
 ==============================================
 
 Native PC port of the PlayStation 4 release of God of War: Sons of Sparta
@@ -10,17 +10,17 @@ NO GAME FILES ARE INCLUDED. Bring your own legally obtained PS4 package.
 
 Supported Versions
 ------------------
-- PC Port Version: 0.1.1
+- PC Port Version: 0.1.2
 - Supported PS4 Game Builds:
     * CUSA57767 1.00 USA (base game)
-    * CUSA57767 1.01 USA (official update 1.01)
+    * CUSA57767 1.01 USA (official update 1.01, separate or consolidated package)
 
 Both 1.00 and 1.01 expose equivalent features.
 
 Requirements
 ------------
 - Windows x64 (Windows 10/11) or Linux x86_64 (glibc 2.31+ / Ubuntu 20.04+;
-  Linux and Steam Deck remain experimental: v0.1.1 includes fixes from real
+  Linux and Steam Deck remain experimental: v0.1.2 includes fixes from real
   Linux and Steam Deck reports, but runtime coverage is still more limited
   than on Windows)
 - Vulkan 1.3-capable GPU with current graphics drivers
@@ -32,9 +32,10 @@ Quick Start
 -----------
 1. Extract this archive to a writable folder (Windows) or mark the .AppImage
    executable with `chmod +x` (Linux).
-2. Run `sons_of_sparta.exe` (Windows) or `SonsOfSpartaPC-v0.1.1-x86_64.AppImage`
+2. Run `sons_of_sparta.exe` (Windows) or `SonsOfSpartaPC-v0.1.2-x86_64.AppImage`
    (Linux).
-3. On the Play page, click "Install game..." and choose your CUSA57767 1.00 .pkg.
+3. On the Play page, click "Install game..." and choose your CUSA57767 1.00 .pkg,
+   or a consolidated USA 1.01 package.
 4. (Optional) Click "Install update..." and choose your official CUSA57767 1.01
    update .pkg. Use "Remove Update..." to revert to 1.00 without losing saves.
 5. Configure Display, Graphics, Gameplay, and Controls, then click Play.
@@ -60,7 +61,12 @@ Key Features
   (not saved) and adds 1000 Blood Orbs or 10 of each upgrade material
 - Skip Dialogue (off by default): its own keyboard key and controller button on
   Controls > Port hotkeys (G and Y / Triangle by default), separate from the
-  confirm and jump button; the Gameplay page describes the saved shortcuts
+  confirm and jump button; the Gameplay page describes the saved shortcuts. Y
+  and Triangle can also perform their normal game action during a dialogue,
+  because that native input is not blocked
+- Reveal Full Map (off by default): shows unexplored terrain and the game's own
+  undiscovered location, campsite and Temple of Olympus markers without changing
+  exploration progress, discoveries, fast travel, saves or trophies
 - Native SaveData with atomic writes and backups, plus full Trophy support
 
 Save Data & Portable Files

@@ -27,7 +27,7 @@ constexpr size_t kNativeObject = 0x10;
 constexpr size_t kMaxHp = 0x38, kCurrentHp = 0x40, kGreyHp = 0x44;
 constexpr size_t kCurrentSpirit = 0x20, kMaxSpirit = 0x24;
 constexpr size_t kMaxMana = 0x2c;
-constexpr size_t kHitConfig = 0x28, kHitAffectedBySuperArmor = 0x43;
+constexpr size_t kHitAffectedBySuperArmor = 0x43;
 constexpr size_t kHitReactorThisOffset = 0x70;
 constexpr size_t kArgsInstigator = 0x18;
 constexpr size_t kDamageValue = 0x10, kUnmodifiableDamage = 0x35;
@@ -84,7 +84,6 @@ struct Unit {
 };
 
 bool GateCrossingOpen();
-void GateDiagnosticsArmed(const Unit& unit);
 
 Unit units[kUnitCount];
 SosCheatBindings game{};
@@ -181,9 +180,6 @@ bool Enable(UnitId id) {
     if (unit.pending) {
         unit.pending = false;
         unit.active.store(true);
-        if (id == kGate) {
-            GateDiagnosticsArmed(unit);
-        }
         if (id != kWallet) {
             MarkUsed();
         }
@@ -192,9 +188,6 @@ bool Enable(UnitId id) {
     if (unit.failed) {
         unit.failed = false;
         unit.active.store(true);
-        if (id == kGate) {
-            GateDiagnosticsArmed(unit);
-        }
         if (id != kWallet) {
             MarkUsed();
         }
@@ -211,9 +204,6 @@ bool Enable(UnitId id) {
         return false;
     }
     unit.active.store(true);
-    if (id == kGate) {
-        GateDiagnosticsArmed(unit);
-    }
     if (id != kWallet) {
         MarkUsed();
     }
@@ -349,26 +339,6 @@ SOS_CHEAT_SYSV int Magic(SosCheatContext* context, SosCheatVector* vectors) {
     return 0;
 }
 
-struct DamageDiag {
-    void* source = nullptr;
-    void* target = nullptr;
-    int factor = 0;
-    float original = 0.0f;
-    uint64_t last_ms = 0;
-};
-thread_local DamageDiag dmg_diag{};
-
-void LogDamageDiag(void* source, void* target, int factor, float original, float applied) {
-    const uint64_t now = NowMs();
-    if (dmg_diag.source == source && dmg_diag.target == target && dmg_diag.factor == factor &&
-        dmg_diag.original == original && now - dmg_diag.last_ms < 500) {
-        return;
-    }
-    dmg_diag = {source, target, factor, original, now};
-    std::printf("DEBUG_SAULO damage player=1 source=%p target=%p orig=%.2f factor=%dx applied=%.2f\n", source, target,
-                double(original), factor, double(applied));
-}
-
 // EventModule_Damage::ApplyModule: scales the private cloned DamageConfig before TakeDamage runs,
 // so no shared config is mutated and no host frame sits on the stack during death callbacks or unwinding.
 SOS_CHEAT_SYSV int Damage(SosCheatContext* context, SosCheatVector*) {
@@ -386,27 +356,8 @@ SOS_CHEAT_SYSV int Damage(SosCheatContext* context, SosCheatVector*) {
         return 0;
     }
     const float original = damage;
-    const float applied = MultipliedDamage(factor, original);
-    damage = applied;
-    LogDamageDiag(source, target, factor, original, applied);
+    damage = MultipliedDamage(factor, original);
     return 0;
-}
-
-struct SuperArmorDiag {
-    const char* kind = nullptr;
-    void* target = nullptr;
-    void* hit = nullptr;
-    uint8_t was_armored = 0;
-};
-thread_local SuperArmorDiag sa_diag{};
-
-void LogSuperArmorDiag(const char* kind, void* target, void* hit, uint8_t was_armored) {
-    if (sa_diag.kind == kind && sa_diag.target == target && sa_diag.hit == hit && sa_diag.was_armored == was_armored) {
-        return;
-    }
-    sa_diag = {kind, target, hit, was_armored};
-    std::printf("DEBUG_SAULO super_armor kind=%s player=1 target=%p hit=%p prev_armor=%u\n", kind, target, hit,
-                unsigned(was_armored));
 }
 
 // HitReactor::OnHitReceived: marks the player's HitEventData with the game's native hitAffectedBySuperArmor flag so
@@ -420,10 +371,7 @@ SOS_CHEAT_SYSV int SuperArmorReact(SosCheatContext* context, SosCheatVector*) {
     if (hit == nullptr || !SuperArmorActive(true, OnPlayer(reactor))) {
         return 0;
     }
-    uint8_t& flag = Field<uint8_t>(hit, kHitAffectedBySuperArmor);
-    const uint8_t prev = flag;
-    flag = 1;
-    LogSuperArmorDiag("react", reactor, Field<void*>(hit, kHitConfig), prev);
+    Field<uint8_t>(hit, kHitAffectedBySuperArmor) = 1;
     return 0;
 }
 
@@ -438,7 +386,6 @@ SOS_CHEAT_SYSV int SuperArmorImpulse(SosCheatContext* context, SosCheatVector* v
     }
     vectors[0].f[0] = 0.0f;
     vectors[0].f[1] = 0.0f;
-    LogSuperArmorDiag("impulse", movement, reinterpret_cast<void*>(context->rbx), 0);
     return 1;
 }
 
@@ -448,11 +395,7 @@ SOS_CHEAT_SYSV int SuperArmorTriggerKnockback(SosCheatContext* context, SosCheat
         return 0;
     }
     void* movement = reinterpret_cast<void*>(context->rbx);
-    if (!SuperArmorActive(true, OnPlayer(movement))) {
-        return 0;
-    }
-    LogSuperArmorDiag("trigger_kb", movement, nullptr, 0);
-    return 1;
+    return SuperArmorActive(true, OnPlayer(movement)) ? 1 : 0;
 }
 
 // EventModule_ApplyImpulseFromLastReceivedHit::ApplyModule: skips ApplyForceToTarget for players.
@@ -461,11 +404,7 @@ SOS_CHEAT_SYSV int SuperArmorLastHitImpulse(SosCheatContext* context, SosCheatVe
         return 0;
     }
     void* target = reinterpret_cast<void*>(context->rdi);
-    if (!SuperArmorActive(true, PlayerObject(target))) {
-        return 0;
-    }
-    LogSuperArmorDiag("last_impulse", target, nullptr, 0);
-    return 1;
+    return SuperArmorActive(true, PlayerObject(target)) ? 1 : 0;
 }
 
 // Replaces TickPseudoPhysics's call to GetSlopeAlignedVersionOfMovementDelta with the input delta, so only the input
@@ -561,13 +500,11 @@ struct PassDecision {
     Family family = Family::NoPass;
     int key = 0;
     int root_level = 0;
-    const char* why = "no decision";
 };
 
 PassDecision Identify(void* collider, int id) {
     PassDecision decision;
     decision.id = id;
-    decision.why = "no transform";
     void* transforms[kPassDepth] = {};
     NameSignal signals[kPassDepth];
     int levels = 0;
@@ -581,20 +518,16 @@ PassDecision Identify(void* collider, int id) {
     if (levels == 0) {
         return decision;
     }
-    decision.why = "no game object";
     void* game_object = Alive(collider) ? game.get_game_object(collider, nullptr) : nullptr;
     if (!Alive(game_object)) {
         return decision;
     }
-    decision.why = "layer";
     if (game.layer(game_object, nullptr) != kDefaultLayer) {
         return decision;
     }
-    decision.why = "excluded object name";
     if (signals[0].excluded) {
         return decision;
     }
-    decision.why = "dropthrough ancestor";
     for (int level = 1; level < levels; ++level) {
         if (signals[level].dropthrough) {
             return decision;
@@ -612,11 +545,9 @@ PassDecision Identify(void* collider, int id) {
             anchor = level;
         }
     }
-    decision.why = "no gate/barrier/block word";
     if (anchor < 0) {
         return decision;
     }
-    decision.why = "kinematic block/collider";
     if (KinematicRejected(family, BodyOf(collider))) {
         return decision;
     }
@@ -628,7 +559,6 @@ PassDecision Identify(void* collider, int id) {
     decision.family = family;
     decision.root_level = root;
     decision.key = InstanceIdOf(transforms[root]);
-    decision.why = "eligible";
     return decision;
 }
 
@@ -638,14 +568,11 @@ int next_decision = 0;
 
 PassDecision Decide(void* collider, int id) {
     if (id == 0) {
-        PassDecision none;
-        none.why = "no id";
-        return none;
+        return PassDecision{};
     }
     if (!Solid(collider)) {
         PassDecision none;
         none.id = id;
-        none.why = "not solid";
         return none;
     }
     for (const PassDecision& decision : decisions) {
@@ -675,7 +602,6 @@ Span HorizontalSpan(void* collider) {
 struct GateCrossing {
     uintptr_t player = 0;
     Family family = Family::NoPass;
-    int key = 0;
     int direction = 0;  // -1 to the left, 1 to the right
     int players[2] = {};
     int members[kMaxPassMembers] = {};
@@ -697,86 +623,6 @@ struct GateRequest {
     uint64_t at = 0;
 };
 GateRequest request;
-
-struct GateDiagnostics {
-    bool move_seen = false;
-    bool blocked_seen = false;
-    bool lock_seen = false;
-    uint64_t last_obstacle = 0;
-    int last_id = 0;
-    const char* last_why = nullptr;
-    const char* last_origin = nullptr;
-};
-GateDiagnostics diag;
-
-void GateDiagnosticsArmed(const Unit& unit) {
-    diag = GateDiagnostics{};
-    const int move = unit.detour_count > 0 ? sos_cheat_detour_state(&unit.detours[0]) : -1;
-    const int blocked = unit.detour_count > 1 ? sos_cheat_detour_state(&unit.detours[1]) : -1;
-    const int lock = unit.detour_count > 2 ? sos_cheat_detour_state(&unit.detours[2]) : -1;
-    const bool identifies = game.parent_of != nullptr && game.child_count != nullptr && game.child_at != nullptr &&
-                            game.object_name != nullptr && game.layer != nullptr && game.instance_id != nullptr &&
-                            game.is_trigger != nullptr && game.enabled != nullptr && game.attached_rigidbody != nullptr &&
-                            game.body_type != nullptr && game.component_at != nullptr;
-    std::printf("DEBUG_SAULO gates armed state=%d hooks(move=%d blocked=%d lock=%d) apis(player=%d move=%d "
-                "transform=%d hit=%d bounds=%d ignore=%d get_ignore=%d components=%d position=%d identify=%d)\n",
-                StateOf(kGate), move, blocked, lock,
-                int(game.get_game_object != nullptr && game.is_player != nullptr), int(game.move_position != nullptr),
-                int(game.transform_of != nullptr), int(game.hit_collider != nullptr),
-                int(game.collider_bounds != nullptr), int(game.ignore_collision != nullptr),
-                int(game.get_ignore_collision != nullptr), int(game.component_count != nullptr),
-                int(game.my_position_2d != nullptr), int(identifies));
-}
-
-void GateLogObstacle(const char* origin, void* movement, void* collider, int id, float input, SosVector2 normal,
-                     const PassDecision& decision) {
-    const uint64_t now = NowMs();
-    if (id == diag.last_id && decision.why == diag.last_why && origin == diag.last_origin &&
-        now - diag.last_obstacle < 1000) {
-        return;
-    }
-    diag.last_obstacle = now;
-    diag.last_id = id;
-    diag.last_why = decision.why;
-    diag.last_origin = origin;
-
-    char name[64] = "?";
-    int layer = -1;
-    bool trigger = false, enabled = false;
-    int body = kNoBody;
-    if (Alive(collider)) {
-        NameOf(collider, name, sizeof(name));
-        trigger = game.is_trigger(collider, nullptr) != 0;
-        enabled = game.enabled(collider, nullptr) != 0;
-        body = BodyOf(collider);
-        void* game_object = game.get_game_object(collider, nullptr);
-        if (Alive(game_object)) {
-            layer = game.layer(game_object, nullptr);
-        }
-    }
-    SosVector2 position{};
-    bool player = false;
-    if (Alive(movement)) {
-        position = game.my_position_2d(movement, nullptr);
-        player = OnPlayer(movement);
-    }
-    std::printf("DEBUG_SAULO gate obstacle origin=%s id=%d name=\"%s\" layer=%d trigger=%d enabled=%d body=%d "
-                "input=%.3f normal=(%.2f,%.2f) family=%d why=\"%s\" player=%p is_player=%d pos=(%.2f,%.2f)\n",
-                origin, id, name, layer, int(trigger), int(enabled), body, input, normal.x, normal.y,
-                int(decision.family), decision.why, movement, int(player), position.x, position.y);
-    void* transform = TransformOf(collider);
-    for (int level = 0; level < kPassDepth && Alive(transform); ++level) {
-        char ancestor[64] = "?";
-        NameOf(transform, ancestor, sizeof(ancestor));
-        int ancestor_layer = -1;
-        void* game_object = game.get_game_object(transform, nullptr);
-        if (Alive(game_object)) {
-            ancestor_layer = game.layer(game_object, nullptr);
-        }
-        std::printf("DEBUG_SAULO gate ancestor[%d]=\"%s\" layer=%d\n", level, ancestor, ancestor_layer);
-        transform = ParentOf(transform);
-    }
-}
 
 bool CrossingMember(int id) {
     for (int m = 0; m < crossing.member_count; ++m) {
@@ -892,22 +738,7 @@ void EndCrossing(const char* reason) {
     }
     const Family family = crossing.family;
     const int members = crossing.member_count;
-    const int key = crossing.key;
-    std::printf("DEBUG_SAULO gate crossing end reason=\"%s\" family=%d key=%d members=%d players=%d,%d pos=(%.2f,%.2f)\n",
-                reason, int(family), key, members, crossing.players[0], crossing.players[1],
-                crossing.position.x, crossing.position.y);
     SetPairs(false);
-    for (int p = 0; p < 2; ++p) {
-        void* collider = ColliderById(crossing.players[p]);
-        for (int m = 0; Alive(collider) && m < crossing.member_count; ++m) {
-            void* member = ColliderById(crossing.members[m]);
-            if (Alive(member)) {
-                std::printf("DEBUG_SAULO gate restored player=%d member=%d ignored=%d expected=%d\n", p,
-                            crossing.members[m], int(game.get_ignore_collision(collider, member, nullptr) != 0),
-                            int(crossing.original[p][m]));
-            }
-        }
-    }
     crossing = GateCrossing{};
     crossing_open.store(false, std::memory_order_relaxed);
     std::printf("Cheats: Pass Through Gates collisions restored (%s, %s, %d colliders)\n", reason,
@@ -935,7 +766,6 @@ void BeginCrossing(void* movement, int seed, int direction, uint64_t now) {
     crossing = GateCrossing{};
     crossing.player = reinterpret_cast<uintptr_t>(movement);
     crossing.family = decision.family;
-    crossing.key = decision.key;
     crossing.direction = direction;
     crossing.last_tick = now;
     crossing.position = game.my_position_2d(movement, nullptr);
@@ -959,24 +789,6 @@ void BeginCrossing(void* movement, int seed, int direction, uint64_t now) {
     crossing_open.store(true, std::memory_order_relaxed);
     char name[64];
     NameOf(root, name, sizeof(name));
-    std::printf("DEBUG_SAULO gate crossing begin family=%d key=%d player=%p direction=%d pos=(%.2f,%.2f) "
-                "players=%d,%d members=%d\n",
-                int(decision.family), decision.key, movement, direction, crossing.position.x, crossing.position.y,
-                crossing.players[0], crossing.players[1], crossing.member_count);
-    for (int m = 0; m < crossing.member_count; ++m) {
-        std::printf("DEBUG_SAULO gate member[%d]=%d original=(%d,%d)\n", m, crossing.members[m],
-                    int(crossing.original[0][m]), int(crossing.original[1][m]));
-    }
-    for (int p = 0; p < 2; ++p) {
-        void* collider = ColliderById(crossing.players[p]);
-        for (int m = 0; Alive(collider) && m < crossing.member_count; ++m) {
-            void* member = ColliderById(crossing.members[m]);
-            if (Alive(member)) {
-                std::printf("DEBUG_SAULO gate pair player=%d member=%d ignored=%d\n", p, crossing.members[m],
-                            int(game.get_ignore_collision(collider, member, nullptr) != 0));
-            }
-        }
-    }
     std::printf("Cheats: Pass Through Gates crossing started (%s \"%s\", %d colliders, %d pairs)\n",
                 FamilyName(decision.family), name, crossing.member_count, crossing.member_count * 2);
 }
@@ -1086,15 +898,6 @@ bool WorldTransitionLock(void* lock_id) {
 SOS_CHEAT_SYSV int GateMove(SosCheatContext* context, SosCheatVector* vectors) {
     void* movement = reinterpret_cast<void*>(context->rdi);
     const SosVector2 delta{vectors[0].f[0], vectors[0].f[1]};
-    if (!diag.move_seen) {
-        diag.move_seen = true;
-        const SosVector2 position = Alive(movement) ? game.my_position_2d(movement, nullptr) : SosVector2{};
-        std::printf("DEBUG_SAULO GateMove first: movement=%p alive=%d player=%d input=%.3f delta=(%.3f,%.3f) "
-                    "pos=(%.2f,%.2f) contact_map=%p\n",
-                    movement, int(Alive(movement)), int(Alive(movement) && OnPlayer(movement)),
-                    Alive(movement) ? Field<float>(movement, kInputX) : 0.0f, delta.x, delta.y, position.x, position.y,
-                    Alive(movement) ? Field<void*>(movement, 0x190) : nullptr);
-    }
     GatePassTick(movement, delta);
     game.move_position(movement, delta, nullptr);
     return 1;
@@ -1106,16 +909,6 @@ SOS_CHEAT_SYSV int GateBlocked(SosCheatContext* context, SosCheatVector*) {
     auto* hit = reinterpret_cast<uint8_t*>(context->rdi);
     void* collider = hit != nullptr ? game.hit_collider(hit, nullptr) : nullptr;
     void* movement = hit != nullptr ? Field<void*>(hit, kHitPlayerMovement) : nullptr;
-    if (!diag.blocked_seen) {
-        diag.blocked_seen = true;
-        std::printf("DEBUG_SAULO BlockedAheadHit first: hit=%p collider=%p movement=%p id=%d normal=(%.2f,%.2f) "
-                    "input=%.3f active=%d\n",
-                    hit, collider, movement, hit != nullptr ? Field<int>(hit, kHitColliderId) : 0,
-                    hit != nullptr ? Field<SosVector2>(hit, kHitNormal).x : 0.0f,
-                    hit != nullptr ? Field<SosVector2>(hit, kHitNormal).y : 0.0f,
-                    movement != nullptr && Alive(movement) ? Field<float>(movement, kInputX) : 0.0f,
-                    int(units[kGate].active.load(std::memory_order_relaxed)));
-    }
     if (collider == nullptr || movement == nullptr) {
         return 0;
     }
@@ -1134,12 +927,7 @@ SOS_CHEAT_SYSV int GateBlocked(SosCheatContext* context, SosCheatVector*) {
         return 0;
     }
     const PassDecision decision = Decide(collider, id);
-    if (input * normal.x >= 0.0f) {
-        GateLogObstacle("normal", movement, collider, id, input, normal, decision);
-        return 0;
-    }
-    if (decision.family == Family::NoPass) {
-        GateLogObstacle("blocked", movement, collider, id, input, normal, decision);
+    if (input * normal.x >= 0.0f || decision.family == Family::NoPass) {
         return 0;
     }
     request = {player, id, input < 0.0f ? -1 : 1, NowMs()};
@@ -1150,13 +938,6 @@ SOS_CHEAT_SYSV int GateBlocked(SosCheatContext* context, SosCheatVector*) {
 // Observes SetPhysicsLockState after its prologue (movement in rbx, lock ID in r14, enabled in r15d): the player's
 // WorldTransitioning lock turns on before the old scene is torn down.
 SOS_CHEAT_SYSV int GatePhysicsLock(SosCheatContext* context, SosCheatVector*) {
-    if (!diag.lock_seen) {
-        diag.lock_seen = true;
-        std::printf("DEBUG_SAULO PhysicsLockChanged first: movement=%p lock=%p enabled=0x%llx transition=%d\n",
-                    reinterpret_cast<void*>(context->rbx), reinterpret_cast<void*>(context->r14),
-                    static_cast<unsigned long long>(context->r15),
-                    int(WorldTransitionLock(reinterpret_cast<void*>(context->r14))));
-    }
     if ((context->r15 & 0xff) != 0 && WorldTransitionLock(reinterpret_cast<void*>(context->r14)) &&
         OnPlayer(reinterpret_cast<void*>(context->rbx))) {
         ForgetGates("world transition");
@@ -1393,8 +1174,6 @@ void runtime_cheats_start_text(const char* settings_text) {
     for (Unit& unit : units) {
         unit.pending = false;
     }
-    sa_diag = {};
-    dmg_diag = {};
     saved = ParseSaved(settings_text ? settings_text : "");
     session.Reset();
     for (const ToggleInfo& info : kToggles) {
@@ -1467,10 +1246,6 @@ void runtime_cheat_toggle(int toggle) {
     if (!SetToggleUnit(id, on)) {
         std::printf("Cheats: %s unavailable: %s\n", Info(which).label, units[id].why);
         return;
-    }
-    if (which == Toggle::PassThroughGates) {
-        std::printf("DEBUG_SAULO gates request on=%d state=%d active=%d pending=%d crossing=%d\n", int(on),
-                    StateOf(id), int(units[id].active.load()), int(units[id].pending), int(GateCrossingOpen()));
     }
     session.Set(which, saved, on);
     std::printf("Cheats: %s %s (this session)\n", Info(which).label,

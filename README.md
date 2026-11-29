@@ -26,7 +26,7 @@
 - **Skip Dialogue** advances one spoken line per confirm press and can briefly speed up supported cinematic timelines. See [Skip Dialogue](#skip-dialogue).
 - **Reveal Full Map** uncovers unexplored areas while keeping the game's real exploration progress. See [Reveal Full Map](#reveal-full-map).
 - **Cheats**: God Mode, Super Armor, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (up to 10x), Movement Speed, Jump Height and Pass Through Gates, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** (configurable under Controls > Port hotkeys) changes them for the current session only. See [Cheats](#cheats)
-- **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu and The Pit
+- **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu, the Map and Region Report screens and The Pit
 - **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection
 - **Display**: Windowed and Borderless Fullscreen (**F11** switches while playing), monitor selection, and the 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4 shapes
 - **Exit Game** in the title menu
@@ -63,7 +63,8 @@ The shortcuts are separate from the game's confirmation and jump button and live
 **G** on the keyboard or **Y** on an Xbox controller (**Triangle** on PlayStation, the top face button on Nintendo
 layouts) to advance the current spoken line. Keyboard and controller work at the same time, one press advances one line,
 and a held key or button never repeats. **A/Cross** keeps jumping and confirming the game's own prompts without
-triggering Skip Dialogue.
+triggering Skip Dialogue. On Xbox and PlayStation layouts the game may also use **Y/Triangle** for one of its own
+actions while a line is showing; that native action is not blocked, so the shortcut can both skip the line and perform it.
 
 Click a shortcut and press the new key, or click the Skip Dialogue controller row and press the new button, to change
 them; Esc or Back cancels and keeps the previous value. **Reset Keys**, also on Controls, puts every keyboard control,
@@ -149,14 +150,18 @@ one works and its limits.
 | `CUSA57767` USA **1.00** | The base game package |
 | `CUSA57767` USA **1.01** | The official 1.01 update, installed over 1.00 |
 
-Both builds have the same features. The PC port version (`0.1.1`) identifies the port, launcher, runtime and renderer; the
+Some USA 1.01 packages ship as one consolidated package whose metadata says `APP_VER 01.00`, `VERSION 01.01`. The
+launcher recognizes it as 1.01, verifies the bundled executable and modules against the supported 1.01 build, and installs
+it directly; an unknown executable is refused even when the metadata matches.
+
+Both builds have the same features. The PC port version (`0.1.2`) identifies the port, launcher, runtime and renderer; the
 game build (`1.00` or `1.01`) identifies the original game content installed from your own `.pkg` files.
 
 ## Installing
 
 1. Download **SonsOfSpartaPC-v&lt;version&gt;-windows-x64.zip** from the [latest release](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/latest) and extract it into a folder you can write to.
 2. Run **sons_of_sparta.exe**. The launcher opens.
-3. On the **Play** page click **Install game...** and select your own `CUSA57767` 1.00 `.pkg` file.
+3. On the **Play** page click **Install game...** and select your own `CUSA57767` 1.00 `.pkg` file, or a consolidated USA 1.01 package.
 4. *(Optional)* Click **Install update...** and select your own official `CUSA57767` 1.01 update `.pkg`. **Remove Update...** returns to 1.00 at any time; your saves are kept.
 5. Press **PLAY**. To bring the launcher back after turning **Show this launcher** off, hold **Shift** while starting or start with `--launcher`.
 
@@ -172,7 +177,7 @@ game build (`1.00` or `1.01`) identifies the original game content installed fro
 
 **Experimental.** This is a native Linux build, not Proton or Wine, with the same launcher and options as Windows; the only
 Windows-only option is **Allow overlay programs**. The AppImage is built on Ubuntu 20.04 and passes the automated Linux
-tests and packaging checks. v0.1.1 includes fixes based on reports from real Linux and Steam Deck systems, but runtime
+tests and packaging checks. v0.1.2 includes fixes based on reports from real Linux and Steam Deck systems, but runtime
 coverage is still more limited than on Windows. Please report Linux-specific problems with the log (see
 [Reporting problems](#reporting-problems)).
 
@@ -241,7 +246,7 @@ from the `logs` folder.
 - **Vulkan 1.3 is required**: update the graphics driver if Vulkan device creation fails. On laptops with two graphics
   cards, choose the discrete one on the launcher's **Display** page.
 - **Legacy Intel graphics on Windows**: Skylake and Gen9.5 integrated GPUs using an Intel 101.x Windows driver switch
-  the whole guest renderer to classic render passes, avoiding a known `igvk64.dll` crash inside
+  every guest graphics pass to classic render passes, avoiding a known `igvk64.dll` crash inside
   `vkCmdBeginRendering`. NVIDIA, AMD, Intel Arc, Iris Xe and Mesa ANV keep dynamic rendering. The HD Graphics 530
   workaround is not yet confirmed on that hardware; see [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md).
 - **Overlays**: third-party Vulkan overlays (RivaTuner, Bandicam, OBS hooks) can interfere with graphics start-up. Keep
