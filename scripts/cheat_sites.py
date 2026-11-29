@@ -73,6 +73,9 @@ FUNCTIONS = [
      "UnityEngine.CoreModule.dll"),
     ("move_position", "CharacterMovement", "MovePosition", "void (UnityEngine.Vector2 delta)", "Assembly-CSharp.dll"),
     ("my_position_2d", "CharacterMovement", "MyPosition2D", "UnityEngine.Vector2 ()", "Assembly-CSharp.dll"),
+    ("apply_force_to_target", "EventModules.PhysicsEventModules.EventModule_ApplyPhysicsForce", "ApplyForceToTarget",
+     "static void (UnityEngine.GameObject target, UnityEngine.Vector2 force, bool bypassPhysicsLockCheck, generic maxMagnitude)",
+     "Assembly-CSharp.dll"),
 ]
 
 # (key, type, field, offset, image): the layout the handlers read; a build with another offset is refused.
@@ -89,6 +92,9 @@ FIELDS = [
     ("hit_target", "EntityComponents.HitEventData", "hitEntity", 0x20, "Assembly-CSharp.dll"),
     ("hit_config", "EntityComponents.HitEventData", "hitConfig", 0x28, "Assembly-CSharp.dll"),
     ("hit_args", "EntityComponents.HitEventData", "eventModuleArgs", 0x30, "Assembly-CSharp.dll"),
+    ("hit_affected_by_super_armor", "EntityComponents.HitEventData", "hitAffectedBySuperArmor", 0x43, "Assembly-CSharp.dll"),
+    ("allowed_in_super_armor", "EntityComponents.HitReactionElement", "allowedInSuperArmor", 0x54, "Assembly-CSharp.dll"),
+    ("args_instigator", "EventModuleApplicationArgs", "optionalInstigator", 0x18, "Assembly-CSharp.dll"),
     ("damage_module", "EventModules.HitConfig", "damageModule", 0x10, "Assembly-CSharp.dll"),
     ("damage_config", "EventModules.EventModule_Damage", "damageConfig", 0x10, "Assembly-CSharp.dll"),
     ("damage_value", "DamageConfig", "damage", 0x10, "Assembly-CSharp.dll"),
@@ -134,9 +140,9 @@ SITES = [
      hexpattern("c5 f8 28 c8 c5 f2 58 43 20 c5 fa 10 4b 24"), 4, 5, 5, None, False),
     ("magic", "Infinite Magic", "EntityComponents.ManaState", "OffsetMana", "void (float amount, bool fromRegeneration)",
      hexpattern("c5 f8 55 c1 c5 fa 11 43 28 48 8b 7b 38"), 4, 5, 5, None, False),
-    ("damage", "Damage Multiplier", "EntityComponents.Hittable", "ExecuteHitEvent", None,
-     hexpattern("48 8b 43 28 48 85 c0 0f 84 ?? ?? ?? ?? 48 8b 78 10 48 85 ff 74 ?? 48 8b 07 48 8b 73 30 "
-                "48 8b 90 80 01 00 00 ff 90 78 01 00 00"), 36, 6, 6, None, False),
+    ("damage", "Damage Multiplier", "EventModules.EventModule_Damage", "ApplyModule",
+     "void (EventModuleApplicationArgs args)",
+     hexpattern("c4 c1 7a 10 45 10 c5 f8 54 05 ?? ?? ?? ?? 4c 89 ef 48 83 c7 40 c4 c1 7a 11 45 10"), 0, 6, 6, None, False),
     ("movement", "Movement Speed", "PlayerMovement", "TickPseudoPhysics", None,
      hexpattern("c5 fb 10 83 e0 00 00 00 48 89 df 31 f6 e8 ?? ?? ?? ??"), 13, 5, 5, "slope_aligned", False),
     ("jump", "Jump Height", "<DelayStartJumping>d__27", "MoveNext", None,
@@ -156,6 +162,18 @@ SITES = [
      hexpattern("48 83 bb 18 01 00 00 00 4c 8d a3 18 01 00 00 0f 84"), 0, 8, 8, None, False),
     ("wallet_tick", "Item actions", "PlayerController", "Update", "void ()",
      hexpattern("c3 00 00 00 00"), 0, 5, 1, None, False),
+    ("super_armor_react", "Super Armor", "EntityComponents.HitReactor", "OnHitReceived",
+     "void (EntityComponents.HitEventData hitEventData)",
+     hexpattern("48 83 7b 28 00 0f 84 ?? ?? ?? ??"), 0, 5, 5, None, False),
+    ("super_armor_impulse", "Super Armor", "EntityComponents.Hittable", "ExecuteHitEvent", None,
+     hexpattern("c5 fa 12 c0 c5 f8 59 85 60 ff ff ff 49 8b 04 24 4c 89 e7 48 8b b0 40 02 00 00 ff 90 38 02 00 00"),
+     4, 8, 8, None, False),
+    ("super_armor_trigger_kb", "Super Armor", "EventModules.EventModule_ApplyKnockbackFromTrigger", "ApplyKnockback",
+     "static void (UnityEngine.GameObject source, UnityEngine.GameObject target, float knockbackForceMagnitude, float knockbackPitch)",
+     hexpattern("48 8b 03 c5 f8 28 45 90 48 89 df 48 8b b0 40 02 00 00 ff 90 38 02 00 00"), 18, 6, 6, None, False),
+    ("super_armor_last_impulse", "Super Armor", "EventModules.EventModule_ApplyImpulseFromLastReceivedHit", "ApplyModule",
+     "void (EventModuleApplicationArgs args)",
+     hexpattern("c5 fa 12 c0 c5 f0 59 c0 e8 ?? ?? ?? ??"), 8, 5, 5, "apply_force_to_target", False),
 ]
 
 PRIMITIVES = {1: "void", 2: "bool", 3: "char", 4: "sbyte", 5: "byte", 6: "short", 7: "ushort", 8: "int", 9: "uint",

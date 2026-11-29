@@ -496,6 +496,7 @@ void TestSettings() {
         Check(!IsValidSetting(info.key, "3") && !IsValidSetting(info.key, "x"), std::string(info.key) + " refuses an unlisted factor");
     }
     Check(!IsValidSetting("cheat_damage_multiplier", "5"), "Damage Multiplier 5x is not offered");
+    Check(!IsValidSetting("cheat_damage_multiplier", "100"), "Damage Multiplier 100x is not offered");
     for (const char* key : {kShowLauncherKey, kDisplayModeKey, kWindowWidthKey, kWindowHeightKey, kMonitorKey, kVSyncKey,
                             kPresentationKey, kUpscaleKey, kSharpenKey, kSharpenStrengthKey, kGraphicsCardKey,
                             kAntiAliasingKey, kAnisotropyKey, kFrameRateKey, kShowFpsTitleKey, kShowResolutionTitleKey,

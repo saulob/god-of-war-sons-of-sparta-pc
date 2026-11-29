@@ -51,12 +51,13 @@ Key Features
 - Optional Unlock The Pit Early (off by default): the game's own The Pit of
   Agonies entry appears in the title menu before the story is completed, and
   saves are never modified. The Pit keeps its original local two-player co-op
-- Optional cheats, all Off by default: God Mode, Infinite Spartan Spirit,
-  Infinite Magic, Damage Multiplier (2x/4x/6x), Movement Speed (2x), Jump
-  Height (2x/4x/6x) and Pass Through Gates. The launcher's Cheats page saves
-  the defaults; F10 while
-  playing changes them for that session only (not saved) and adds 1000 Blood
-  Orbs or 10 of each upgrade material
+- Optional cheats, all Off by default: God Mode, Super Armor (take damage
+  normally without knockback, hit stun or knockdown; independent of God Mode),
+  Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (2x/4x/6x/10x),
+  Movement Speed (2x), Jump Height (2x/4x/6x) and Pass Through Gates. The
+  launcher's Cheats page saves the defaults; F10 while playing changes them for
+  that session only (not saved) and adds 1000 Blood Orbs or 10 of each upgrade
+  material
 - Native SaveData with atomic writes and backups, plus full Trophy support
 
 Save Data & Portable Files

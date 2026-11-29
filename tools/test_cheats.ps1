@@ -63,9 +63,9 @@ function Get-ContractFailures([hashtable]$Text) {
     if ($start -lt 0 -or $entry -lt 0 -or $start -gt $entry -or $start -lt $protect) { $failures.Add('the saved cheats apply after the image is protected and before the game code runs') }
     $launcher = $Text['launcher']
     $page = [regex]::Match($launcher, 'void PageCheats\(trg::Ui& ui\) \{[\s\S]*?\n    \}').Value
-    $order = @('ui.Heading("PLAYER")', 'Toggle::GodMode', 'Toggle::InfiniteSpirit', 'Toggle::InfiniteMagic', 'ui.Heading("COMBAT")', 'Multiplier::Damage',
-               'ui.Heading("MOVEMENT")', 'Multiplier::MovementSpeed', 'Multiplier::JumpHeight', 'cheats::Toggle::PassThroughGates', 'ImGui::EndDisabled()',
-               'ui.Heading("ITEMS")', 'kActionsHelp')
+    $order = @('ui.Heading("PLAYER")', 'Toggle::GodMode', 'Toggle::InfiniteSpirit', 'Toggle::InfiniteMagic', 'ui.Heading("COMBAT")',
+               'Toggle::SuperArmor', 'Multiplier::Damage', 'ui.Heading("MOVEMENT")', 'Multiplier::MovementSpeed', 'Multiplier::JumpHeight',
+               'cheats::Toggle::PassThroughGates', 'ImGui::EndDisabled()', 'ui.Heading("ITEMS")', 'kActionsHelp')
     $last = -1
     foreach ($token in $order) {
         $at = $page.IndexOf($token)
@@ -76,8 +76,18 @@ function Get-ContractFailures([hashtable]$Text) {
     if ($Text['options'] -notmatch 'PageId::kGameplay, PageId::kCheats,') { $failures.Add('the Cheats page follows Gameplay in the sidebar') }
     if ($Text['icons'] -notmatch '\{PageId::kCheats, "cheats\.svg"') { $failures.Add('the Cheats page has its sidebar icon') }
     $settings = $Text['settings']
-    foreach ($i in 0..3) { if ($settings -notmatch "\{cheats::kToggles\[$i\]\.key, `"0`"\}") { $failures.Add("saved toggle $i defaults to Off") } }
+    foreach ($i in 0..4) { if ($settings -notmatch "\{cheats::kToggles\[$i\]\.key, `"0`"\}") { $failures.Add("saved toggle $i defaults to Off") } }
     foreach ($i in 0..2) { if ($settings -notmatch "\{cheats::kMultipliers\[$i\]\.key, `"1`"\}") { $failures.Add("saved multiplier $i defaults to Off") } }
+    if ($Text['model'] -notmatch 'cheat_super_armor' -or $Text['model'] -notmatch 'Take damage normally without knockback, hit stun or knockdown') { $failures.Add('Super Armor has its saved key and description') }
+    if ($Text['model'] -notmatch '\{10, "10", "10x"\}' -or $Text['model'] -match '"100x"') { $failures.Add('Damage Multiplier offers up to 10x and never 100x') }
+    if ($Text['runtime'] -match 'ApplyModule\s*=' -or $Text['runtime'] -match '\bapply\s*\(') { $failures.Add('Damage Multiplier does not wrap ApplyModule in a host frame') }
+    if ($Text['menu'] -notmatch 'HeadingRow\("COMBAT"\),\s*ToggleRow\(Toggle::SuperArmor\),\s*MultiplierRow\(Multiplier::Damage\)') { $failures.Add('Super Armor is in COMBAT before Damage Multiplier in the F10 menu') }
+    if ($Text['runtime'] -notmatch 'SOS_CHEAT_SITE_SUPER_ARMOR_REACT' -or $Text['runtime'] -notmatch 'SOS_CHEAT_SITE_SUPER_ARMOR_IMPULSE' -or
+        $Text['runtime'] -notmatch 'SOS_CHEAT_SITE_SUPER_ARMOR_TRIGGER_KB' -or $Text['runtime'] -notmatch 'SOS_CHEAT_SITE_SUPER_ARMOR_LAST_IMPULSE') { $failures.Add('Super Armor installs its four sites together') }
+    if ($Text['ui'] -notmatch 'Super Armor"\) return "Super Armadura"' -or
+        $Text['ui'] -notmatch 'Take damage normally without knockback, hit stun or knockdown' -or $Text['ui'] -notmatch 'Receba dano normalmente sem recuo') {
+        $failures.Add('Super Armor has its Brazilian Portuguese name and description')
+    }
     if ($Text['model'] -notmatch 'cheat_pass_through_gates' -or $Text['model'] -notmatch 'Pass through closed gates and supported barriers') { $failures.Add('Pass Through Gates has its saved key and description') }
     if ($Text['menu'] -notmatch 'MultiplierRow\(Multiplier::JumpHeight\),\s*ToggleRow\(Toggle::PassThroughGates\)') { $failures.Add('Pass Through Gates follows Jump Height in the F10 menu') }
     if ($Text['runtime'] -notmatch 'SOS_CHEAT_SITE_GATE_MOVE' -or $Text['runtime'] -notmatch 'SOS_CHEAT_SITE_GATE_BLOCKED' -or $Text['runtime'] -notmatch 'SOS_CHEAT_SITE_GATE_LOCK') { $failures.Add('Pass Through Gates installs its three sites together') }
@@ -164,6 +174,8 @@ try {
         @{ Key = 'settings'; Old = '{cheats::kToggles[0].key, "0"}'; New = '{cheats::kToggles[0].key, "1"}'; What = 'God Mode saved On by default' }
         @{ Key = 'overlay'; Old = '            pad_state.Button(event.gbutton.which, bit, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);'+"`n        }`n        return cheat_open;"; New = '            pad_state.Button(event.gbutton.which, bit, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);'+"`n        }`n        return false;"; What = 'controller input leaks to the game while the menu is open' }
         @{ Key = 'overlay'; Old = 'MenuTop(margin, fps_shown, fps_shown ? FpsBox() : sos::cheats::Box{}'; New = 'MenuTop(margin, false, sos::cheats::Box{}'; What = 'the overlay ignores a shown frame counter' }
+        @{ Key = 'model'; Old = '{Toggle::SuperArmor, "cheat_super_armor"'; New = '{Toggle::SuperArmor, "cheat_god_mode"'; What = 'Super Armor shares God Mode''s saved key' }
+        @{ Key = 'menu'; Old = '    ToggleRow(Toggle::SuperArmor),'; New = '    HeadingRow("Super Armor"),'; What = 'Super Armor is not a toggle in the F10 menu' }
         @{ Key = 'model'; Old = '{Toggle::PassThroughGates, "cheat_pass_through_gates"'; New = '{Toggle::PassThroughGates, "cheat_god_mode"'; What = 'Pass Through Gates shares God Mode''s saved key' }
         @{ Key = 'menu'; Old = '    ToggleRow(Toggle::PassThroughGates),'; New = '    HeadingRow("Pass Through Gates"),'; What = 'Pass Through Gates is not a toggle in the F10 menu' }
 
@@ -181,12 +193,13 @@ try {
     $mutations = @(
         @{ File = 'sos_cheats.h'; Old = "    if (!on || !player) {`n        return in;`n    }`n    const float amount = in.amount < 0.0f"; New = "    if (!on || (!player && !on)) {`n        return in;`n    }`n    const float amount = in.amount < 0.0f"; What = 'God Mode applied to enemies too' }
         @{ File = 'sos_cheats.h'; Old = 'if (factor <= kOff || !source_player || target_player || unmodifiable'; New = 'if (factor <= kOff || (!source_player && !target_player && factor < 0) || unmodifiable'; What = 'Damage Multiplier applied to damage the player receives' }
-        @{ File = 'sos_cheats.h'; Old = '{6, "6", "6x"}};' + "`ninline constexpr Choice kMovementChoices"; New = '{5, "6", "6x"}};' + "`ninline constexpr Choice kMovementChoices"; What = 'Damage 6x broken' }
+        @{ File = 'sos_cheats.h'; Old = '{6, "6", "6x"}, {10, "10", "10x"}};'; New = '{6, "6", "6x"}, {9, "10", "10x"}};'; What = 'Damage 10x broken' }
+        @{ File = 'sos_cheats.h'; Old = 'constexpr bool SuperArmorActive(bool on, bool player) { return on && player; }'; New = 'constexpr bool SuperArmorActive(bool on, bool player) { return on || player; }'; What = 'Super Armor applied to enemies too' }
         @{ File = 'sos_cheats.h'; Old = 'std::array<bool, kToggleCount> toggles{};'; New = 'std::array<bool, kToggleCount> toggles{true, true, true};'; What = 'cheats On by default' }
         @{ File = 'sos_cheats.h'; Old = '"loot_epic_spear_tip_status",'; New = '"loot_epic_spear_tip_status", "loot_boss_cyclops",'; What = 'a boss trophy among the upgrade materials' }
         @{ File = 'sos_cheats.h'; Old = 'std::sqrt(static_cast<float>(factor))'; New = 'static_cast<float>(factor)'; What = 'jump scaled linearly instead of by the square root' }
         @{ File = 'sos_cheats.h'; Old = '    if (speed <= kOff || !player) {'; New = '    if (speed <= kOff || (!player && speed < 0)) {'; What = 'Movement Speed applied to every character' }
-        @{ File = 'sos_cheats.h'; Old = 'return damage == damage && product == product && product - product == 0.0f && damage - damage == 0.0f;'; New = '(void)product;
+        @{ File = 'sos_cheats.h'; Old = 'return product == product && product - product == 0.0f && damage - damage == 0.0f;'; New = '(void)product;
     return true;'; What = 'NaN and infinity multiplied' }
         @{ File = 'sos_cheat_menu.h'; Old = "    const float below = fps.y1 + margin * 0.5f;"; New = "    const float below = fps.y0 + margin * 0.5f;"; What = 'the menu overlaps the frame counter' }
         @{ File = 'sos_cheat_menu.h'; Old = "    const float below = fps.y1 + margin * 0.5f;`n    return below > margin ? below : margin;"; New = "    return margin;"; What = 'the menu position ignores a shown frame counter' }
@@ -201,7 +214,7 @@ try {
         @{ File = 'runtime_cheats.cpp'; Old = "    session.Reset();`n"; New = "`n"; What = 'a new session keeps the F10 overrides' }
         @{ File = 'runtime_cheats.cpp'; Old = '    const SosCheatWrite result = Transition(unit, false);'; New = '    const SosCheatWrite result = SOS_CHEAT_WRITE_DONE;'; What = 'restore removed' }
         @{ File = 'runtime_cheats.cpp'; Old = '        game.wallet_add(wallet, items[i], amount, hide, nullptr);'; New = '        game.wallet_add(wallet, items[i], amount - game.wallet_amount(wallet, items[i], nullptr), hide, nullptr);'; What = 'Add 1000 Blood Orbs overwrites the count instead of adding' }
-        @{ File = 'runtime_cheats.cpp'; Old = "    damage = original;`n    return 1;"; New = "    return 1;"; What = 'the shared damage config is left multiplied' }
+        @{ File = 'runtime_cheats.cpp'; Old = "    damage = applied;`n    LogDamageDiag"; New = "    (void)applied;`n    LogDamageDiag"; What = 'Damage Multiplier does not write the scaled damage to the cloned config' }
         @{ File = 'runtime_cheats.cpp'; Old = '    wallet_action.store(action);'; New = "    game.get_pawn(nullptr, nullptr);`n    wallet_action.store(action);"; What = 'an item action touches game objects on the requesting (window) thread' }
         @{ File = 'runtime_cheats.cpp'; Old = 'game.player_index(controller, nullptr) != 0 ||'; New = ''; What = "player 2's controller takes the action" }
         @{ File = 'sos_cheat_patch.c'; Old = "    if (fnv1a(image + site->method.begin, site->method.end - site->method.begin) != site->method_hash)`n        return fail(why, `"the method holding the site is not the analysed code`");"; New = ''; What = 'patch installed without the method fingerprint' }

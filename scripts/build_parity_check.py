@@ -448,7 +448,7 @@ def check_cheats(gate, builds, sources):
     keys = {b["key"] for b in builds.values()}
     rows = cheat_site_rows(sources["src/sos_cheat_sites.h"])
     gate.same_builds(set(rows), keys, "src/sos_cheat_sites.h tables")
-    gate.check(all(len(r) == 11 for r in rows.values()), "src/sos_cheat_sites.h: every build needs its 11 cheat sites")
+    gate.check(all(len(r) == 15 for r in rows.values()), "src/sos_cheat_sites.h: every build needs its 15 cheat sites")
     gate.check(len({tuple(r) for r in rows.values()}) <= 1, "src/sos_cheat_sites.h: the site instructions differ in length between builds")
     dispatch = set(re.findall(r"&kCheatBuild_(\d+)_(\d+)", sources["src/sos_cheat_patch.c"]))
     gate.same_builds({f"{TITLE}-{a}.{b}" for a, b in dispatch}, keys, "src/sos_cheat_patch.c build table")

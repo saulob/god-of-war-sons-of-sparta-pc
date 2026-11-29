@@ -25,7 +25,7 @@
 - **Skip Intro**: skips the startup logos and video and continues to the title screen
 - **Skip Dialogue** advances one spoken line per confirm press and can briefly speed up supported cinematic timelines. See [Skip Dialogue](#skip-dialogue).
 - **Reveal Full Map** uncovers unexplored areas while keeping the game's real exploration progress. See [Reveal Full Map](#reveal-full-map).
-- **Cheats**: God Mode, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier, Movement Speed, Jump Height and Pass Through Gates, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** changes them for the current session only. See [Cheats](#cheats)
+- **Cheats**: God Mode, Super Armor, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (up to 10x), Movement Speed, Jump Height and Pass Through Gates, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** changes them for the current session only. See [Cheats](#cheats)
 - **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu and The Pit
 - **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection
 - **Display**: Windowed and Borderless Fullscreen (**F11** switches while playing), monitor selection, and the 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4 shapes
@@ -101,7 +101,8 @@ the launcher's values again.
 | Group | Cheat | Values |
 | --- | --- | --- |
 | Player | God Mode, Infinite Spartan Spirit, Infinite Magic | Off / On |
-| Combat | Damage Multiplier (the player's hits on enemies) | Off, 2x, 4x, 6x |
+| Combat | Super Armor (take damage normally without knockback, hit stun or knockdown; independent of God Mode) | Off / On |
+| Combat | Damage Multiplier (the player's hits on enemies) | Off, 2x, 4x, 6x, 10x |
 | Movement | Movement Speed (the player's own walking and running) | Off, 2x |
 | Movement | Jump Height | Off, 2x, 4x, 6x |
 | Movement | Pass Through Gates (closed gates and supported barriers; normal collisions stay solid) | Off / On |

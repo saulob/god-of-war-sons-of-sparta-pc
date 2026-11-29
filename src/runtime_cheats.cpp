@@ -19,17 +19,18 @@ namespace {
 
 using namespace sos::cheats;
 
-enum UnitId { kGod, kSpirit, kMagic, kDamage, kMovement, kJump, kGate, kWallet, kUnitCount };
+enum UnitId { kGod, kSuperArmor, kSpirit, kMagic, kDamage, kMovement, kJump, kGate, kWallet, kUnitCount };
 
-constexpr int kMaxSites = 3;
+constexpr int kMaxSites = 4;
 constexpr int kMaxFunctions = 32;
 constexpr size_t kNativeObject = 0x10;
 constexpr size_t kMaxHp = 0x38, kCurrentHp = 0x40, kGreyHp = 0x44;
 constexpr size_t kCurrentSpirit = 0x20, kMaxSpirit = 0x24;
 constexpr size_t kMaxMana = 0x2c;
-constexpr size_t kHitSource = 0x10, kHitTarget = 0x20;
-constexpr size_t kDamageConfig = 0x10, kDamageValue = 0x10, kUnmodifiableDamage = 0x35;
-constexpr size_t kApplyModuleSlot = 0x178;
+constexpr size_t kHitConfig = 0x28, kHitAffectedBySuperArmor = 0x43;
+constexpr size_t kHitReactorThisOffset = 0x70;
+constexpr size_t kArgsInstigator = 0x18;
+constexpr size_t kDamageValue = 0x10, kUnmodifiableDamage = 0x35;
 constexpr size_t kJumpContext = 0x58;
 constexpr size_t kWalletCount = 0x20;
 constexpr uint64_t kActionWaitMs = 1000;
@@ -45,6 +46,12 @@ struct UnitSpec {
 
 constexpr UnitSpec kSpecs[kUnitCount] = {
     {"God Mode", {SOS_CHEAT_SITE_GOD_HP, SOS_CHEAT_SITE_GOD_GREY}, 2, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
+    {"Super Armor",
+     {SOS_CHEAT_SITE_SUPER_ARMOR_REACT, SOS_CHEAT_SITE_SUPER_ARMOR_IMPULSE, SOS_CHEAT_SITE_SUPER_ARMOR_TRIGGER_KB,
+      SOS_CHEAT_SITE_SUPER_ARMOR_LAST_IMPULSE},
+     4,
+     {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER},
+     2},
     {"Infinite Spartan Spirit", {SOS_CHEAT_SITE_SPIRIT}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
     {"Infinite Magic", {SOS_CHEAT_SITE_MAGIC}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
     {"Damage Multiplier", {SOS_CHEAT_SITE_DAMAGE}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
@@ -91,6 +98,7 @@ std::atomic<bool> any_available{false};
 constexpr UnitId UnitOf(Toggle toggle) {
     switch (toggle) {
     case Toggle::GodMode: return kGod;
+    case Toggle::SuperArmor: return kSuperArmor;
     case Toggle::InfiniteSpirit: return kSpirit;
     case Toggle::InfiniteMagic: return kMagic;
     case Toggle::PassThroughGates: return kGate;
@@ -341,37 +349,122 @@ SOS_CHEAT_SYSV int Magic(SosCheatContext* context, SosCheatVector* vectors) {
     return 0;
 }
 
-using ApplyModule = void(SOS_CHEAT_SYSV*)(void* module, void* args, const void* method);
-std::atomic<int> damage_depth{0};
+struct DamageDiag {
+    void* source = nullptr;
+    void* target = nullptr;
+    int factor = 0;
+    float original = 0.0f;
+    uint64_t last_ms = 0;
+};
+thread_local DamageDiag dmg_diag{};
 
-// Replaces the hit's damageModule.ApplyModule(eventModuleArgs) call: the damage is multiplied for this call only and
-// restored after it, so a config shared by other hits is never left changed. A hit inside it is not multiplied again.
+void LogDamageDiag(void* source, void* target, int factor, float original, float applied) {
+    const uint64_t now = NowMs();
+    if (dmg_diag.source == source && dmg_diag.target == target && dmg_diag.factor == factor &&
+        dmg_diag.original == original && now - dmg_diag.last_ms < 500) {
+        return;
+    }
+    dmg_diag = {source, target, factor, original, now};
+    std::printf("DEBUG_SAULO damage player=1 source=%p target=%p orig=%.2f factor=%dx applied=%.2f\n", source, target,
+                double(original), factor, double(applied));
+}
+
+// EventModule_Damage::ApplyModule: scales the private cloned DamageConfig before TakeDamage runs,
+// so no shared config is mutated and no host frame sits on the stack during death callbacks or unwinding.
 SOS_CHEAT_SYSV int Damage(SosCheatContext* context, SosCheatVector*) {
     const int factor = units[kDamage].factor.load(std::memory_order_relaxed);
-    void* module = reinterpret_cast<void*>(context->rdi);
-    void* hit = reinterpret_cast<void*>(context->rbx);
-    if (!units[kDamage].active.load(std::memory_order_relaxed) || factor <= kOff || module == nullptr ||
-        damage_depth.load(std::memory_order_relaxed) != 0) {
+    void* args = reinterpret_cast<void*>(context->rbx);
+    void* target = reinterpret_cast<void*>(context->r12);
+    void* config = reinterpret_cast<void*>(context->r13);
+    if (!units[kDamage].active.load(std::memory_order_relaxed) || factor <= kOff || args == nullptr || config == nullptr) {
         return 0;
     }
-    void* config = Field<void*>(module, kDamageConfig);
-    if (config == nullptr) {
-        return 0;
-    }
+    void* source = Field<void*>(args, kArgsInstigator);
     float& damage = Field<float>(config, kDamageValue);
-    void* target = Field<void*>(hit, kHitTarget);
     const bool target_player = !Alive(target) || OnPlayer(target);
-    if (!MultipliesHit(factor, PlayerObject(Field<void*>(hit, kHitSource)), target_player,
-                       Field<uint8_t>(config, kUnmodifiableDamage) != 0, damage)) {
+    if (!MultipliesHit(factor, PlayerObject(source), target_player, Field<uint8_t>(config, kUnmodifiableDamage) != 0, damage)) {
         return 0;
     }
-    const auto apply = *reinterpret_cast<ApplyModule*>(context->rax + kApplyModuleSlot);
     const float original = damage;
-    damage = MultipliedDamage(factor, original);
-    damage_depth.fetch_add(1, std::memory_order_relaxed);
-    apply(module, reinterpret_cast<void*>(context->rsi), reinterpret_cast<void*>(context->rdx));
-    damage_depth.fetch_sub(1, std::memory_order_relaxed);
-    damage = original;
+    const float applied = MultipliedDamage(factor, original);
+    damage = applied;
+    LogDamageDiag(source, target, factor, original, applied);
+    return 0;
+}
+
+struct SuperArmorDiag {
+    const char* kind = nullptr;
+    void* target = nullptr;
+    void* hit = nullptr;
+    uint8_t was_armored = 0;
+};
+thread_local SuperArmorDiag sa_diag{};
+
+void LogSuperArmorDiag(const char* kind, void* target, void* hit, uint8_t was_armored) {
+    if (sa_diag.kind == kind && sa_diag.target == target && sa_diag.hit == hit && sa_diag.was_armored == was_armored) {
+        return;
+    }
+    sa_diag = {kind, target, hit, was_armored};
+    std::printf("DEBUG_SAULO super_armor kind=%s player=1 target=%p hit=%p prev_armor=%u\n", kind, target, hit,
+                unsigned(was_armored));
+}
+
+// HitReactor::OnHitReceived: marks the player's HitEventData with the game's native hitAffectedBySuperArmor flag so
+// HitReactionElement::CheckIfConditionsAreMet skips normal stun/stagger/knockdown while keeping allowedInSuperArmor.
+SOS_CHEAT_SYSV int SuperArmorReact(SosCheatContext* context, SosCheatVector*) {
+    if (!units[kSuperArmor].active.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    void* hit = reinterpret_cast<void*>(context->rbx);
+    void* reactor = context->rbp ? *reinterpret_cast<void**>(context->rbp - kHitReactorThisOffset) : nullptr;
+    if (hit == nullptr || !SuperArmorActive(true, OnPlayer(reactor))) {
+        return 0;
+    }
+    uint8_t& flag = Field<uint8_t>(hit, kHitAffectedBySuperArmor);
+    const uint8_t prev = flag;
+    flag = 1;
+    LogSuperArmorDiag("react", reactor, Field<void*>(hit, kHitConfig), prev);
+    return 0;
+}
+
+// Hittable::ExecuteHitEvent: zeros the player's hit-impulse vector before movement.ApplyForce(Vector2).
+SOS_CHEAT_SYSV int SuperArmorImpulse(SosCheatContext* context, SosCheatVector* vectors) {
+    if (!units[kSuperArmor].active.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    void* movement = reinterpret_cast<void*>(context->r12);
+    if (!SuperArmorActive(true, OnPlayer(movement))) {
+        return 0;
+    }
+    vectors[0].f[0] = 0.0f;
+    vectors[0].f[1] = 0.0f;
+    LogSuperArmorDiag("impulse", movement, reinterpret_cast<void*>(context->rbx), 0);
+    return 1;
+}
+
+// EventModule_ApplyKnockbackFromTrigger::ApplyKnockback: skips charaMove.ApplyForce(knockbackForce) for players.
+SOS_CHEAT_SYSV int SuperArmorTriggerKnockback(SosCheatContext* context, SosCheatVector*) {
+    if (!units[kSuperArmor].active.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    void* movement = reinterpret_cast<void*>(context->rbx);
+    if (!SuperArmorActive(true, OnPlayer(movement))) {
+        return 0;
+    }
+    LogSuperArmorDiag("trigger_kb", movement, nullptr, 0);
+    return 1;
+}
+
+// EventModule_ApplyImpulseFromLastReceivedHit::ApplyModule: skips ApplyForceToTarget for players.
+SOS_CHEAT_SYSV int SuperArmorLastHitImpulse(SosCheatContext* context, SosCheatVector*) {
+    if (!units[kSuperArmor].active.load(std::memory_order_relaxed)) {
+        return 0;
+    }
+    void* target = reinterpret_cast<void*>(context->rdi);
+    if (!SuperArmorActive(true, PlayerObject(target))) {
+        return 0;
+    }
+    LogSuperArmorDiag("last_impulse", target, nullptr, 0);
     return 1;
 }
 
@@ -1167,9 +1260,23 @@ void ExpireAction(uint64_t now) {
     Finish(static_cast<Action>(wallet_action.load()), "no player in the game", nullptr);
 }
 
-constexpr SosCheatHandler kHandlers[SOS_CHEAT_SITE_COUNT] = {GodHp,   GodGrey,     Spirit,      Magic,
-                                                            Damage,  Movement,    Jump,        GateMove,
-                                                            GateBlocked, GatePhysicsLock, WalletTick};
+constexpr SosCheatHandler kHandlers[SOS_CHEAT_SITE_COUNT] = {
+    GodHp,
+    GodGrey,
+    Spirit,
+    Magic,
+    Damage,
+    Movement,
+    Jump,
+    GateMove,
+    GateBlocked,
+    GatePhysicsLock,
+    WalletTick,
+    SuperArmorReact,
+    SuperArmorImpulse,
+    SuperArmorTriggerKnockback,
+    SuperArmorLastHitImpulse,
+};
 
 std::string ReadFile(const char* path) {
     std::ifstream in(path ? path : "", std::ios::binary);
@@ -1260,6 +1367,9 @@ void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatB
     if (build) {
         game = bindings ? *bindings : ResolveBindings(image, build);
     }
+    if (units[kSuperArmor].available) {
+        std::printf("Cheats: Super Armor ready\n");
+    }
     if (units[kGate].available) {
         std::printf("Cheats: Pass Through Gates ready\n");
     }
@@ -1283,6 +1393,8 @@ void runtime_cheats_start_text(const char* settings_text) {
     for (Unit& unit : units) {
         unit.pending = false;
     }
+    sa_diag = {};
+    dmg_diag = {};
     saved = ParseSaved(settings_text ? settings_text : "");
     session.Reset();
     for (const ToggleInfo& info : kToggles) {

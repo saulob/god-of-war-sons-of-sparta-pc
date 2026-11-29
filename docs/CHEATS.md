@@ -1,6 +1,6 @@
 # Cheats
 
-Seven cheats and two item actions for CUSA57767 1.00 and 1.01. Every cheat is Off by default, including after an upgrade of
+Eight cheats and two item actions for CUSA57767 1.00 and 1.01. Every cheat is Off by default, including after an upgrade of
 the port: a missing key in the settings file means Off.
 
 **Reveal Full Map** is a **Gameplay** option read at startup. Its visual changes are independent of the F10 menu and
@@ -15,7 +15,8 @@ includes temporary 10× fast-forward for supported cinematic timelines. See [Ski
 | PLAYER | God Mode | Off / On | `cheat_god_mode` |
 | PLAYER | Infinite Spartan Spirit | Off / On | `cheat_infinite_spirit` |
 | PLAYER | Infinite Magic | Off / On | `cheat_infinite_magic` |
-| COMBAT | Damage Multiplier | Off, 2x, 4x, 6x | `cheat_damage_multiplier` (1, 2, 4, 6) |
+| COMBAT | Super Armor | Off / On | `cheat_super_armor` |
+| COMBAT | Damage Multiplier | Off, 2x, 4x, 6x, 10x | `cheat_damage_multiplier` (1, 2, 4, 6, 10) |
 | MOVEMENT | Movement Speed | Off, 2x | `cheat_movement_speed` (1, 2) |
 | MOVEMENT | Jump Height | Off, 2x, 4x, 6x | `cheat_jump_height` (1, 2, 4, 6) |
 | MOVEMENT | Pass Through Gates | Off / On | `cheat_pass_through_gates` |
@@ -104,13 +105,17 @@ Nothing from the PS5 port's offsets was reused: the PS4 builds have a different 
 | God Mode grey | `Vitals::OffsetGreyHp(float)` | `0x477f8d7` | `0x4783d77` | `vaddss xmm0, xmm0, [rbx+0x44]` | player: HP = max, grey 0, a positive grey change 0 |
 | Spirit | `SpartanSpirit::OffsetSpartanSpirit(float, bool)` | `0x4773e15` | `0x47782b5` | `vaddss xmm0, xmm1, [rbx+0x20]` | player: current = max, a loss 0 |
 | Magic | `ManaState::OffsetMana(float, bool)` | `0x476327a` | `0x476771a` | `vmovss [rbx+0x28], xmm0` (the store of the new value) | player: the stored value is the maximum |
-| Damage | `Hittable::ExecuteHitEvent` | `0x475e126` | `0x47625c6` | `call [rax+0x178]`: `hitConfig.damageModule.ApplyModule(eventModuleArgs)` | multiplies the config's damage for this call, restores it |
+| Damage | `EventModule_Damage::ApplyModule` | `0x4805e1a` | `0x480c14a` | `vmovss xmm0, [r13+0x10]` on the private cloned `DamageConfig` | scales the cloned config's damage before `TakeDamage`; no shared config mutation, no host frame during damage/death |
 | Movement | `PlayerMovement::TickPseudoPhysics` | `0x490aca6` | `0x49114d6` | `call GetSlopeAlignedVersionOfMovementDelta` with `deltaFromMovementInputsThisFrame` | the player's input delta times 2 |
 | Jump | `MoveStateJump.<DelayStartJumping>d__27::MoveNext` | `0x48feea3` | `0x49056d3` | the instruction after `call GetJumpAngleAsForwardDirectionVector` (no branch reaches it) | the player's upward direction times sqrt(factor) |
 | Gate movement | `PlayerMovement::TickPseudoPhysics` | `0x490b0cb` | `0x49118fb` | `call CharacterMovement::MovePosition(delta)` | ticks the crossing, then calls MovePosition itself |
 | Gate blocked | `BooleanEvaluator_CollisionBlockedAhead::EvaluateFilter` | `0x4fa2c18` | `0x4faad78` | the first `call RaycastHit2D.get_collider` | a compatible gate reads as no collider for the moving player |
 | Gate lifecycle | `CharacterMovement::SetPhysicsLockState` | `0x48ea560` | `0x48f0d90` | `cmpq $0, 0x118(%rbx)` (one instruction; movement, lock and flag are in rbx/r14/r15d) | forgets gate IDs on `WorldTransitioning` |
 | Item actions | `PlayerController::Update` (empty) | `0x40c5610` | `0x40c9ab0` | `ret` and its padding | runs a queued action on player 1's controller |
+| Super Armor react | `HitReactor::OnHitReceived` | `0x475b014` | `0x475f4b4` | `cmp qword ptr [rbx+0x28], 0` | player: sets `HitEventData.hitAffectedBySuperArmor` (`+0x43`) to 1 |
+| Super Armor impulse | `Hittable::ExecuteHitEvent` | `0x475ea57` | `0x4762ef7` | `vmulps xmm0, xmm0, [rbp-0xa0]` | player: zeros hit-impulse vector before `ApplyForce` |
+| Super Armor trigger KB | `EventModule_ApplyKnockbackFromTrigger::ApplyKnockback` | `0x4801616` | `0x4807946` | `call [rax+0x238]` (`ApplyForce`) | player: skips trigger knockback impulse |
+| Super Armor last impulse | `EventModule_ApplyImpulseFromLastReceivedHit::ApplyModule` | `0x4800c92` | `0x4806fc2` | `call ApplyForceToTarget` | player: skips last-hit impulse |
 
 `HitBasedVitals::OffsetHp` ends in a jump to `Vitals::OffsetHp`, so the one site covers both.
 
@@ -127,11 +132,9 @@ a gain still goes through (and the game clamps it).
 **Infinite Magic**: the value `OffsetMana` stores becomes the player's maximum, so a cost takes nothing and a gain leaves it
 full.
 
-**Damage Multiplier**: only a hit whose source GameObject is the player and whose target is not a player, with a nonzero
-finite damage the game lets modifiers change (`unmodifiableDamage` false) and a finite product, is multiplied. The damage
-config is shared by every hit of that attack, so it is multiplied for the `ApplyModule` call only and restored right after; a
-hit raised inside that call is not multiplied again. Damage the player takes, environment damage and self damage are
-unchanged.
+**Super Armor**: independent of God Mode. Damage and lethal death run first in `Hittable.ExecuteHitEvent` through `damageModule.ApplyModule` and `Vitals.OffsetHp` / `MarkAsDead`, so the player still loses HP and can die when God Mode is Off. While Super Armor is On, four hooks suppress hit reactions and knockback impulses for objects reported as players by `Utilities.PawnUtils.IsPlayer`: `HitReactor.OnHitReceived` sets the game's native `HitEventData.hitAffectedBySuperArmor` flag (`+0x43`) so `HitReactionElement.CheckIfConditionsAreMet` skips normal hit stun, stagger, knockdown and attack-interrupting reactions while preserving any special reaction explicitly marked `allowedInSuperArmor`, and the three hit-impulse hooks zero or skip knockback impulses without touching gravity, jumps, dodges, attacks or enemy knockback. Works with God Mode On or Off and applies to any player pawn recognized by `PawnUtils.IsPlayer` (including local co-op, though live co-op gameplay requires manual verification).
+
+**Damage Multiplier**: supports Off, 2x, 4x, 6x and 10x (older configs with `100` fall back to Off). Only a hit whose instigator GameObject is a player (`PawnUtils.IsPlayer`) and whose target is a live non-player, with a positive finite damage the game lets modifiers change (`unmodifiableDamage` false) and a finite product (no float overflow or NaN), is multiplied. The hook runs inside `EventModule_Damage.ApplyModule` on the freshly cloned private `DamageConfig` right before `TakeDamage` runs, so no shared config is mutated and no host frame sits on the stack during death callbacks or IL2CPP exception unwinding. All native damage preprocessors, invulnerabilities, `preventLethalHits` locks and boss phase rules remain intact; damage the player takes, environment damage and self damage are unchanged. Note: high multipliers such as 10x can still defeat non-protected enemies faster than normal; live gameplay verification is required for specific encounters.
 
 **Movement Speed**: the hook wraps the slope alignment of the frame's input movement delta in
 `PlayerMovement.TickPseudoPhysics`; gravity, knockback, scripted movement and root motion are added to the position after

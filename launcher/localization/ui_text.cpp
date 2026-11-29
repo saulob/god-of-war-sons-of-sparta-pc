@@ -18,6 +18,9 @@ const char* Translation(std::string_view text) {
     if (text == "Pass Through Gates") return "Atravessar portões";
     if (text == "Pass through closed gates and supported barriers without disabling normal world collisions")
         return "Atravesse portões fechados e barreiras compatíveis sem desativar as colisões normais do cenário";
+    if (text == "Super Armor") return "Super Armadura";
+    if (text == "Take damage normally without knockback, hit stun or knockdown")
+        return "Receba dano normalmente sem recuo, atordoamento ou derrubada";
     return nullptr;
 }
 

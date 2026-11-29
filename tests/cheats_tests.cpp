@@ -75,7 +75,8 @@ void TestModel() {
         for (const cheats::Choice& c : cheats::Info(m).choices) out.push_back(c.value);
         return out;
     };
-    Check(values(cheats::Multiplier::Damage) == std::vector<int>{1, 2, 4, 6}, "Damage Multiplier is Off, 2x, 4x, 6x");
+    Check(values(cheats::Multiplier::Damage) == std::vector<int>{1, 2, 4, 6, 10},
+          "Damage Multiplier is Off, 2x, 4x, 6x, 10x");
     Check(values(cheats::Multiplier::MovementSpeed) == std::vector<int>{1, 2}, "Movement Speed is Off, 2x");
     Check(values(cheats::Multiplier::JumpHeight) == std::vector<int>{1, 2, 4, 6}, "Jump Height is Off, 2x, 4x, 6x");
 
@@ -85,7 +86,17 @@ void TestModel() {
     Check(saved.toggles[cheats::Index(cheats::Toggle::GodMode)] && saved.toggles[cheats::Index(cheats::Toggle::InfiniteMagic)] &&
               !saved.toggles[cheats::Index(cheats::Toggle::InfiniteSpirit)],
           "saved toggles are read");
+    Check(!saved.toggles[cheats::Index(cheats::Toggle::SuperArmor)], "old config without cheat_super_armor defaults to Off");
     Check(saved.multipliers[cheats::Index(cheats::Multiplier::Damage)] == 6, "saved 6x damage is read");
+    Check(cheats::ParseSaved("cheat_damage_multiplier=10\n").multipliers[cheats::Index(cheats::Multiplier::Damage)] == 10,
+          "saved 10x damage is read");
+    Check(cheats::ParseSaved("cheat_damage_multiplier=100\n").multipliers[cheats::Index(cheats::Multiplier::Damage)] == cheats::kOff &&
+              cheats::Listed(cheats::Multiplier::Damage, 100) == cheats::kOff,
+          "removed 100x damage falls back to Off");
+    Check(cheats::ParseSaved("cheat_damage_multiplier=50\n").multipliers[cheats::Index(cheats::Multiplier::Damage)] == cheats::kOff &&
+              cheats::ParseSaved("cheat_damage_multiplier=1000\n").multipliers[cheats::Index(cheats::Multiplier::Damage)] == cheats::kOff &&
+              cheats::ParseSaved("cheat_damage_multiplier=-10\n").multipliers[cheats::Index(cheats::Multiplier::Damage)] == cheats::kOff,
+          "unlisted or invalid damage multipliers fall back to Off");
     Check(saved.multipliers[cheats::Index(cheats::Multiplier::MovementSpeed)] == 2, "saved 2x movement is read with a comment");
     Check(saved.multipliers[cheats::Index(cheats::Multiplier::JumpHeight)] == cheats::kOff, "an unlisted jump factor is Off");
     Check(cheats::ParseSaved("cheat_damage_multiplier=abc\ncheat_god_mode=yes").multipliers[0] == cheats::kOff &&
@@ -99,15 +110,31 @@ void TestModel() {
     Check(saved.toggles[0], "an override leaves the saved value alone");
     session.Set(cheats::Toggle::GodMode, saved, true);
     Check(!session.Overridden(), "changing back to the saved value follows the launcher again");
-    session.Set(cheats::Multiplier::Damage, saved, 2);
-    Check(session.Effective(cheats::Multiplier::Damage, saved) == 2 && session.Overridden(), "a multiplier override applies");
+    session.Set(cheats::Multiplier::Damage, saved, 10);
+    Check(session.Effective(cheats::Multiplier::Damage, saved) == 10 && session.Overridden(), "a 10x multiplier override applies");
+    session.Set(cheats::Multiplier::Damage, saved, 100);
+    Check(session.Effective(cheats::Multiplier::Damage, saved) == cheats::kOff, "100x session override is rejected to Off");
+    session.Set(cheats::Toggle::SuperArmor, saved, true);
+    Check(session.Effective(cheats::Toggle::SuperArmor, saved), "Super Armor session override applies");
     session.Reset();
-    Check(session.Effective(cheats::Multiplier::Damage, saved) == 6 && !session.Overridden(), "a new session clears the overrides");
+    Check(session.Effective(cheats::Multiplier::Damage, saved) == 6 && !session.Effective(cheats::Toggle::SuperArmor, saved) &&
+              !session.Overridden(),
+          "a new session clears the overrides");
 
     Check(cheats::NextChoice(cheats::Multiplier::Damage, 1) == 2 && cheats::NextChoice(cheats::Multiplier::Damage, 2) == 4 &&
-              cheats::NextChoice(cheats::Multiplier::Damage, 4) == 6 && cheats::NextChoice(cheats::Multiplier::Damage, 6) == 1,
-          "Damage Multiplier cycles Off, 2x, 4x, 6x, Off");
+              cheats::NextChoice(cheats::Multiplier::Damage, 4) == 6 && cheats::NextChoice(cheats::Multiplier::Damage, 6) == 10 &&
+              cheats::NextChoice(cheats::Multiplier::Damage, 10) == 1,
+          "Damage Multiplier cycles Off, 2x, 4x, 6x, 10x, Off");
+    Check(std::string(cheats::ChoiceLabel(cheats::Multiplier::Damage, 10)) == "10x" &&
+              std::string(cheats::ChoiceLabel(cheats::Multiplier::Damage, 100)) == "Off",
+          "10x label and 100x fallback to Off");
     Check(std::string(cheats::ChoiceLabel(cheats::Multiplier::JumpHeight, 6)) == "6x", "6x is labelled 6x");
+    Check(std::string(cheats::Info(cheats::Toggle::SuperArmor).key) == "cheat_super_armor",
+          "Super Armor is saved as cheat_super_armor");
+    Check(cheats::ParseSaved("cheat_super_armor=1\n").toggles[cheats::Index(cheats::Toggle::SuperArmor)],
+          "a saved Super Armor On is read");
+    Check(!cheats::ParseSaved("").toggles[cheats::Index(cheats::Toggle::SuperArmor)],
+          "Super Armor is Off when the key is absent");
     Check(std::string(cheats::Info(cheats::Toggle::PassThroughGates).key) == "cheat_pass_through_gates",
           "Pass Through Gates is saved as cheat_pass_through_gates");
     Check(cheats::ParseSaved("cheat_pass_through_gates=1\n").toggles[cheats::Index(cheats::Toggle::PassThroughGates)],
@@ -146,19 +173,25 @@ void TestRules() {
     Check(cheats::HeldMana(true, false, 40.0f, 3.0f) == 3.0f, "Magic: only the player");
     Check(cheats::HeldMana(false, true, 40.0f, 3.0f) == 3.0f, "Magic Off: original behaviour");
 
+    Check(cheats::SuperArmorActive(true, true) && !cheats::SuperArmorActive(false, true) &&
+              !cheats::SuperArmorActive(true, false) && !cheats::SuperArmorActive(false, false),
+          "Super Armor applies only when On and targeting a player");
+
     Check(!cheats::MultipliesHit(1, true, false, false, 10.0f), "Damage Off: not multiplied");
-    for (int factor : {2, 4, 6}) {
+    for (int factor : {2, 4, 6, 10}) {
         Check(cheats::MultipliesHit(factor, true, false, false, 10.0f) && cheats::MultipliedDamage(factor, 10.0f) == 10.0f * factor,
               "Damage " + std::to_string(factor) + "x: player to enemy is multiplied");
     }
-    Check(!cheats::MultipliesHit(2, false, true, false, 10.0f), "Damage: enemy to player is not multiplied");
-    Check(!cheats::MultipliesHit(2, true, true, false, 10.0f), "Damage: the player's own hit on a player is not multiplied");
-    Check(!cheats::MultipliesHit(2, false, false, false, 10.0f), "Damage: environment or self damage is not multiplied");
+    Check(!cheats::MultipliesHit(10, false, true, false, 10.0f), "Damage 10x: enemy to player is not multiplied");
+    Check(!cheats::MultipliesHit(10, true, true, false, 10.0f), "Damage 10x: player to player is not multiplied");
+    Check(!cheats::MultipliesHit(10, false, false, false, 10.0f), "Damage 10x: environment damage is not multiplied");
     Check(!cheats::MultipliesHit(2, true, false, false, 0.0f), "Damage: zero is not multiplied");
-    Check(!cheats::MultipliesHit(2, true, false, false, nan), "Damage: NaN is not multiplied");
-    Check(!cheats::MultipliesHit(2, true, false, false, inf), "Damage: infinity is not multiplied");
-    Check(!cheats::MultipliesHit(6, true, false, false, std::numeric_limits<float>::max()), "Damage: a product that overflows is not multiplied");
-    Check(!cheats::MultipliesHit(2, true, false, true, 10.0f), "Damage: unmodifiable damage is not multiplied");
+    Check(!cheats::MultipliesHit(10, true, false, false, -10.0f), "Damage: negative is not multiplied");
+    Check(!cheats::MultipliesHit(10, true, false, false, nan), "Damage: NaN is not multiplied");
+    Check(!cheats::MultipliesHit(10, true, false, false, inf), "Damage: infinity is not multiplied");
+    Check(!cheats::MultipliesHit(10, true, false, false, std::numeric_limits<float>::max() / 5.0f),
+          "Damage 10x: overflow is not multiplied");
+    Check(!cheats::MultipliesHit(10, true, false, true, 10.0f), "Damage 10x: unmodifiable damage is not multiplied");
 
     const cheats::Vector2 step{0.5f, -0.25f};
     const cheats::Vector2 fast = cheats::InputMovement(2, true, step);
@@ -235,23 +268,23 @@ void TestMenu() {
     for (const auto& row : cheats::kMenuRows) labels.emplace_back(row.label);
     const std::vector<std::string> expected = {
         "PLAYER",   "God Mode",     "Infinite Spartan Spirit", "Infinite Magic",       "COMBAT",
-        "Damage Multiplier", "MOVEMENT", "Movement Speed",    "Jump Height",          "Pass Through Gates",
+        "Super Armor", "Damage Multiplier", "MOVEMENT", "Movement Speed",    "Jump Height",          "Pass Through Gates",
         "ITEMS",    "Add 1000 Blood Orbs", "Add 10 Upgrade Materials"};
-    Check(labels == expected, "F10 menu rows in order: Pass Through Gates follows Jump Height, then ITEMS");
-    Check(cheats::kMenuRows[11].kind == cheats::RowKind::Action && cheats::kMenuRows[12].kind == cheats::RowKind::Action,
+    Check(labels == expected, "F10 menu rows in order: Super Armor in COMBAT before Damage Multiplier, Pass Through Gates after Jump Height");
+    Check(cheats::kMenuRows[12].kind == cheats::RowKind::Action && cheats::kMenuRows[13].kind == cheats::RowKind::Action,
           "item rows are one-shot actions");
     cheats::MenuList list;
     Check(list.selected == 1, "the selection opens on God Mode, not a heading");
     list.Step(-1);
     Check(list.selected == 1, "up from the first row stays");
     for (int i = 0; i < 3; ++i) list.Step(1);
-    Check(list.selected == 5, "down skips the COMBAT heading");
+    Check(list.selected == 5, "down skips the COMBAT heading to Super Armor");
     for (int i = 0; i < 20; ++i) list.Step(1);
-    Check(list.selected == 12, "down stops at the last row");
-    list.Click(10);
-    Check(list.selected == 12, "a heading cannot be selected");
-    list.Click(7);
-    Check(list.selected == 7, "a click selects the row the keyboard and controller then move");
+    Check(list.selected == 13, "down stops at the last row");
+    list.Click(11);
+    Check(list.selected == 13, "a heading cannot be selected");
+    list.Click(8);
+    Check(list.selected == 8, "a click selects the row the keyboard and controller then move");
     list.TakeReveal();
     list.Click(5);
     Check(!list.TakeReveal(), "a click does not scroll the list");
@@ -386,8 +419,14 @@ void TestControllerRows() {
     press(m::kPadActivate);
     Check(runtime_cheat_toggle_state(int(cheats::Toggle::GodMode)) == SOS_CHEAT_OFF, "A again turns it Off");
     for (int i = 0; i < 3; ++i) press(m::kPadDown);
-    Check(list.selected == 5, "D-pad Down reaches Damage Multiplier past the heading");
-    const int damage[] = {2, 4, 6, 1};
+    Check(list.selected == 5, "D-pad Down reaches Super Armor past the COMBAT heading");
+    press(m::kPadActivate, 30);
+    Check(runtime_cheat_toggle_state(int(cheats::Toggle::SuperArmor)) == SOS_CHEAT_ON, "A turns Super Armor On");
+    press(m::kPadActivate);
+    Check(runtime_cheat_toggle_state(int(cheats::Toggle::SuperArmor)) == SOS_CHEAT_OFF, "A turns Super Armor Off");
+    press(m::kPadDown);
+    Check(list.selected == 6, "D-pad Down reaches Damage Multiplier");
+    const int damage[] = {2, 4, 6, 10, 1};
     for (int value : damage) {
         press(m::kPadActivate, 30);
         Check(runtime_cheat_multiplier_value(int(cheats::Multiplier::Damage)) == value,
@@ -409,9 +448,9 @@ void TestControllerRows() {
     frame();
     pads.StickY(0, 0);
     frame();
-    Check(list.selected == 9, "Left stick Down reaches Pass Through Gates after Jump Height");
+    Check(list.selected == 10, "Left stick Down reaches Pass Through Gates after Jump Height");
     press(m::kPadDown);
-    Check(list.selected == 11, "D-pad Down reaches Add 1000 Blood Orbs past the ITEMS heading");
+    Check(list.selected == 12, "D-pad Down reaches Add 1000 Blood Orbs past the ITEMS heading");
     press(m::kPadActivate, 40);
     Check(runtime_cheat_action_state(int(cheats::Action::AddBloodOrbs)) == SOS_CHEAT_PENDING, "A requests the action");
     press(m::kPadActivate);
@@ -433,18 +472,24 @@ void TestControllerRows() {
 // ---- synthetic code ---------------------------------------------------------------------------------------------------
 
 using VitalsFn = void(SOS_CHEAT_SYSV*)(void*, float);
-using DamageFn = void(SOS_CHEAT_SYSV*)(void*, void*, void*);
+using DamageFn = float(SOS_CHEAT_SYSV*)(void*, void*, void*);
 using VectorFn = SosVector2(SOS_CHEAT_SYSV*)(void*, SosVector2);
 using ObjectFn = void(SOS_CHEAT_SYSV*)(void*);
 using RegsFn = void(SOS_CHEAT_SYSV*)(void*, void*, float);
 using GateMoveFn = void(SOS_CHEAT_SYSV*)(void*, SosVector2);
 using GateBlockedFn = void*(SOS_CHEAT_SYSV*)(void*);
 using GateLockFn = void(SOS_CHEAT_SYSV*)(void*, void*, uint8_t);
+using SuperArmorReactFn = void(SOS_CHEAT_SYSV*)(void*, void*);
+using SuperArmorImpulseFn = SosVector2(SOS_CHEAT_SYSV*)(void*, SosVector2, float);
+using SuperArmorTriggerKbFn = void(SOS_CHEAT_SYSV*)(void*, SosVector2);
+using SuperArmorLastImpulseFn = void(SOS_CHEAT_SYSV*)(void*, SosVector2);
 
 constexpr uint32_t kImageSize = 0x4000;
 constexpr uint32_t kGodHp = 0x1000, kGodGrey = 0x1100, kSpiritFn = 0x1200, kMagicFn = 0x1300, kDamageFn = 0x1400,
                    kMovementFn = 0x1500, kIdentity = 0x1580, kStringNew = 0x1590, kJumpFn = 0x1600, kWalletFn = 0x1700,
-                   kRegsFn = 0x1800, kGateMoveFn = 0x1900, kGateBlockedFn = 0x1a00, kGateLockFn = 0x1b00;
+                   kRegsFn = 0x1800, kGateMoveFn = 0x1900, kGateBlockedFn = 0x1a00, kGateLockFn = 0x1b00,
+                   kSuperArmorReactFn = 0x1c00, kSuperArmorImpulseFn = 0x1d00, kSuperArmorTriggerKbFn = 0x1e00,
+                   kSuperArmorLastImpulseFn = 0x1f00, kLastImpulseTarget = 0x1f80;
 
 struct Code {
     uint32_t at;
@@ -471,8 +516,10 @@ const std::vector<Code>& Functions() {
         {kSpiritFn, Join({{0x53, 0x48, 0x89, 0xfb, 0xc5, 0xf8, 0x28, 0xc8}, Nops(8),
                           {0xc5, 0xf2, 0x58, 0x43, 0x20, 0xc5, 0xfa, 0x11, 0x43, 0x20, 0x5b, 0xc3}})},
         {kMagicFn, Join({{0x53, 0x48, 0x89, 0xfb}, Nops(12), {0xc5, 0xfa, 0x11, 0x43, 0x28, 0x5b, 0xc3}})},
-        {kDamageFn, {0x53, 0x48, 0x89, 0xfb, 0x48, 0x89, 0xf7, 0x48, 0x89, 0xd6, 0x48, 0x8b, 0x07, 0x48, 0x8b, 0x90, 0x80, 0x01, 0x00,
-                     0x00, 0xff, 0x90, 0x78, 0x01, 0x00, 0x00, 0x5b, 0xc3}},
+        {kDamageFn, Join({{0x53, 0x41, 0x54, 0x41, 0x55, 0x48, 0x89, 0xfb, 0x49, 0x89, 0xf4, 0x49, 0x89, 0xd5},
+                          Nops(2),
+                          {0xc4, 0xc1, 0x7a, 0x10, 0x45, 0x10},
+                          {0x41, 0x5d, 0x41, 0x5c, 0x5b, 0xc3}})},
         {kMovementFn, Join({{0x53, 0x48, 0x89, 0xfb, 0x31, 0xf6}, Nops(10), {0xe8, 0x6b, 0x00, 0x00, 0x00, 0x5b, 0xc3}})},
         {kIdentity, {0xc3}},
         {kJumpFn, Join({{0x53, 0x48, 0x89, 0xfb}, Nops(12), {0x80, 0x3d, 0xe9, 0xe9, 0xff, 0xff, 0x00, 0x5b, 0xc3}})},
@@ -484,6 +531,23 @@ const std::vector<Code>& Functions() {
                             Nops(14),
                             {0x48, 0x83, 0xbb, 0x18, 0x01, 0x00, 0x00, 0x00},
                             {0x5b, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3}})},
+        {kSuperArmorReactFn, Join({{0x55, 0x48, 0x89, 0xe5, 0x53, 0x48, 0x83, 0xec, 0x78, 0x48, 0x89, 0x7d, 0x90, 0x48, 0x89, 0xf3},
+                                   {0x48, 0x83, 0x7b, 0x28, 0x00},
+                                   {0x48, 0x83, 0xc4, 0x78, 0x5b, 0x5d, 0xc3}})},
+        {kSuperArmorImpulseFn, Join({{0x55, 0x48, 0x89, 0xe5, 0x41, 0x54, 0x48, 0x81, 0xec, 0xa8, 0x00, 0x00, 0x00, 0x49, 0x89, 0xfc,
+                                      0xc5, 0xf8, 0x29, 0x85, 0x60, 0xff, 0xff, 0xff, 0xc5, 0xfa, 0x12, 0xc1},
+                                     Nops(4),
+                                     {0xc5, 0xf8, 0x59, 0x85, 0x60, 0xff, 0xff, 0xff},
+                                     {0x48, 0x81, 0xc4, 0xa8, 0x00, 0x00, 0x00, 0x41, 0x5c, 0x5d, 0xc3}})},
+        {kSuperArmorTriggerKbFn, Join({{0x53, 0x48, 0x89, 0xfb, 0x48, 0x8b, 0x03, 0x48, 0x8b, 0xb0, 0x40, 0x02, 0x00, 0x00},
+                                       Nops(2),
+                                       {0xff, 0x90, 0x38, 0x02, 0x00, 0x00},
+                                       {0x5b, 0xc3}})},
+        {kSuperArmorLastImpulseFn, Join({{0x55, 0x48, 0x89, 0xe5},
+                                         Nops(12),
+                                         CallBytes(kSuperArmorLastImpulseFn + 0x10, kLastImpulseTarget),
+                                         {0x5d, 0xc3}})},
+        {kLastImpulseTarget, {0xc6, 0x47, 0x30, 0x01, 0xc3}},
         {kRegsFn, Join({{0x53, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x89, 0xfb},
                         {0xb8, 0x11, 0x11, 0x11, 0x11, 0xb9, 0x22, 0x22, 0x22, 0x22, 0xba, 0x33, 0x33, 0x33, 0x33, 0xbd, 0x44, 0x44,
                          0x44, 0x44},
@@ -544,7 +608,7 @@ struct Synthetic {
         b.sites[SOS_CHEAT_SITE_GOD_GREY] = Site(kGodGrey + 0x10, 5, 5, -1, 0, kGodGrey, kGodGrey + 0x20);
         b.sites[SOS_CHEAT_SITE_SPIRIT] = Site(kSpiritFn + 0x10, 5, 5, -1, 0, kSpiritFn, kSpiritFn + 0x20);
         b.sites[SOS_CHEAT_SITE_MAGIC] = Site(kMagicFn + 0x10, 5, 5, -1, 0, kMagicFn, kMagicFn + 0x20);
-        b.sites[SOS_CHEAT_SITE_DAMAGE] = Site(kDamageFn + 0x14, 6, 6, -1, 0, kDamageFn, kDamageFn + 0x20);
+        b.sites[SOS_CHEAT_SITE_DAMAGE] = Site(kDamageFn + 0x10, 6, 6, -1, 0, kDamageFn, kDamageFn + 0x20);
         b.sites[SOS_CHEAT_SITE_MOVEMENT] = Site(kMovementFn + 0x10, 5, 5, -1, 1, kMovementFn, kMovementFn + 0x20);
         b.sites[SOS_CHEAT_SITE_JUMP] = Site(kJumpFn + 0x10, 7, 7, 2, 0, kJumpFn, kJumpFn + 0x20);
         b.sites[SOS_CHEAT_SITE_GATE_MOVE] = Site(kGateMoveFn + 0x10, 5, 5, -1, 1, kGateMoveFn, kGateMoveFn + 0x20);
@@ -553,6 +617,14 @@ struct Synthetic {
         b.sites[SOS_CHEAT_SITE_GATE_LOCK] =
             Site(kGateLockFn + 0x20, 8, 8, -1, 0, kGateLockFn, kGateLockFn + 0x40);
         b.sites[SOS_CHEAT_SITE_WALLET_TICK] = Site(kWalletFn, 5, 1, -1, 0, kWalletFn, kWalletFn + 0x10);
+        b.sites[SOS_CHEAT_SITE_SUPER_ARMOR_REACT] =
+            Site(kSuperArmorReactFn + 0x10, 5, 5, -1, 0, kSuperArmorReactFn, kSuperArmorReactFn + 0x20);
+        b.sites[SOS_CHEAT_SITE_SUPER_ARMOR_IMPULSE] =
+            Site(kSuperArmorImpulseFn + 0x20, 8, 8, -1, 0, kSuperArmorImpulseFn, kSuperArmorImpulseFn + 0x40);
+        b.sites[SOS_CHEAT_SITE_SUPER_ARMOR_TRIGGER_KB] =
+            Site(kSuperArmorTriggerKbFn + 0x10, 6, 6, -1, 0, kSuperArmorTriggerKbFn, kSuperArmorTriggerKbFn + 0x20);
+        b.sites[SOS_CHEAT_SITE_SUPER_ARMOR_LAST_IMPULSE] =
+            Site(kSuperArmorLastImpulseFn + 0x10, 5, 5, -1, 1, kSuperArmorLastImpulseFn, kSuperArmorLastImpulseFn + 0x20);
         for (auto& f : b.functions) f = {kIdentity, kIdentity + 0x10, Fnv(image + kIdentity, 0x10)};
         b.string_new = kStringNew;
         b.string_new_hash = Fnv(image + kStringNew, 32);
@@ -610,8 +682,6 @@ std::map<void*, int32_t> g_body_types;
 std::vector<void*> g_moved;
 
 int g_game_calls = 0;
-float g_seen_damage = 0.0f;
-int g_apply_calls = 0;
 Obj* g_pawn = nullptr;
 Obj* g_wallet = nullptr;
 std::map<std::string, Obj*> g_items;
@@ -662,11 +732,8 @@ SOS_CHEAT_SYSV SosVector2 FakeSlope(void*, SosVector2 delta, const void*) {
     ++g_game_calls;
     return delta;
 }
-SOS_CHEAT_SYSV void FakeApply(void* module, void*, const void*) {
-    ++g_apply_calls;
-    void* config = *reinterpret_cast<void**>(static_cast<uint8_t*>(module) + 0x10);
-    g_seen_damage = *reinterpret_cast<float*>(static_cast<uint8_t*>(config) + 0x10);
-}
+int g_trigger_kb_calls = 0;
+SOS_CHEAT_SYSV void FakeApplyForce(void*, SosVector2, const void*) { ++g_trigger_kb_calls; }
 
 SOS_CHEAT_SYSV void* FakeTransformOf(void* component, const void*) {
     ++g_game_calls;
@@ -839,7 +906,7 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
     Synthetic s;
     std::string message;
     Install(s, &s.build, &message);
-    Check(message.find("8 of 8 ready") != std::string::npos && message.find("unavailable") == std::string::npos,
+    Check(message.find("9 of 9 ready") != std::string::npos && message.find("unavailable") == std::string::npos,
           "every cheat is ready: " + message);
     Check(s.Pristine(), "installing writes nothing to the game code");
 
@@ -912,40 +979,133 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
     runtime_cheat_toggle(int(cheats::Toggle::InfiniteMagic));
     Check(s.Pristine(), "Spirit and Magic Off leave no residual patch");
 
-    // Damage: the module's vtable calls the fake ApplyModule, which sees the damage at the time of the call.
-    std::vector<void*> vtable(0x200 / 8, nullptr);
-    vtable[0x178 / 8] = reinterpret_cast<void*>(FakeApply);
-    Obj module, config, source_p(true), source_e(false), target_p(true), target_e(false), hit;
-    module.At<void*>(0) = vtable.data();
-    module.At<void*>(0x10) = &config;
+    // Damage: EventModule_Damage::ApplyModule scales only the private cloned DamageConfig and returns directly to guest code.
+    Obj shared_config, source_p(true), source_p2(true), source_e(false), target_p(true), target_e(false), target_e2(false), args;
     const auto strike = [&](Obj* source, Obj* target, float damage, bool unmodifiable = false) {
-        config.At<float>(0x10) = damage;
-        config.bytes[0x35] = unmodifiable ? 1 : 0;
-        hit.At<void*>(0x10) = source;
-        hit.At<void*>(0x20) = target;
-        g_seen_damage = -1.0f;
-        s.Fn<DamageFn>(kDamageFn)(&hit, &module, nullptr);
-        return g_seen_damage;
+        shared_config.At<float>(0x10) = damage;
+        shared_config.bytes[0x35] = unmodifiable ? 1 : 0;
+        Obj clone = shared_config;
+        args.At<void*>(0x18) = source;
+        return s.Fn<DamageFn>(kDamageFn)(&args, target, &clone);
     };
     Check(strike(&source_p, &target_e, 10.0f) == 10.0f, "Damage Off: original damage");
-    const int expected_cycle[] = {2, 4, 6, 1};
+    const int expected_cycle[] = {2, 4, 6, 10, 1};
     for (int factor : expected_cycle) {
         runtime_cheat_cycle(int(cheats::Multiplier::Damage));
         Check(runtime_cheat_multiplier_value(int(cheats::Multiplier::Damage)) == factor, "Damage cycles to " + std::to_string(factor));
         const float dealt = strike(&source_p, &target_e, 10.0f);
         Check(dealt == 10.0f * float(factor), "Damage " + std::to_string(factor) + "x: player to enemy");
-        Check(config.At<float>(0x10) == 10.0f, "Damage " + std::to_string(factor) + "x: the shared config is restored after the hit");
-        if (factor == 2) {
-            Check(strike(&source_e, &target_p, 10.0f) == 10.0f, "Damage 2x: enemy to player is not multiplied");
-            Check(strike(&source_e, &target_e, 10.0f) == 10.0f, "Damage 2x: environment damage is not multiplied");
-            Check(strike(&source_p, &target_p, 10.0f) == 10.0f, "Damage 2x: self damage is not multiplied");
-            Check(strike(&source_p, &target_e, 0.0f) == 0.0f, "Damage 2x: zero stays zero");
-            Check(std::isnan(strike(&source_p, &target_e, std::numeric_limits<float>::quiet_NaN())), "Damage 2x: NaN is left alone");
-            Check(std::isinf(strike(&source_p, &target_e, std::numeric_limits<float>::infinity())), "Damage 2x: infinity is left alone");
-            Check(strike(&source_p, &target_e, 10.0f, true) == 10.0f, "Damage 2x: unmodifiable damage is left alone");
+        Check(shared_config.At<float>(0x10) == 10.0f, "Damage " + std::to_string(factor) + "x: shared config is never mutated");
+        if (factor == 2 || factor == 10) {
+            Check(strike(&source_p2, &target_e2, 10.0f) == 10.0f * float(factor),
+                  "Damage " + std::to_string(factor) + "x: co-op player 2 to second enemy");
+            Check(strike(&source_e, &target_p, 10.0f) == 10.0f, "Damage " + std::to_string(factor) + "x: enemy to player is not multiplied");
+            Check(strike(&source_e, &target_e, 10.0f) == 10.0f, "Damage " + std::to_string(factor) + "x: environment damage is not multiplied");
+            Check(strike(&source_p, &target_p, 10.0f) == 10.0f, "Damage " + std::to_string(factor) + "x: self damage is not multiplied");
+            Check(strike(&source_p, &target_e, 0.0f) == 0.0f, "Damage " + std::to_string(factor) + "x: zero stays zero");
+            Check(strike(&source_p, &target_e, -10.0f) == -10.0f, "Damage " + std::to_string(factor) + "x: negative stays negative");
+            Check(std::isnan(strike(&source_p, &target_e, std::numeric_limits<float>::quiet_NaN())), "Damage " + std::to_string(factor) + "x: NaN is left alone");
+            Check(std::isinf(strike(&source_p, &target_e, std::numeric_limits<float>::infinity())), "Damage " + std::to_string(factor) + "x: infinity is left alone");
+            Check(strike(&source_p, &target_e, 10.0f, true) == 10.0f, "Damage " + std::to_string(factor) + "x: unmodifiable damage is left alone");
+            // Destroyed target (m_CachedPtr == 0) is not multiplied.
+            Obj dead_target(false);
+            dead_target.At<void*>(0x10) = nullptr;
+            Check(strike(&source_p, &dead_target, 10.0f) == 10.0f, "Damage " + std::to_string(factor) + "x: destroyed target is left alone");
+        }
+        if (factor == 10) {
+            const float huge = std::numeric_limits<float>::max() / 5.0f;
+            Check(strike(&source_p, &target_e, huge) == huge, "Damage 10x: overflow is not multiplied");
+            // Regression for crash 212: lethal hit + exception/callback after DamageFn runs on pure guest stack (no host frame).
+            bool caught = false;
+            try {
+                const float lethal = strike(&source_p, &target_e, 25.0f);
+                Check(lethal == 250.0f && shared_config.At<float>(0x10) == 25.0f,
+                      "Damage 10x: lethal hit leaves shared config untouched");
+                throw 42;
+            } catch (int code) {
+                caught = (code == 42);
+            }
+            Check(caught && strike(&source_p, &target_e2, 25.0f) == 250.0f,
+                  "Damage 10x: exception after hit leaves runtime clean with no cumulative multiplication");
         }
     }
     Check(MultState(cheats::Multiplier::Damage) == SOS_CHEAT_OFF && s.Pristine(), "Damage back to Off restores the code");
+    runtime_cheats_start_text("cheat_damage_multiplier=100\n");
+    Check(MultState(cheats::Multiplier::Damage) == SOS_CHEAT_OFF && s.Pristine(), "saved 100x starts Off");
+
+    // Super Armor: real trampolines on all four sites, independent of God Mode.
+    {
+        const auto sa_react = s.Fn<SuperArmorReactFn>(kSuperArmorReactFn);
+        const auto sa_impulse = s.Fn<SuperArmorImpulseFn>(kSuperArmorImpulseFn);
+        const auto sa_trigger_kb = s.Fn<SuperArmorTriggerKbFn>(kSuperArmorTriggerKbFn);
+        const auto sa_last_impulse = s.Fn<SuperArmorLastImpulseFn>(kSuperArmorLastImpulseFn);
+        std::vector<void*> move_vtable(0x260 / 8, nullptr);
+        move_vtable[0x238 / 8] = reinterpret_cast<void*>(FakeApplyForce);
+        Obj p_reactor(true), e_reactor(false), p_move(true), e_move(false), p_obj(true), e_obj(false), hit_p, hit_e;
+        p_move.At<void*>(0) = move_vtable.data();
+        e_move.At<void*>(0) = move_vtable.data();
+
+        hit_p.bytes[0x43] = 0;
+        sa_react(&p_reactor, &hit_p);
+        Check(hit_p.bytes[0x43] == 0, "Super Armor Off: hitAffectedBySuperArmor stays 0");
+        SosVector2 imp = sa_impulse(&p_move, {1.0f, 0.5f}, 12.0f);
+        Check(imp.x == 12.0f && imp.y == 6.0f, "Super Armor Off: hit impulse applies normally");
+        g_trigger_kb_calls = 0;
+        sa_trigger_kb(&p_move, {5.0f, 2.0f});
+        Check(g_trigger_kb_calls == 1, "Super Armor Off: trigger knockback applies");
+        p_obj.bytes[0x30] = 0;
+        sa_last_impulse(&p_obj, {4.0f, 0.0f});
+        Check(p_obj.bytes[0x30] == 1, "Super Armor Off: last-hit impulse applies");
+
+        runtime_cheats_start_text("cheat_super_armor=1\n");
+        Check(Toggle(cheats::Toggle::SuperArmor) == SOS_CHEAT_ON && Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_OFF,
+              "Super Armor starts On independently of God Mode");
+        Check(ChangedOnlyAt(s, {SOS_CHEAT_SITE_SUPER_ARMOR_REACT, SOS_CHEAT_SITE_SUPER_ARMOR_IMPULSE,
+                                SOS_CHEAT_SITE_SUPER_ARMOR_TRIGGER_KB, SOS_CHEAT_SITE_SUPER_ARMOR_LAST_IMPULSE}),
+              "Super Armor writes only its four jumps");
+        hit_p.bytes[0x43] = 0;
+        hit_e.bytes[0x43] = 0;
+        sa_react(&p_reactor, &hit_p);
+        sa_react(&e_reactor, &hit_e);
+        Check(hit_p.bytes[0x43] == 1 && hit_e.bytes[0x43] == 0,
+              "Super Armor On: marks player hitAffectedBySuperArmor=1, leaves enemy 0");
+        imp = sa_impulse(&p_move, {1.0f, 0.5f}, 12.0f);
+        Check(imp.x == 0.0f && imp.y == 0.0f, "Super Armor On: zeros player hit impulse");
+        imp = sa_impulse(&e_move, {1.0f, 0.5f}, 12.0f);
+        Check(imp.x == 12.0f && imp.y == 6.0f, "Super Armor On: enemy hit impulse preserved");
+        g_trigger_kb_calls = 0;
+        sa_trigger_kb(&p_move, {5.0f, 2.0f});
+        Check(g_trigger_kb_calls == 0, "Super Armor On: skips player trigger knockback");
+        sa_trigger_kb(&e_move, {5.0f, 2.0f});
+        Check(g_trigger_kb_calls == 1, "Super Armor On: enemy trigger knockback preserved");
+        p_obj.bytes[0x30] = 0;
+        e_obj.bytes[0x30] = 0;
+        sa_last_impulse(&p_obj, {4.0f, 0.0f});
+        sa_last_impulse(&e_obj, {4.0f, 0.0f});
+        Check(p_obj.bytes[0x30] == 0 && e_obj.bytes[0x30] == 1,
+              "Super Armor On: skips player last-hit impulse, keeps enemy");
+        vitals(player, 100.0f, 30.0f, 0.0f);
+        god_hp(&player, -30.0f);
+        Check(player.At<float>(0x40) == 0.0f, "Super Armor On + God Mode Off: player takes damage and can reach 0 HP");
+
+        runtime_cheat_toggle(int(cheats::Toggle::GodMode));
+        vitals(player, 100.0f, 60.0f, 0.0f);
+        god_hp(&player, -30.0f);
+        Check(player.At<float>(0x40) == 100.0f, "Super Armor + God Mode: no HP loss");
+        hit_p.bytes[0x43] = 0;
+        sa_react(&p_reactor, &hit_p);
+        imp = sa_impulse(&p_move, {1.0f, 0.5f}, 12.0f);
+        Check(hit_p.bytes[0x43] == 1 && imp.x == 0.0f && imp.y == 0.0f, "Super Armor + God Mode: no hit reaction or knockback");
+
+        for (int i = 0; i < 4; ++i) runtime_cheat_toggle(int(cheats::Toggle::SuperArmor));
+        runtime_cheat_toggle(int(cheats::Toggle::SuperArmor));
+        runtime_cheat_toggle(int(cheats::Toggle::GodMode));
+        Check(Toggle(cheats::Toggle::SuperArmor) == SOS_CHEAT_OFF && runtime_cheat_saved_toggle(int(cheats::Toggle::SuperArmor)) == 1 &&
+                  s.Pristine(),
+              "Super Armor F10 Off restores bytes and keeps saved value");
+        runtime_cheats_start_text("");
+        Check(Toggle(cheats::Toggle::SuperArmor) == SOS_CHEAT_OFF && s.Pristine(), "Super Armor resets on new session");
+    }
 
     const auto move = s.Fn<VectorFn>(kMovementFn);
     Obj mover_p(true), mover_e(false);
@@ -1435,6 +1595,19 @@ void TestRefusals() {
         cross.sites[SOS_CHEAT_SITE_GOD_HP] = crossing;
         Check(!sos_cheat_site_verify(s.image, kImageSize, &cross, SOS_CHEAT_SITE_GOD_HP, &why), "a site crossing a 16-byte block is refused");
     }
+    {
+        Synthetic s;
+        s.Protect(PAGE_READWRITE);
+        s.image[s.build.sites[SOS_CHEAT_SITE_SUPER_ARMOR_IMPULSE].rva] ^= 0xff;
+        s.pristine.assign(s.image, s.image + kImageSize);
+        Install(s, &s.build);
+        runtime_cheats_start_text("cheat_super_armor=1\ncheat_god_mode=1\n");
+        Check(Toggle(cheats::Toggle::SuperArmor) == SOS_CHEAT_UNAVAILABLE && Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_ON,
+              "one bad Super Armor site leaves Super Armor Unavailable without affecting God Mode");
+        Check(ChangedOnlyAt(s, {SOS_CHEAT_SITE_GOD_HP, SOS_CHEAT_SITE_GOD_GREY}),
+              "failed Super Armor writes none of its four sites");
+        runtime_cheats_start_text("");
+    }
 }
 
 // ---- real boot images -------------------------------------------------------------------------------------------------
@@ -1473,6 +1646,11 @@ void TestContract(const std::string& key, const std::string& other) {
             Check(s.rva != second->sites[i].rva, key + ": site " + std::to_string(i) + " is not the other build's offset");
         }
         Check(s.length == second->sites[i].length, key + ": site " + std::to_string(i) + " is the same instruction in both builds");
+        for (int j = i + 1; j < SOS_CHEAT_SITE_COUNT; ++j) {
+            const SosCheatSite& o = build->sites[j];
+            Check(s.rva + s.length <= o.rva || o.rva + o.length <= s.rva,
+                  key + ": sites " + std::to_string(i) + " and " + std::to_string(j) + " do not overlap");
+        }
     }
     Check(build->image_size != second->image_size, key + ": the image size tells the builds apart");
     Check(sos_cheat_build("CUSA57767-9.99") == nullptr && sos_cheat_build(nullptr) == nullptr, "an unknown build has no table");
@@ -1538,9 +1716,9 @@ void TestRealImage(const std::string& key, const fs::path& boot) {
     std::memcpy(copy, image.data(), size);
     char message[600] = "";
     runtime_cheats_install_build(copy, size, build, copy + stubs_at, SOS_CHEAT_STUB_BYTES, nullptr, message, sizeof(message));
-    Check(std::string(message).find("8 of 8 ready for " + key) != std::string::npos, key + ": " + message);
-    runtime_cheats_start_text("cheat_god_mode=1\ncheat_infinite_spirit=1\ncheat_infinite_magic=1\ncheat_damage_multiplier=6\n"
-                              "cheat_movement_speed=2\ncheat_jump_height=6\ncheat_pass_through_gates=1\n");
+    Check(std::string(message).find("9 of 9 ready for " + key) != std::string::npos, key + ": " + message);
+    runtime_cheats_start_text("cheat_god_mode=1\ncheat_super_armor=1\ncheat_infinite_spirit=1\ncheat_infinite_magic=1\n"
+                              "cheat_damage_multiplier=10\ncheat_movement_speed=2\ncheat_jump_height=6\ncheat_pass_through_gates=1\n");
     std::set<uint32_t> changed;
     for (uint64_t i = 0; i < size; ++i)
         if (copy[i] != image[i]) changed.insert(uint32_t(i));

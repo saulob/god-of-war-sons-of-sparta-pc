@@ -1179,6 +1179,7 @@ private:
         CheatToggle(ui, cheats::Toggle::InfiniteSpirit);
         CheatToggle(ui, cheats::Toggle::InfiniteMagic);
         ui.Heading("COMBAT");
+        CheatToggle(ui, cheats::Toggle::SuperArmor);
         CheatChoice(ui, cheats::Multiplier::Damage);
         ui.Heading("MOVEMENT");
         CheatChoice(ui, cheats::Multiplier::MovementSpeed);

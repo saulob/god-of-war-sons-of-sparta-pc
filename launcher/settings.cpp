@@ -55,6 +55,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {cheats::kToggles[1].key, "0"},
     {cheats::kToggles[2].key, "0"},
     {cheats::kToggles[3].key, "0"},
+    {cheats::kToggles[4].key, "0"},
     {cheats::kMultipliers[0].key, "1"},
     {cheats::kMultipliers[1].key, "1"},
     {cheats::kMultipliers[2].key, "1"},
