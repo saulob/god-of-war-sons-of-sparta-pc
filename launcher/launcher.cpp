@@ -1144,6 +1144,7 @@ private:
         }
         ui.Toggle("Unlock Hermes Mode", kUnlockHermesModeHelp, kUnlockHermesModeKey, false, "Off", "On");
         ui.Toggle("Unlock The Pit Early", kUnlockThePitHelp, kUnlockThePitKey, false, "Off", "On");
+        ui.Toggle(kSkipDialogueLabel, kSkipDialogueHelp, kSkipDialogueKey, false, "Off", "On");
         ui.Toggle(kRevealFullMapLabel, kRevealFullMapHelp, kRevealFullMapKey, false, "Off", "On");
         if (kSeparateGameProcessAvailable) {
             ui.Toggle("Allow overlay programs", kAllowOverlayProgramsHelp, kAllowOverlayProgramsKey, false, "Off", "On");

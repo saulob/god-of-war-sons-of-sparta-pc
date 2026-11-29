@@ -99,6 +99,15 @@ uint64_t sos_cheat_guest_rsp(const SosCheatContext *context);
  * Returns its size, or 0 when `capacity` is too small or the stub is out of rel32 reach of the image. */
 size_t sos_cheat_stub_build(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
                             SosCheatHandler handler);
+/* For a detour at a method entry with a void return, a positive handler result can return to the caller. */
+size_t sos_cheat_stub_build_with_return(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                                        SosCheatHandler handler);
+/* For the pop rbx; pop rbp; ret epilogue, a positive result replaces ret with a guest tail jump. */
+size_t sos_cheat_stub_build_with_tail(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                                      SosCheatHandler handler, const uint8_t *target);
+/* For a near JNE, a positive result takes the branch with the saved flags intact. */
+size_t sos_cheat_stub_build_with_branch(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
+                                       SosCheatHandler handler);
 
 typedef struct {
     uint8_t *at;

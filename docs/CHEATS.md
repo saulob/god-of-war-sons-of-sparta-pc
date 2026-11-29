@@ -7,6 +7,9 @@ the port: a missing key in the settings file means Off.
 the cheat session flag. Dimmed campsite and temple previews are excluded from fast travel. See
 [Reveal Full Map in the README](../README.md#reveal-full-map).
 
+**Skip Dialogue** is a quality-of-life setting on the launcher's **Gameplay** page. It defaults to **Off** and
+includes temporary 10× fast-forward for supported cinematic timelines. See [Skip Dialogue in the README](../README.md#skip-dialogue).
+
 | Group | Row | Values | Saved key |
 | --- | --- | --- | --- |
 | PLAYER | God Mode | Off / On | `cheat_god_mode` |

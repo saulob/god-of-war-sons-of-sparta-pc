@@ -51,6 +51,7 @@ inline constexpr char kUnlockHermesModeKey[] = SOS_HERMES_UNLOCK_KEY;
 // Shows the game's own The Pit entry in the title menu. Read when the game starts.
 inline constexpr char kUnlockThePitKey[] = SOS_PIT_UNLOCK_KEY;
 inline constexpr char kRevealFullMapKey[] = "reveal_full_map";
+inline constexpr char kSkipDialogueKey[] = "skip_dialogue";
 // Keeps the run log of normal sessions; crash logs are kept whatever it says.
 inline constexpr char kDetailedLoggingKey[] = "detailed_logging";
 // Windows, on: Play starts the game as a separate process that overlay programs can attach to (game_process.h).

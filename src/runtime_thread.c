@@ -268,6 +268,7 @@ void runtime_thread_attach_main(void) {
     GuestThread *t=runtime_thread_current();
     snprintf(t->name,sizeof(t->name),"main");
 }
+uintptr_t runtime_thread_stack_end(void) { return current ? current->stack_high : 0; }
 #ifndef _WIN32
 /* Collectors scan from the stack pointer to the base the guest reads back, so it must be the stack in use. */
 void *runtime_thread_enter_on_stack(void *entry,void *arg0,void *arg1,void *stack,size_t size) {

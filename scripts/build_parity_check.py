@@ -237,6 +237,19 @@ def check_reveal_full_map(gate, builds, sources):
     points = sources["src/sos_reveal_map_points_sites.h"]
     gate.check(image_sizes(points) == image_sizes(source), "terrain and marker profiles use the same builds and image sizes")
 
+def check_skip_dialogue(gate, builds, sources):
+    gate.start("Skip Dialogue")
+    source = sources["src/sos_skip_dialogue_sites.h"]
+    rows = {key: (int(size), re.findall(r"\[(\w+)\s*\]\s*=\s*HOOK", body))
+            for key, size, body in re.findall(r'\.key = "(CUSA\d+-[\d.]+)", \.size = (\d+)u,(.*?)(?=\.key =|\Z)',
+                                               source, re.S)}
+    keys = {build["key"] for build in builds.values()}
+    gate.same_builds(rows, keys, "Skip Dialogue profiles")
+    gate.check(len({tuple(hooks) for _, hooks in rows.values()}) == 1, "dialogue hook sets differ between builds")
+    for key, (size, hooks) in rows.items():
+        gate.check(size == image_sizes(sources["src/sos_reveal_full_map.c"]).get(key), f"{key}: dialogue image size")
+        gate.check(len(hooks) == len(set(hooks)) == 22, f"{key}: incomplete dialogue hook set")
+
 
 def cpu_compat_tables(text):
     """{build key: site count} of the boot image tables in src/cpu_compat_sites.inc."""
@@ -382,7 +395,7 @@ def check_cheats(gate, builds, sources):
     dispatch = set(re.findall(r"&kCheatBuild_(\d+)_(\d+)", sources["src/sos_cheat_patch.c"]))
     gate.same_builds({f"{TITLE}-{a}.{b}" for a, b in dispatch}, keys, "src/sos_cheat_patch.c build table")
 
-FEATURES = [check_identity, check_contract, check_skip_intro, check_hermes_unlock, check_pit_unlock, check_reveal_full_map, check_prompts, check_dialog, check_image_glyphs, check_exit_game, check_resolution, check_cpu_compat, check_cheats]
+FEATURES = [check_identity, check_contract, check_skip_intro, check_skip_dialogue, check_hermes_unlock, check_pit_unlock, check_reveal_full_map, check_prompts, check_dialog, check_image_glyphs, check_exit_game, check_resolution, check_cpu_compat, check_cheats]
 
 # Sources that carry build-keyed data, with the feature that owns them.
 OWNERS = {
@@ -392,6 +405,7 @@ OWNERS = {
     "src/sos_pit_unlock.c": "The Pit early unlock",
     "src/sos_reveal_full_map.c": "Reveal Full Map",
     "src/sos_reveal_map_points_sites.h": "Reveal Full Map",
+    "src/sos_skip_dialogue_sites.h": "Skip Dialogue",
     "launcher/controller_prompts.c": "Xbox controller prompts", "launcher/controller_prompts_sites.h": "Xbox controller prompts",
     "launcher/prompt_dialog.c": "Settings dialog glyphs", "launcher/prompt_dialog_sites.h": "Settings dialog glyphs",
     "launcher/image_glyphs.c": "Menu glyph Images", "launcher/image_glyphs_sites.h": "Menu glyph Images",
@@ -409,6 +423,7 @@ COVERAGE = [
     ("tests/pit_unlock_tests.cpp", "names"), ("scripts/pit_unlock_check.py", "names"), ("tests/build_contract_tests.cpp", "inventory"),
     ("tests/title_patch_matrix_tests.cpp", "names"), ("tests/controller_prompts_tests.cpp", "names"),
     ("tests/reveal_full_map_tests.cpp", "names"),
+    ("scripts/skip_dialogue_check.py", "profiles"),
     ("tests/prompt_dialog_tests.cpp", "names"), ("tests/image_glyphs_tests.cpp", "names"),
     ("scripts/image_glyphs.py", "names"), ("tests/exit_game_tests.cpp", "names"), ("tests/render_resolution_tests.cpp", "inventory"),
     ("scripts/skip_intro_check.py", "names"), ("scripts/hermes_unlock_check.py", "names"),
@@ -600,7 +615,7 @@ def check_crash_path(gate, builds, load=load_image):
 def read_sources():
     sources = {path: read(path) for path in (
         "src/game_build.h", "launcher/game_profile.cpp", "src/sos_skip_intro.c", "src/sos_hermes_unlock.c", "src/sos_pit_unlock.c",
-        "src/sos_reveal_full_map.c", "src/sos_reveal_map_points_sites.h",
+        "src/sos_reveal_full_map.c", "src/sos_reveal_map_points_sites.h", "src/sos_skip_dialogue_sites.h",
         "launcher/controller_prompts.c", "launcher/controller_prompts_sites.h", "launcher/prompt_dialog.c", "launcher/prompt_dialog_sites.h",
         "launcher/image_glyphs.c", "launcher/image_glyphs_sites.h",
         "src/sos_exit_game.c", "src/sos_exit_game_sites.h", "launcher/sos_resolution_sites.h", "scripts/build_evidence.py", "scripts/il2cpp_index.py",

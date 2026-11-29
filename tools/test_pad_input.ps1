@@ -4,7 +4,7 @@
 # the same transcript from the baseline commit's runtime_pad.c, which must match line by line. No window, controller or audio
 # device is touched.
 [CmdletBinding()]
-param()
+param([switch]$ConfirmOnly)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -13,10 +13,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 # The last commit before the graphics, frame rate, prompt and Skip Intro work; its pad is the reference.
 $baseline = '5b47150'
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_pad_input_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'pad_input'
 
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
@@ -30,6 +27,17 @@ function Build-Pad([string]$Source, [string]$Output, [string[]]$Define = @()) {
 }
 
 $result = 0
+if ($ConfirmOnly) {
+    try {
+        $exe = Join-Path $temp 'pad_confirm.exe'
+        Build-Pad (Join-Path $root 'src\runtime_pad.c') $exe @('-DPAD_CONFIRM_TEST')
+        & $exe
+        $result = $LASTEXITCODE
+    } finally {
+        Remove-SosTestDirectory $temp
+    }
+    exit $result
+}
 $head = Join-Path $temp 'pad_head.exe'
 Build-Pad (Join-Path $root 'src\runtime_pad.c') $head
 $headLines = & $head
@@ -94,7 +102,7 @@ if ($haveBaseline) {
     Write-Host ("  [info] input path files changed since {0}: {1}" -f $baseline, $(if ($changed.Count) { $changed -join ', ' } else { 'none' }))
 }
 else { Write-Host "  [skip] commit $baseline is not in this repository: the pad was not compared" }
-Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+Remove-SosTestDirectory $temp
 
 $python = Get-Command python3, python -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($python) {

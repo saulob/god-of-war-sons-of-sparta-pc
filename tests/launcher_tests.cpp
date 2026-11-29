@@ -425,6 +425,8 @@ void TestSettings() {
     Check(sos_pit_unlock_from_file(Utf8(file).c_str()) == 0, "The Pit early unlock defaults off when the key is absent");
     Check(!sos_reveal_full_map_from_file(Utf8(file).c_str()) && !sos_reveal_full_map_from_file(nullptr),
           "an old settings file or an absent settings path leaves Reveal Full Map Off");
+    Check(!sos_skip_dialogue_from_file(Utf8(file).c_str()) && !sos_skip_dialogue_from_file(nullptr),
+          "an old settings file or an absent settings path leaves Skip Dialogue Off");
     const std::string text = ReadFile(file);
     Check(Contains(text, "display_mode = borderless") || Contains(text, "display_mode=borderless"), "display mode written");
     Check(Contains(text, "vsync = 0") || Contains(text, "vsync=0"), "booleans are written as 0/1");
@@ -597,6 +599,30 @@ void TestSettings() {
         std::ofstream(file, std::ios::app) << "reveal_full_map = invalid\n";
         Check(!sos_reveal_full_map_from_file(Utf8(file).c_str()), "an invalid Reveal Full Map value is Off");
     }
+    for (const bool enabled : {true, false, true}) {
+        LauncherSettings settings(file);
+        settings.SetBool(kSkipDialogueKey, enabled);
+        Check(settings.Save() && LauncherSettings(file).GetBool(kSkipDialogueKey, !enabled) == enabled &&
+              static_cast<bool>(sos_skip_dialogue_from_file(Utf8(file).c_str())) == enabled,
+              "Skip Dialogue round trips through the launcher and native loader");
+    }
+    {
+        LauncherSettings settings(file);
+        settings.ResetToDefaults();
+        Check(settings.Get(kSkipDialogueKey) == "0" && settings.Save() && !sos_skip_dialogue_from_file(Utf8(file).c_str()),
+              "reset persists Skip Dialogue Off after it was On");
+    }
+    SetUiLocale("en", "US");
+    Check(std::string(Tr(kSkipDialogueLabel)) == "Skip Dialogue" &&
+          std::string(Tr(kSkipDialogueHelp)) ==
+              "Press the confirm button to skip spoken dialogue and fast-forward supported cutscenes",
+          "Skip Dialogue uses the English Gameplay copy");
+    SetUiLocale("pt", "BR");
+    Check(std::string(Tr(kSkipDialogueLabel)) == "Pular diálogos" &&
+          std::string(Tr(kSkipDialogueHelp)) ==
+              "Pressione o botão de confirmação para pular falas e acelerar cenas cinematográficas compatíveis",
+          "Skip Dialogue uses the Brazilian Portuguese Gameplay copy");
+    SetUiLocale("en", "US");
     for (const auto& build : SupportedBuilds()) {
         if (!build.consolidated) continue;
         const auto& variant = build.consolidated->metadata;
@@ -889,7 +915,12 @@ void TestTrgPatchSet() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--settings") {
+        TestSettings();
+        std::printf("%d checks, %d failures\n", g_checks, g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     TestPages();
     TestIcons();
     TestSponsorAsset();

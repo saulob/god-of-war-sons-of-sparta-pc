@@ -57,6 +57,7 @@ int sos_logs_directory(const char* logs_dir, const char* log_file, char* out, si
 /* 1 when the settings file keeps the logs of normal sessions (detailed_logging; 1 by default). */
 int sos_detailed_logging(const char* settings_file);
 int sos_reveal_full_map_from_file(const char* settings_file);
+int sos_skip_dialogue_from_file(const char* settings_file);
 
 /* Prints the startup state support needs as "Settings:" lines: port version, platform, game build and the display and
  * gameplay settings in effect. */

@@ -54,6 +54,7 @@ int dcpgpu_request_close(void);
  * text poll: 0 typing, 1 confirmed, 2 cancelled. choice poll: -1 open, -2 cancelled, else the index. */
 int dcpgpu_text_input_begin(const char *initial_utf8, const char *prompt_utf8);
 int dcpgpu_text_input_poll(char *out_utf8, uint64_t size);
+uint32_t dcpgpu_input_focus(void);
 int dcpgpu_choice_begin(const char *title, const char *const *items, const char *const *images, int count, int focus);
 int dcpgpu_choice_poll(void);
 /* The choice list reads PS4 pad button bits from this callback every frame while it is open. */

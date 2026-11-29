@@ -21,6 +21,7 @@
 #include "sos_launcher.h"
 #include "skip_intro.h"
 #include "sos_skip_intro.h"
+#include "sos_skip_dialogue.h"
 #include "sos_hermes_unlock.h"
 #include "sos_pit_unlock.h"
 #include "sos_reveal_full_map.h"
@@ -1030,10 +1031,13 @@ int main(int argc, char **argv) {
     const int hermes_unlock_wanted = sos_hermes_unlock_from_file(settings_file);
     const int pit_unlock_wanted = sos_pit_unlock_from_file(settings_file);
     const int reveal_full_map_wanted = sos_reveal_full_map_from_file(settings_file);
+    const int skip_dialogue_wanted = sos_skip_dialogue_from_file(settings_file);
     const size_t point_stub_bytes = reveal_full_map_wanted ? SOS_REVEAL_MAP_POINT_STUB_BYTES : 0;
-    const size_t stub_area = round_page(SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES + SOS_PROMPT_DIALOG_STUB_BYTES +
-                                        SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES + SOS_EXIT_GAME_STUB_BYTES +
-                                        SOS_IMAGE_GLYPHS_STUB_BYTES + SOS_CHEAT_STUB_BYTES + point_stub_bytes);
+    const size_t dialogue_stub_offset = SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES + SOS_PROMPT_DIALOG_STUB_BYTES +
+        SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES + SOS_EXIT_GAME_STUB_BYTES + SOS_IMAGE_GLYPHS_STUB_BYTES +
+        SOS_CHEAT_STUB_BYTES + point_stub_bytes;
+    const size_t dialogue_stub_bytes = skip_dialogue_wanted ? SOS_SKIP_DIALOGUE_STUB_BYTES : 0;
+    const size_t stub_area = round_page(dialogue_stub_offset + dialogue_stub_bytes);
     char compat_key[64] = "";
     {
         SosGameBuild compat_build;
@@ -1369,6 +1373,17 @@ int main(int argc, char **argv) {
             ? sos_reveal_map_points_install(image, size, prompt_key, point_stubs, point_stub_bytes)
             : "unavailable (AVX required for marker hooks)";
         printf("Reveal Full Map points: %s\n", points_status);
+    }
+    if (!skip_dialogue_wanted) {
+        printf("Skip Dialogue: off\n");
+    } else if (!__builtin_cpu_supports("avx")) {
+        printf("Skip Dialogue: unavailable (AVX required for guest hooks)\n");
+    } else {
+        const SosSkipDialogueInstall dialogue = sos_skip_dialogue_install(image, size, prompt_key,
+            image + round_page(size) + dialogue_stub_offset, dialogue_stub_bytes, 1);
+        if (dialogue.dialogue_hooks) runtime_pad_set_confirm_observer(sos_skip_dialogue_confirm);
+        printf("Skip Dialogue: %s (%s, %u hooks)\n", dialogue.dialogue_status, prompt_key, dialogue.dialogue_hooks);
+        printf("Cutscene Fast Forward: %s (%u hooks)\n", dialogue.scene_status, dialogue.scene_hooks);
     }
     protect(traps, round_page((import_count + 1) * 64), 5);
     protect(image, round_page(size), 0);

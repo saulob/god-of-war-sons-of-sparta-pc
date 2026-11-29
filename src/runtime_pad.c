@@ -574,12 +574,19 @@ static ABI int32_t pad_open(int32_t user, int32_t type, int32_t index, const voi
     printf("Runtime: pad %d opened for user %d (%s)\n",player,user,player==1 ? "SDL gamepad or keyboard" : "SDL gamepad");
     return player;
 }
+static void (*confirm_observer)(int down, int blocked, uint64_t source);
+
+void runtime_pad_set_confirm_observer(void (*observer)(int down, int blocked, uint64_t source)) {
+    confirm_observer=observer;
+}
+
 static ABI int32_t pad_close(int32_t handle) {
     const int slot=open_slot(handle);
     if (slot<0) return ERR_INVALID_HANDLE;
     pthread_mutex_lock(&lock);
     if (slots[slot].gamepad) SDL_RumbleGamepad(slots[slot].gamepad,0,0,0);
     slots[slot].opened=false;
+    if (slot==0 && confirm_observer) confirm_observer(0,1,0);
     pthread_mutex_unlock(&lock);
     return 0;
 }
@@ -589,7 +596,15 @@ static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
     if (slot<0) return ERR_INVALID_HANDLE;
     pthread_mutex_lock(&lock);
     sample(slot,data); ++reads;
-    if (slot==0) trace_read(data);
+    if (slot==0) {
+        trace_read(data);
+        if (confirm_observer) {
+            const uint32_t focus=dcpgpu_input_focus();
+            const int blocked=slots[0].hold_after_capture || !(focus & 1u);
+            const uint32_t device=slots[0].gamepad ? SDL_GetGamepadID(slots[0].gamepad) : 0;
+            confirm_observer((data->buttons & BTN_CROSS)!=0,blocked,((uint64_t)focus << 32) | device);
+        }
+    }
     pthread_mutex_unlock(&lock);
     return 0;
 }

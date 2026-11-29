@@ -9,7 +9,7 @@
 
 #include PAD_SOURCE
 
-#if defined(PAD_KIND_TEST) || defined(PAD_BACK_TEST)
+#if defined(PAD_KIND_TEST) || defined(PAD_BACK_TEST) || defined(PAD_CONFIRM_TEST)
 #pragma clang diagnostic ignored "-Wunused-function"
 #endif
 
@@ -22,8 +22,11 @@ static unsigned checks, failures;
 static SDL_GamepadType fake_type = SDL_GAMEPAD_TYPE_XBOXONE;
 static int published_kind = -1;
 static unsigned publishes;
+static bool video, keys_pressed[SDL_SCANCODE_COUNT];
+static uint32_t focus = 1;
 
-uint32_t SDL_WasInit(uint32_t flags) { (void)flags; return 0; }
+uint32_t SDL_WasInit(uint32_t flags) { return video ? flags & SDL_INIT_VIDEO : 0; }
+uint32_t dcpgpu_input_focus(void) { return focus; }
 bool SDL_InitSubSystem(uint32_t flags) { (void)flags; return true; }
 const char *SDL_GetHint(const char *name) { (void)name; return NULL; }
 bool SDL_SetHint(const char *name, const char *value) { (void)name; (void)value; return true; }
@@ -75,7 +78,7 @@ uint16_t SDL_GetGamepadVendor(SDL_Gamepad *gamepad) { (void)gamepad; return 0x04
 uint16_t SDL_GetGamepadProduct(SDL_Gamepad *gamepad) { (void)gamepad; return 0x0b12; }
 bool SDL_RumbleGamepad(SDL_Gamepad *gamepad, uint16_t low, uint16_t high, uint32_t ms) { (void)gamepad; (void)low; (void)high; (void)ms; return true; }
 bool SDL_SetGamepadLED(SDL_Gamepad *gamepad, uint8_t r, uint8_t g, uint8_t b) { (void)gamepad; (void)r; (void)g; (void)b; return true; }
-const bool *SDL_GetKeyboardState(int *count) { (void)count; return NULL; }
+const bool *SDL_GetKeyboardState(int *count) { (void)count; return video ? keys_pressed : NULL; }
 uint64_t SDL_GetTicksNS(void) { return 0; }
 SDL_GamepadButton SDL_GetGamepadButtonFromString(const char *name) {
     return !strcmp(name, "back") ? SDL_GAMEPAD_BUTTON_BACK : !strcmp(name, "start") ? SDL_GAMEPAD_BUTTON_START : SDL_GAMEPAD_BUTTON_INVALID;
@@ -95,7 +98,11 @@ int dcpgpu_latency_trace_enabled(void) { return 0; }
 uint64_t dcpgpu_latency_press_ns(void) { return 0; }
 /* No touchscreen route in these runs: the pad reads only the controller and the keyboard. */
 int dcpgpu_touchscreen_sample(uint16_t *x, uint16_t *y, uint8_t *id, uint32_t *buttons) { (void)x; (void)y; (void)id; *buttons = 0; return 0; }
-void sos_keys_load(const char *file, SosKeyMap *map) { (void)file; memset(map, 0, sizeof(*map)); }
+void sos_keys_load(const char *file, SosKeyMap *map) {
+    (void)file;
+    memset(map, 0, sizeof(*map));
+    if (video) map->scancode[SOS_KEY_CROSS] = SDL_SCANCODE_Q;
+}
 void runtime_history_note(const char *api, const char *library, uintptr_t caller) { (void)api; (void)library; (void)caller; }
 void runtime_user_login(int player) { (void)player; }
 int runtime_user_player(int32_t user) { return user == 1 ? 1 : 0; }
@@ -281,7 +288,7 @@ static void capture_test(void) {
     release_all();
 }
 
-#ifdef PAD_BACK_TEST
+#if defined(PAD_BACK_TEST) || defined(PAD_CONFIRM_TEST)
 static const struct { SDL_GamepadType type; const char *name; int playstation; } kPads[] = {
     {SDL_GAMEPAD_TYPE_XBOX360, "Xbox360", 0},    {SDL_GAMEPAD_TYPE_XBOXONE, "XboxSeries", 0},
     {SDL_GAMEPAD_TYPE_PS4, "DualShock4", 1},     {SDL_GAMEPAD_TYPE_PS5, "DualSense", 1},
@@ -289,6 +296,8 @@ static const struct { SDL_GamepadType type; const char *name; int playstation; }
     {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, "SwitchPro", 0},
 };
 #define PAD_COUNT (sizeof(kPads) / sizeof(*kPads))
+#endif
+#ifdef PAD_BACK_TEST
 
 /* The same sample through both exported reads; they must agree. */
 static PadData read_both(const char *label) {
@@ -453,6 +462,51 @@ int main(void) {
     handle = pad_open(1, 0, 0, NULL);
     check(handle == 1, "scePadOpen gives pad handle 1");
     kind_test();
+    printf("%u checks, %u failures\n", checks, failures);
+    return failures ? 1 : 0;
+}
+#elif defined(PAD_CONFIRM_TEST)
+static int observed_down, observed_blocked;
+static uint64_t observed_source;
+static void observe_confirm(int down, int blocked, uint64_t source) {
+    observed_down = down;
+    observed_blocked = blocked;
+    observed_source = source;
+}
+
+int main(void) {
+    fake.present = true;
+    video = true;
+    check(pad_init() == 0, "scePadInit");
+    handle = pad_open(1, 0, 0, NULL);
+    check(handle == 1, "scePadOpen gives pad handle 1");
+    runtime_pad_set_confirm_observer(observe_confirm);
+    for (size_t pad = 0; pad < PAD_COUNT; ++pad) {
+        fake_type = kPads[pad].type;
+        fake.buttons[SDL_GAMEPAD_BUTTON_SOUTH] = true;
+        check((read_pad("confirm").buttons & BTN_CROSS) && observed_down && !observed_blocked,
+              "Xbox, PlayStation and generic South remain visible to the game and the observer");
+        release_all();
+        read_pad("release");
+        check(!observed_down, "release observed");
+    }
+    keys_pressed[SDL_SCANCODE_Q] = true;
+    check((read_pad("keyboard-confirm").buttons & BTN_CROSS) && observed_down, "mapped keyboard Cross reaches the observer");
+    keys_pressed[SDL_SCANCODE_Q] = false;
+    read_pad("keyboard-release");
+    check(!observed_down, "mapped keyboard release observed");
+    const uint64_t source = observed_source;
+    focus = 2;
+    read_pad("unfocused");
+    check(observed_blocked && observed_source != source, "focus loss invalidates the input source");
+    focus = 3;
+    capture = 1;
+    read_pad("overlay");
+    check(observed_blocked, "overlay capture blocks the observer");
+    capture = 0;
+    fake.present = false;
+    read_pad("unplugged");
+    check((uint32_t)observed_source == 0 && !observed_down, "disconnect invalidates the controller source");
     printf("%u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -2,7 +2,7 @@
 # key bindings, game process arguments, the game identity, the supported-build names, the TRG patch set and what the
 # launcher must not contain (Online, another game's identity). No window, game or network.
 [CmdletBinding()]
-param([switch]$LauncherOnly)
+param([switch]$LauncherOnly, [switch]$SettingsOnly)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -59,9 +59,9 @@ $exe = Join-Path $temp 'test_launcher.exe'
 & $clangxx $target @objects '-L' (Join-Path $prefix 'lib') '-lSDL3' '-lshell32' '-lole32' '-lcomdlg32' '-lwinhttp' '-lbcrypt' '-o' $exe
 if ($LASTEXITCODE -ne 0) { throw 'could not link the launcher test' }
 
-& $exe
+if ($SettingsOnly) { & $exe '--settings' } else { & $exe }
 $result = $LASTEXITCODE
-if ($LauncherOnly) {
+if ($LauncherOnly -or $SettingsOnly) {
     Remove-SosTestDirectory $temp
     exit $result
 }

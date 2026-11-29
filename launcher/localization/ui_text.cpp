@@ -9,6 +9,9 @@ std::atomic_bool brazilian_portuguese{false};
 
 const char* Translation(std::string_view text) {
     if (!brazilian_portuguese.load(std::memory_order_relaxed)) return nullptr;
+    if (text == kSkipDialogueLabel) return "Pular diálogos";
+    if (text == kSkipDialogueHelp)
+        return "Pressione o botão de confirmação para pular falas e acelerar cenas cinematográficas compatíveis";
     if (text == kRevealFullMapLabel) return "Revelar mapa completo";
     if (text == kRevealFullMapHelp)
         return "Revela áreas não exploradas e marcadores do mapa, incluindo pontos de salvamento e templos, sem alterar seu progresso de exploração";

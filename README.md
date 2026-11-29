@@ -23,6 +23,7 @@
 - **Local two-player co-op in The Pit**: the original local co-op, with Kratos and Deimos on the same PC. The story campaign stays single-player
 - **Unlock The Pit Early** and **Unlock Hermes Mode**: two independent launcher options, off by default, that open The Pit and the game's own Hermes Mode from the start. Your campaign save is never modified. See [Hermes Mode](#hermes-mode)
 - **Skip Intro**: skips the startup logos and video and continues to the title screen
+- **Skip Dialogue** advances one spoken line per confirm press and can briefly speed up supported cinematic timelines. See [Skip Dialogue](#skip-dialogue).
 - **Reveal Full Map** uncovers unexplored areas while keeping the game's real exploration progress. See [Reveal Full Map](#reveal-full-map).
 - **Cheats**: God Mode, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier, Movement Speed and Jump Height, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** changes them for the current session only. See [Cheats](#cheats)
 - **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu and The Pit
@@ -52,6 +53,21 @@ off by default, makes it selectable immediately on the original GAME MODES scree
 without completing the campaign or entering the secret code. Turning the option off restores the original unlock
 requirement; the original cheat-code unlock and existing Hermes saves keep working. As in the original game, the selected
 game mode is stored with the save and cannot be changed afterwards.
+
+## Skip Dialogue
+
+Set **Skip Dialogue** to **On** on the launcher's **Gameplay** page, then start the game. The default is **Off**,
+including after Reset and in older settings files. Press Cross on PlayStation, A on Xbox, or the button or key mapped
+to the virtual Cross action to advance the current spoken line. Release confirm before pressing it for another line.
+
+The same option includes Cutscene Fast Forward. Eligible cinematic timelines of at least 15 seconds may run at 10×
+temporarily after an accepted press. The game continues to evaluate the timeline, and its original speed returns
+when the pending continues are handled, the timeline stops, or the three-second timeout expires. Other sequences can still advance
+individual spoken lines. The game's own full-cutscene controls remain separate.
+
+The hooks use the CUSA57767 1.00 USA and 1.01 USA profiles, including the consolidated 1.01 installation.
+They require AVX. The game log reports when a line advances, when a timeline speeds up, and why its speed returns.
+The PS5 behaviour reference is [SoS-PS5](https://github.com/OverkillLabs3/SoS-PS5).
 
 ## Reveal Full Map
 

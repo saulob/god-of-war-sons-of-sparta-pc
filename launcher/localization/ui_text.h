@@ -6,6 +6,10 @@
 
 namespace sos {
 
+inline constexpr char kSkipDialogueLabel[] = "Skip Dialogue";
+inline constexpr char kSkipDialogueHelp[] =
+    "Press the confirm button to skip spoken dialogue and fast-forward supported cutscenes";
+
 inline constexpr char kRevealFullMapLabel[] = "Reveal Full Map";
 inline constexpr char kRevealFullMapHelp[] =
     "Reveal unexplored areas and map markers, including save points and temples, without changing your exploration progress";
