@@ -53,7 +53,19 @@ std::string KeyDisplayName(int scancode);
 // The saved key of an action; the default when the setting is missing or names no usable key.
 int SavedKey(const trg::SettingsStore& settings, SosKeyAction action);
 void SetKey(trg::SettingsStore& settings, SosKeyAction action, int scancode);
-// Puts every keyboard control and port hotkey back to its default and nothing else.
+// Skip Dialogue's controller button, saved as a gamepad button name ("north" = Y / Triangle / Nintendo X);
+// the default when the setting is missing or names no button.
+int SavedSkipDialogueButton(const trg::SettingsStore& settings);
+void SetSkipDialogueButton(trg::SettingsStore& settings, int button);
+// The button as the selected prompt style shows it: "Y", "Triangle", "Y / Triangle".
+std::string ControllerButtonDisplayName(int button, int prompt_style);
+// The other port hotkey already using `scancode`, or nullptr; only hotkeys conflict with each other.
+const char* PortHotkeyConflict(const trg::SettingsStore& settings, SosKeyAction action, int scancode);
+// The help text with the saved Cheats menu hotkey in place of the F10 default.
+std::string CheatsMenuHelp(std::string help, const std::string& key);
+// "Press G or Y / Triangle to skip ..." from the saved keyboard key and controller button.
+std::string SkipDialogueHelp(const trg::SettingsStore& settings, int prompt_style);
+// Puts every keyboard control, port hotkey and the Skip Dialogue button back to its default and nothing else.
 void ResetKeys(trg::SettingsStore& settings);
 
 } // namespace sos

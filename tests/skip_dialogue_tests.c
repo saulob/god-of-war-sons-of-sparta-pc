@@ -130,7 +130,7 @@ static void setup(void) {
     input.source = 0;
     input.released = input.sampled = false;
     focus = 1;
-    sos_skip_dialogue_confirm(0, 0, (uint64_t)focus << 32);
+    sos_skip_dialogue_input(0, 0, (uint64_t)focus << 32);
     graph_alive = playing = root_alive = mixer_alive = true;
     paused = ignore_click = final_line = refuse_speed = false;
     callback_scenario = 0;
@@ -168,7 +168,7 @@ static void update(void) {
     if (on_update_return(&epilogue, NULL)) click(epilogue.rdi, (const void *)epilogue.rsi);
     if (game_thread) complete_advance(&entry, monotonic_ms());
 }
-static void sample(int down) { sos_skip_dialogue_confirm(down, 0, (uint64_t)focus << 32); }
+static void sample(int down) { sos_skip_dialogue_input(down, 0, (uint64_t)focus << 32); }
 static void press(void) { sample(0); sample(1); update(); }
 
 static void *input_worker(void *unused) {
@@ -224,7 +224,7 @@ static void test_input_and_dialogue(void) {
     update();
     CHECK(clicks == 3);
     sample(0); sample(0); sample(1);
-    sos_skip_dialogue_confirm(1, 0, ((uint64_t)focus << 32) | 987);
+    sos_skip_dialogue_input(1, 0, ((uint64_t)focus << 32) | 987);
     update();
     CHECK(clicks == 3);
 
@@ -242,6 +242,30 @@ static void test_input_and_dialogue(void) {
     game.conversations[1] = (Conversation){999, 888, {0}};
     press();
     CHECK(clicks == 0);
+}
+
+static void test_input_gate(void) {
+    setup();
+    press();
+    CHECK(clicks == 1);
+    setup();
+    sos_skip_dialogue_input(1, 0, (uint64_t)focus << 32);
+    sos_skip_dialogue_input(1, 1, (uint64_t)focus << 32);
+    update();
+    CHECK(clicks == 0);
+    sos_skip_dialogue_input(0, 0, (uint64_t)focus << 32);
+    press();
+    CHECK(clicks == 1);
+
+    setup();
+    press();
+    CHECK(clicks == 1);
+    sos_skip_dialogue_input(1, 0, (uint64_t)focus << 32);
+    update();
+    CHECK(clicks == 1);
+    sos_skip_dialogue_input(0, 0, (uint64_t)focus << 32);
+    press();
+    CHECK(clicks == 2);
 }
 
 static void test_timeline(void) {
@@ -679,6 +703,7 @@ static void test_image(const Profile *profile, const char *path) {
 
 int main(int argc, char **argv) {
     test_input_and_dialogue();
+    test_input_gate();
     test_timeline();
     test_invalidation();
     test_intro_replay();

@@ -28,6 +28,10 @@ int main(int argc, char **argv) {
     if (g) fclose(g);
     check("stat reaches a UTF-8 path", !stat(path, &st));
     check("MoveFileExA reaches a UTF-8 path", MoveFileExA(path, moved, MOVEFILE_REPLACE_EXISTING) != 0);
+    wchar_t moved_w[MAX_PATH * 3 + 8];
+    MultiByteToWideChar(CP_UTF8, 0, moved, -1, moved_w, MAX_PATH * 3 + 8);
+    DeleteFileW(moved_w);
+    RemoveDirectoryW(folder);
     printf("manifest tests: %d failures\n", failures);
     return failures ? 1 : 0;
 }

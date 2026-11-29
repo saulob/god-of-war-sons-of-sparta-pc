@@ -1,5 +1,5 @@
-/* The cheats in the game process: the hooks on the loaded image, the launcher's saved values with this session's F10
- * changes over them, and the item actions. The F10 menu (video core, window thread) and the hooks (game thread) share it. */
+/* The cheats in the game process: the hooks on the loaded image, the launcher's saved values with this session's Cheats menu
+ * changes over them, and the item actions. The Cheats menu (video core, window thread) and the hooks (game thread) share it. */
 #ifndef SOS_RUNTIME_CHEATS_H
 #define SOS_RUNTIME_CHEATS_H
 
@@ -68,12 +68,12 @@ void runtime_cheats_install(uint8_t *image, uint64_t size, const char *build_key
 void runtime_cheats_install_build(uint8_t *image, uint64_t size, const SosCheatBuild *build, uint8_t *stubs,
                                   size_t stubs_size, const SosCheatBindings *bindings, char *message, size_t message_size);
 
-/* The start of a game session: every F10 override is cleared and the saved values of the settings file apply. */
+/* The start of a game session: every Cheats menu override is cleared and the saved values of the settings file apply. */
 void runtime_cheats_start(const char *settings_file);
 /* The same from the settings text (tests). */
 void runtime_cheats_start_text(const char *settings_text);
 
-/* The launcher's saved value this session started from; F10 never changes it. */
+/* The launcher's saved value this session started from; The menu never changes it. */
 int runtime_cheat_saved_toggle(int toggle);
 int runtime_cheat_saved_multiplier(int multiplier);
 
@@ -84,7 +84,7 @@ int runtime_cheat_action_state(int action);
 /* "+1000", "+10", "Busy" or "Unavailable" for two seconds after the action, else NULL. */
 const char *runtime_cheat_action_notice(int action);
 
-/* F10 changes, for this session only: nothing is written to the settings file. */
+/* Menu changes, for this session only: nothing is written to the settings file. */
 void runtime_cheat_toggle(int toggle);
 void runtime_cheat_cycle(int multiplier);
 void runtime_cheat_action(int action);

@@ -87,6 +87,7 @@ std::span<const ManagedSetting> ManagedSettings() {
             default_names.emplace_back(sos_key_name(action.default_scancode, name, sizeof(name)));
             all.push_back({action.ini_key, default_names.back()});
         }
+        all.push_back({SOS_SKIP_DIALOGUE_BUTTON_KEY, SOS_SKIP_DIALOGUE_BUTTON_DEFAULT});
         return all;
     }();
     return settings;
@@ -96,6 +97,9 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     const auto one_of = [&](std::initializer_list<std::string_view> values) {
         return std::find(values.begin(), values.end(), value) != values.end();
     };
+    if (key == SOS_SKIP_DIALOGUE_BUTTON_KEY) {
+        return sos_pad_button_from_name(std::string(value).c_str()) >= 0;
+    }
     if (std::any_of(std::begin(sos_key_actions), std::end(sos_key_actions),
                     [&](const SosKeyInfo& action) { return key == action.ini_key; })) {
         return sos_key_from_name(std::string(value).c_str()) != 0;

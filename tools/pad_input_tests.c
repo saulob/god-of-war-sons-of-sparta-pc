@@ -9,7 +9,7 @@
 
 #include PAD_SOURCE
 
-#if defined(PAD_KIND_TEST) || defined(PAD_BACK_TEST) || defined(PAD_CONFIRM_TEST)
+#if defined(PAD_KIND_TEST) || defined(PAD_BACK_TEST) || defined(PAD_SKIP_TEST)
 #pragma clang diagnostic ignored "-Wunused-function"
 #endif
 
@@ -101,7 +101,11 @@ int dcpgpu_touchscreen_sample(uint16_t *x, uint16_t *y, uint8_t *id, uint32_t *b
 void sos_keys_load(const char *file, SosKeyMap *map) {
     (void)file;
     memset(map, 0, sizeof(*map));
-    if (video) map->scancode[SOS_KEY_CROSS] = SDL_SCANCODE_Q;
+    map->scancode[SOS_KEY_CROSS] = SDL_SCANCODE_Q;
+    map->scancode[SOS_KEY_HOTKEY_CHEATS_MENU] = SDL_SCANCODE_F10;
+    map->scancode[SOS_KEY_HOTKEY_WINDOW_MODE] = SDL_SCANCODE_F11;
+    map->scancode[SOS_KEY_HOTKEY_SKIP_DIALOGUE] = SDL_SCANCODE_G;
+    map->skip_dialogue_button = SDL_GAMEPAD_BUTTON_NORTH;
 }
 void runtime_history_note(const char *api, const char *library, uintptr_t caller) { (void)api; (void)library; (void)caller; }
 void runtime_user_login(int player) { (void)player; }
@@ -288,7 +292,7 @@ static void capture_test(void) {
     release_all();
 }
 
-#if defined(PAD_BACK_TEST) || defined(PAD_CONFIRM_TEST)
+#if defined(PAD_BACK_TEST) || defined(PAD_SKIP_TEST)
 static const struct { SDL_GamepadType type; const char *name; int playstation; } kPads[] = {
     {SDL_GAMEPAD_TYPE_XBOX360, "Xbox360", 0},    {SDL_GAMEPAD_TYPE_XBOXONE, "XboxSeries", 0},
     {SDL_GAMEPAD_TYPE_PS4, "DualShock4", 1},     {SDL_GAMEPAD_TYPE_PS5, "DualSense", 1},
@@ -465,10 +469,10 @@ int main(void) {
     printf("%u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }
-#elif defined(PAD_CONFIRM_TEST)
+#elif defined(PAD_SKIP_TEST)
 static int observed_down, observed_blocked;
 static uint64_t observed_source;
-static void observe_confirm(int down, int blocked, uint64_t source) {
+static void observe_skip(int down, int blocked, uint64_t source) {
     observed_down = down;
     observed_blocked = blocked;
     observed_source = source;
@@ -480,31 +484,67 @@ int main(void) {
     check(pad_init() == 0, "scePadInit");
     handle = pad_open(1, 0, 0, NULL);
     check(handle == 1, "scePadOpen gives pad handle 1");
-    runtime_pad_set_confirm_observer(observe_confirm);
+    runtime_pad_set_skip_dialogue_observer(observe_skip);
     for (size_t pad = 0; pad < PAD_COUNT; ++pad) {
         fake_type = kPads[pad].type;
         fake.buttons[SDL_GAMEPAD_BUTTON_SOUTH] = true;
-        check((read_pad("confirm").buttons & BTN_CROSS) && observed_down && !observed_blocked,
-              "Xbox, PlayStation and generic South remain visible to the game and the observer");
+        check((read_pad("confirm").buttons & BTN_CROSS) && !observed_down && !observed_blocked,
+              "A/Cross reaches the game and never skips dialogue");
+        release_all();
+        fake.buttons[SDL_GAMEPAD_BUTTON_NORTH] = true;
+        check((read_pad("skip").buttons & BTN_TRIANGLE) && observed_down && !observed_blocked,
+              "Y/Triangle still reaches the game and is the Skip Dialogue button");
         release_all();
         read_pad("release");
-        check(!observed_down, "release observed");
+        check(!observed_down, "releasing Y/Triangle releases Skip Dialogue");
     }
     keys_pressed[SDL_SCANCODE_Q] = true;
-    check((read_pad("keyboard-confirm").buttons & BTN_CROSS) && observed_down, "mapped keyboard Cross reaches the observer");
+    check((read_pad("keyboard-confirm").buttons & BTN_CROSS) && !observed_down,
+          "the key mapped to Cross reaches the game and never skips dialogue");
     keys_pressed[SDL_SCANCODE_Q] = false;
+    keys_pressed[SDL_SCANCODE_G] = true;
+    check(!(read_pad("keyboard-skip").buttons & BTN_CROSS) && observed_down, "the Skip Dialogue key skips without Cross");
+    keys_pressed[SDL_SCANCODE_G] = false;
     read_pad("keyboard-release");
-    check(!observed_down, "mapped keyboard release observed");
+    check(!observed_down, "releasing the Skip Dialogue key releases it");
+    keys.scancode[SOS_KEY_HOTKEY_SKIP_DIALOGUE] = SDL_SCANCODE_F10;
+    keys_pressed[SDL_SCANCODE_F10] = true;
+    read_pad("shared-menu-key");
+    check(!observed_down, "a key shared with the Cheats menu belongs to the menu, never to Skip Dialogue");
+    keys_pressed[SDL_SCANCODE_F10] = false;
+    keys.scancode[SOS_KEY_HOTKEY_SKIP_DIALOGUE] = SDL_SCANCODE_G;
+    keys.skip_dialogue_button = SDL_GAMEPAD_BUTTON_WEST;
+    read_pad("rebound-release");
+    fake.buttons[SDL_GAMEPAD_BUTTON_WEST] = true;
+    check(read_pad("rebound-button").buttons != 0 && observed_down, "a rebound controller button skips dialogue");
+    release_all();
+    read_pad("rebound-release");
+    keys.skip_dialogue_button = SDL_GAMEPAD_BUTTON_NORTH;
+    keys_pressed[SDL_SCANCODE_G] = true;
+    read_pad("held");
+    check(observed_down, "a held key keeps Skip Dialogue down and never repeats it in the pad");
+    keys_pressed[SDL_SCANCODE_G] = false;
+    read_pad("held-release");
     const uint64_t source = observed_source;
     focus = 2;
+    keys_pressed[SDL_SCANCODE_G] = true;
     read_pad("unfocused");
-    check(observed_blocked && observed_source != source, "focus loss invalidates the input source");
+    check(observed_blocked && !observed_down && observed_source != source,
+          "an unfocused window blocks the Skip Dialogue hotkey");
+    keys_pressed[SDL_SCANCODE_G] = false;
     focus = 3;
+    keys_pressed[SDL_SCANCODE_G] = true;
     capture = 1;
     read_pad("overlay");
-    check(observed_blocked, "overlay capture blocks the observer");
+    check(observed_blocked && !observed_down, "the open Cheats menu blocks the Skip Dialogue hotkey");
     capture = 0;
+    read_pad("overlay-closed");
+    check(observed_blocked && !observed_down, "the closing press stays blocked until it is released");
+    keys_pressed[SDL_SCANCODE_G] = false;
+    read_pad("gate-released");
+    check(!observed_blocked && !observed_down, "the release gate lets the game read its input again");
     fake.present = false;
+    fake.buttons[SDL_GAMEPAD_BUTTON_NORTH] = true;
     read_pad("unplugged");
     check((uint32_t)observed_source == 0 && !observed_down, "disconnect invalidates the controller source");
     printf("%u checks, %u failures\n", checks, failures);

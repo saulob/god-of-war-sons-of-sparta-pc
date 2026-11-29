@@ -25,7 +25,7 @@
 - **Skip Intro**: skips the startup logos and video and continues to the title screen
 - **Skip Dialogue** advances one spoken line per confirm press and can briefly speed up supported cinematic timelines. See [Skip Dialogue](#skip-dialogue).
 - **Reveal Full Map** uncovers unexplored areas while keeping the game's real exploration progress. See [Reveal Full Map](#reveal-full-map).
-- **Cheats**: God Mode, Super Armor, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (up to 10x), Movement Speed, Jump Height and Pass Through Gates, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** changes them for the current session only. See [Cheats](#cheats)
+- **Cheats**: God Mode, Super Armor, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (up to 10x), Movement Speed, Jump Height and Pass Through Gates, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** (configurable under Controls > Port hotkeys) changes them for the current session only. See [Cheats](#cheats)
 - **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu and The Pit
 - **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection
 - **Display**: Windowed and Borderless Fullscreen (**F11** switches while playing), monitor selection, and the 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4 shapes
@@ -57,8 +57,20 @@ game mode is stored with the save and cannot be changed afterwards.
 ## Skip Dialogue
 
 Set **Skip Dialogue** to **On** on the launcher's **Gameplay** page, then start the game. The default is **Off**,
-including after Reset and in older settings files. Press Cross on PlayStation, A on Xbox, or the button or key mapped
-to the virtual Cross action to advance the current spoken line. Release confirm before pressing it for another line.
+including after Reset and in older settings files.
+
+The shortcuts are separate from the game's confirmation and jump button and live on **Controls > Port hotkeys**. Press
+**G** on the keyboard or **Y** on an Xbox controller (**Triangle** on PlayStation, the top face button on Nintendo
+layouts) to advance the current spoken line. Keyboard and controller work at the same time, one press advances one line,
+and a held key or button never repeats. **A/Cross** keeps jumping and confirming the game's own prompts without
+triggering Skip Dialogue.
+
+Click a shortcut and press the new key, or click the Skip Dialogue controller row and press the new button, to change
+them; Esc or Back cancels and keeps the previous value. **Reset Keys**, also on Controls, puts every keyboard control,
+the port hotkeys and the Skip Dialogue button back to their defaults without changing the On/Off option. The Gameplay
+description and the Cheats menu close hint always name the saved shortcuts. A port hotkey cannot share a key with
+another port hotkey, so one press never opens a menu and skips a line at the same time. The defaults avoid the keys the
+game already uses: **Tab** is the touchpad and **F** is R2.
 
 The same option includes Cutscene Fast Forward. Eligible cinematic timelines of at least 15 seconds may run at 10×
 temporarily after an accepted press. The game continues to evaluate the timeline, and its original speed returns
@@ -94,8 +106,10 @@ terrain and authored-marker reveal available.
 ## Cheats
 
 The launcher's **Cheats** page holds the defaults for the next game, saved in `user\sons_of_sparta.ini`; every cheat is
-Off until you turn it on. While playing, **F10** opens the Cheats menu over the game, below the frame counter when it is shown. Keyboard, mouse
-and controller work in it (D-pad or left stick to move, A/Cross to change a row; F10, Escape or B/Circle close it). Changes made there apply to the current session only and are never saved; the next game starts from
+Off until you turn it on. While playing, **F10** (or the key saved under **Controls > Port hotkeys > Cheats menu**) opens
+the Cheats menu over the game, below the frame counter when it is shown. Keyboard, mouse
+and controller work in it (D-pad or left stick to move, A/Cross to change a row; the Cheats menu key, Escape or B/Circle
+close it). Changes made there apply to the current session only and are never saved; the next game starts from
 the launcher's values again.
 
 | Group | Cheat | Values |
@@ -106,7 +120,7 @@ the launcher's values again.
 | Movement | Movement Speed (the player's own walking and running) | Off, 2x |
 | Movement | Jump Height | Off, 2x, 4x, 6x |
 | Movement | Pass Through Gates (closed gates and supported barriers; normal collisions stay solid) | Off / On |
-| Items (F10 only) | Add 1000 Blood Orbs, Add 10 Upgrade Materials | one-shot actions |
+| Items (Cheats menu only) | Add 1000 Blood Orbs, Add 10 Upgrade Materials | one-shot actions |
 
 **Pass Through Gates** is selective, not a global NoClip: only closed gates, barriers and blocks the game names as such are
 ignored, and only for the player's colliders; floors, walls, platforms, ladders, terrain, enemies and everything else stay

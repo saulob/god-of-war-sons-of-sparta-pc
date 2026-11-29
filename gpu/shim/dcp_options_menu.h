@@ -188,7 +188,7 @@ struct Setting {
 
 inline constexpr Setting kSettings[] = {
     {Id::DisplayMode, Page::Display, "display_mode", "Display mode",
-     "Borderless Fullscreen fills the monitor. F11 also switches it.", Apply::Live, kDisplayModes},
+     "Borderless Fullscreen fills the monitor. The Display mode key also switches it.", Apply::Live, kDisplayModes},
     {Id::VSync, Page::Display, "vsync", "VSync",
      "On prevents tearing. Off allows it, for the lowest latency and G-Sync/FreeSync.", Apply::Live, kOffOn},
     {Id::AspectRatio, Page::Display, "aspect_ratio", "Aspect Ratio",

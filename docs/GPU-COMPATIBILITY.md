@@ -50,7 +50,7 @@ guest clears and layouts.
   presents completed before the guest pass crashed.
 - SMAA and the final post-processing draw, when enabled. They are single-color, single-sample
   passes. The final post-processing draw ran throughout the same 33-second session; SMAA was off.
-- The F10 overlay and launcher overlay.
+- The Cheats menu overlay and launcher overlay.
 - FSR 1 and RCAS are compute passes and are not affected by render-pass selection.
 
 These auxiliary paths have not been converted yet. They are not on the failing guest path, but

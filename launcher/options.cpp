@@ -2,6 +2,9 @@
 
 #include <SDL3/SDL_keyboard.h>
 
+#include <cstdio>
+
+#include "controller_prompts.h"
 #include "localization/ui_text.h"
 
 namespace sos {
@@ -16,6 +19,34 @@ std::string Dimensions(int width, int height) {
 std::string DefaultKeyName(SosKeyAction action) {
     char name[32];
     return sos_key_name(sos_key_actions[action].default_scancode, name, sizeof(name));
+}
+
+std::string DefaultButtonName() {
+    char name[32];
+    return sos_pad_button_name(sos_pad_button_from_name(SOS_SKIP_DIALOGUE_BUTTON_DEFAULT), name, sizeof(name));
+}
+
+const char* ButtonPart(int button, bool xbox) {
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return xbox ? "A" : "Cross";
+    case SDL_GAMEPAD_BUTTON_EAST: return xbox ? "B" : "Circle";
+    case SDL_GAMEPAD_BUTTON_WEST: return xbox ? "X" : "Square";
+    case SDL_GAMEPAD_BUTTON_NORTH: return xbox ? "Y" : "Triangle";
+    case SDL_GAMEPAD_BUTTON_BACK: return xbox ? "View" : "Share";
+    case SDL_GAMEPAD_BUTTON_GUIDE: return xbox ? "Guide" : "PS";
+    case SDL_GAMEPAD_BUTTON_START: return xbox ? "Menu" : "Options";
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return xbox ? "LS" : "L3";
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return xbox ? "RS" : "R3";
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return xbox ? "LB" : "L1";
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return xbox ? "RB" : "R1";
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return "D-pad up";
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return "D-pad down";
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return "D-pad left";
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "D-pad right";
+    case SDL_GAMEPAD_BUTTON_TOUCHPAD: return "Touchpad";
+    case SDL_GAMEPAD_BUTTON_MISC1: return xbox ? "Share" : "Microphone";
+    default: return nullptr;
+    }
 }
 
 } // namespace
@@ -103,10 +134,73 @@ void SetKey(trg::SettingsStore& settings, SosKeyAction action, int scancode) {
     }
 }
 
+int SavedSkipDialogueButton(const trg::SettingsStore& settings) {
+    const int saved = sos_pad_button_from_name(settings.Get(SOS_SKIP_DIALOGUE_BUTTON_KEY).c_str());
+    return saved >= 0 ? saved : sos_pad_button_from_name(SOS_SKIP_DIALOGUE_BUTTON_DEFAULT);
+}
+
+void SetSkipDialogueButton(trg::SettingsStore& settings, int button) {
+    char name[32];
+    if (sos_pad_button_name(button, name, sizeof(name))[0]) {
+        settings.Set(SOS_SKIP_DIALOGUE_BUTTON_KEY, name);
+    }
+}
+
+std::string ControllerButtonDisplayName(int button, int prompt_style) {
+    const char* const playstation = ButtonPart(button, false);
+    const char* const xbox = ButtonPart(button, true);
+    if (prompt_style == SOS_PROMPTS_PLAYSTATION && playstation) {
+        return Tr(playstation);
+    }
+    if (prompt_style == SOS_PROMPTS_XBOX && xbox) {
+        return Tr(xbox);
+    }
+    if (playstation && xbox && prompt_style == SOS_PROMPTS_AUTOMATIC) {
+        const std::string first = Tr(xbox);
+        const std::string second = Tr(playstation);
+        return first == second ? first : first + " / " + second;
+    }
+    char name[32];
+    if (button < 0 || !sos_pad_button_name(button, name, sizeof(name))[0]) {
+        return {};
+    }
+    return Tr(name);
+}
+
+const char* PortHotkeyConflict(const trg::SettingsStore& settings, SosKeyAction action, int scancode) {
+    if (action < SOS_KEY_FIRST_HOTKEY) {
+        return nullptr;
+    }
+    for (int other = SOS_KEY_FIRST_HOTKEY; other < SOS_KEY_COUNT; ++other) {
+        if (other != action && SavedKey(settings, static_cast<SosKeyAction>(other)) == scancode) {
+            return sos_key_actions[other].label;
+        }
+    }
+    return nullptr;
+}
+
+std::string CheatsMenuHelp(std::string help, const std::string& key) {
+    if (!key.empty()) {
+        if (const size_t at = help.find("F10"); at != std::string::npos) {
+            help.replace(at, 3, key);
+        }
+    }
+    return help;
+}
+
+std::string SkipDialogueHelp(const trg::SettingsStore& settings, int prompt_style) {
+    const std::string key = KeyDisplayName(SavedKey(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE));
+    const std::string button = ControllerButtonDisplayName(SavedSkipDialogueButton(settings), prompt_style);
+    char text[320];
+    std::snprintf(text, sizeof(text), Tr(kSkipDialogueHelp), key.c_str(), button.c_str());
+    return text;
+}
+
 void ResetKeys(trg::SettingsStore& settings) {
     for (int action = 0; action < SOS_KEY_COUNT; ++action) {
         settings.Set(sos_key_actions[action].ini_key, DefaultKeyName(static_cast<SosKeyAction>(action)));
     }
+    settings.Set(SOS_SKIP_DIALOGUE_BUTTON_KEY, DefaultButtonName());
 }
 
 } // namespace sos

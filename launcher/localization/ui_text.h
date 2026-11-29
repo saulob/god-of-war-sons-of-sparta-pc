@@ -8,7 +8,11 @@ namespace sos {
 
 inline constexpr char kSkipDialogueLabel[] = "Skip Dialogue";
 inline constexpr char kSkipDialogueHelp[] =
-    "Press the confirm button to skip spoken dialogue and fast-forward supported cutscenes";
+    "Press %s or %s to skip spoken dialogue and fast-forward supported cutscenes. Customize shortcuts under Controls > "
+    "Port hotkeys";
+inline constexpr char kSkipDialogueButtonLabel[] = "Skip Dialogue (controller)";
+inline constexpr char kPressButtonHelp[] = "Press a button...  (Back cancels)";
+inline constexpr char kHotkeyTakenHelp[] = "%s is already the %s hotkey. Choose another key.";
 
 inline constexpr char kRevealFullMapLabel[] = "Reveal Full Map";
 inline constexpr char kRevealFullMapHelp[] =

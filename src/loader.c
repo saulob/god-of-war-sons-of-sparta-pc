@@ -1381,7 +1381,7 @@ int main(int argc, char **argv) {
     } else {
         const SosSkipDialogueInstall dialogue = sos_skip_dialogue_install(image, size, prompt_key,
             image + round_page(size) + dialogue_stub_offset, dialogue_stub_bytes, 1);
-        if (dialogue.dialogue_hooks) runtime_pad_set_confirm_observer(sos_skip_dialogue_confirm);
+        if (dialogue.dialogue_hooks) runtime_pad_set_skip_dialogue_observer(sos_skip_dialogue_input);
         printf("Skip Dialogue: %s (%s, %u hooks)\n", dialogue.dialogue_status, prompt_key, dialogue.dialogue_hooks);
         printf("Cutscene Fast Forward: %s (%u hooks)\n", dialogue.scene_status, dialogue.scene_hooks);
     }

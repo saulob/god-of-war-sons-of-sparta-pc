@@ -22,6 +22,7 @@
 #include "header_art.h"
 #include "localization/ui_text.h"
 #include "options.h"
+#include "pad_capture.h"
 #include "page_icons.h"
 #include "settings.h"
 #include "sos_cheats.h"
@@ -509,6 +510,7 @@ void TestSettings() {
     for (const SosKeyInfo& action : sos_key_actions) {
         Check(managed.count(action.ini_key) == 1, std::string("managed key binding: ") + action.ini_key);
     }
+    Check(managed.count(SOS_SKIP_DIALOGUE_BUTTON_KEY) == 1, "managed Skip Dialogue controller button");
     Check(managed.count("asian_menu_buttons") == 0 && managed.count("local_coop") == 0, "no Asian Menu Buttons or co-op setting");
     for (const std::string& key : managed) {
         Check(key.find("online") == std::string::npos && key.find("lobby") == std::string::npos, "no online setting: " + key);
@@ -525,12 +527,138 @@ void TestSettings() {
         SetKey(settings, SOS_KEY_SQUARE, SDL_SCANCODE_ESCAPE);
         Check(SavedKey(settings, SOS_KEY_SQUARE) == sos_key_actions[SOS_KEY_SQUARE].default_scancode,
               "Escape cannot be bound");
+        Check(sos_key_actions[SOS_KEY_HOTKEY_CHEATS_MENU].default_scancode == SDL_SCANCODE_F10,
+              "the Cheats menu hotkey defaults to F10");
+        Check(sos_key_actions[SOS_KEY_HOTKEY_WINDOW_MODE].default_scancode == SDL_SCANCODE_F11,
+              "window mode hotkey is F11");
+        Check(sos_key_actions[SOS_KEY_HOTKEY_SKIP_DIALOGUE].default_scancode == SDL_SCANCODE_G,
+              "Skip Dialogue defaults to G: Tab is the touchpad and F is R2");
+        Check(sos_key_actions[SOS_KEY_TOUCHPAD_LEFT].default_scancode == SDL_SCANCODE_TAB &&
+                  sos_key_actions[SOS_KEY_R2].default_scancode == SDL_SCANCODE_F,
+              "Tab and F keep their own controls");
+        Check(SavedSkipDialogueButton(settings) == SDL_GAMEPAD_BUTTON_NORTH,
+              "Skip Dialogue defaults to the north button (Y / Triangle / Nintendo X)");
+        Check(IsValidSetting(SOS_SKIP_DIALOGUE_BUTTON_KEY, "west") &&
+                  !IsValidSetting(SOS_SKIP_DIALOGUE_BUTTON_KEY, "banana"),
+              "a saved controller button is a known SDL gamepad button");
+        Check(PortHotkeyConflict(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE, SDL_SCANCODE_F10) != nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE, SDL_SCANCODE_G) == nullptr,
+              "the port hotkeys refuse each other's keys");
+        SetSkipDialogueButton(settings, SDL_GAMEPAD_BUTTON_WEST);
+        Check(SavedSkipDialogueButton(settings) == SDL_GAMEPAD_BUTTON_WEST, "a rebound controller button is saved");
+        SetKey(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE, SDL_SCANCODE_F8);
+        Check(SavedKey(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE) == SDL_SCANCODE_F8, "the Skip Dialogue key is rebindable");
+        settings.SetBool(kSkipDialogueKey, true);
         ResetKeys(settings);
         Check(SavedKey(settings, action) == sos_key_actions[action].default_scancode, "keys reset to their defaults");
+        for (int hotkey = SOS_KEY_FIRST_HOTKEY; hotkey < SOS_KEY_COUNT; ++hotkey) {
+            Check(SavedKey(settings, static_cast<SosKeyAction>(hotkey)) ==
+                      sos_key_actions[hotkey].default_scancode,
+                  std::string("Reset Keys restores the port hotkey ") + sos_key_actions[hotkey].ini_key);
+        }
+        Check(SavedKey(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE) == SDL_SCANCODE_G &&
+                  SavedSkipDialogueButton(settings) == SDL_GAMEPAD_BUTTON_NORTH,
+              "Reset Keys restores both Skip Dialogue shortcuts");
+        Check(settings.GetBool(kSkipDialogueKey, false), "Reset Keys leaves Skip Dialogue On");
+        settings.SetBool(kSkipDialogueKey, false);
         Check(settings.Get(kDisplayModeKey, "windowed") == "windowed", "key reset touches nothing else");
         Check(KeyDisplayName(SDL_SCANCODE_RETURN) == "Enter", "Enter is shown as Enter");
         Check(KeyDisplayName(SDL_SCANCODE_ESCAPE).empty(), "Escape has no key name");
-        Check(sos_key_actions[SOS_KEY_HOTKEY_WINDOW_MODE].default_scancode == SDL_SCANCODE_F11, "window mode hotkey is F11");
+    }
+
+    {
+        const fs::path legacy = folder / "legacy" / "sons_of_sparta.ini";
+        std::error_code ec;
+        fs::create_directories(legacy.parent_path(), ec);
+        std::ofstream(legacy) << "hotkey_window_mode = f11\n";
+        const LauncherSettings settings(legacy);
+        Check(SavedKey(settings, SOS_KEY_HOTKEY_CHEATS_MENU) == SDL_SCANCODE_F10 &&
+                  SavedKey(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE) == SDL_SCANCODE_G &&
+                  SavedSkipDialogueButton(settings) == SDL_GAMEPAD_BUTTON_NORTH,
+              "an older settings file without the new shortcuts uses their defaults");
+        Check(SkipDialogueHelp(settings, SOS_PROMPTS_AUTOMATIC) ==
+                  "Press G or Y / Triangle to skip spoken dialogue and fast-forward supported cutscenes. Customize "
+                  "shortcuts under Controls > Port hotkeys",
+              "the Skip Dialogue help names the defaults");
+    }
+    {
+        const fs::path saved = folder / "saved" / "sons_of_sparta.ini";
+        std::error_code ec;
+        fs::create_directories(saved.parent_path(), ec);
+        std::ofstream(saved) << "hotkey_skip_dialogue = f8\ngamepad_skip_dialogue = west\n";
+        SosKeyMap map;
+        sos_keys_load(Utf8(saved).c_str(), &map);
+        Check(map.scancode[SOS_KEY_HOTKEY_SKIP_DIALOGUE] == SDL_SCANCODE_F8 &&
+                  map.skip_dialogue_button == SDL_GAMEPAD_BUTTON_WEST,
+              "the runtime reads saved Skip Dialogue shortcuts");
+        const LauncherSettings settings(saved);
+        Check(SavedKey(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE) == SDL_SCANCODE_F8 &&
+                  SavedSkipDialogueButton(settings) == SDL_GAMEPAD_BUTTON_WEST,
+              "the launcher reads saved Skip Dialogue shortcuts");
+    }
+    {
+        const fs::path invalid = folder / "invalid" / "sons_of_sparta.ini";
+        std::error_code ec;
+        fs::create_directories(invalid.parent_path(), ec);
+        std::ofstream(invalid) << "hotkey_skip_dialogue = banana\ngamepad_skip_dialogue = banana\n";
+        SosKeyMap map;
+        sos_keys_load(Utf8(invalid).c_str(), &map);
+        Check(map.scancode[SOS_KEY_HOTKEY_SKIP_DIALOGUE] == SDL_SCANCODE_G &&
+                  map.skip_dialogue_button == SDL_GAMEPAD_BUTTON_NORTH,
+              "the runtime returns invalid Skip Dialogue shortcuts to their defaults");
+        const LauncherSettings settings(invalid);
+        Check(IsValidSetting(SOS_SKIP_DIALOGUE_BUTTON_KEY, "banana") == false &&
+                  SavedKey(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE) == SDL_SCANCODE_G &&
+                  SavedSkipDialogueButton(settings) == SDL_GAMEPAD_BUTTON_NORTH,
+              "the launcher returns invalid Skip Dialogue shortcuts to their defaults");
+    }
+    {
+        LauncherSettings settings(file);
+        SetKey(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE, SDL_SCANCODE_F8);
+        SetSkipDialogueButton(settings, SDL_GAMEPAD_BUTTON_EAST);
+        Check(SkipDialogueHelp(settings, SOS_PROMPTS_XBOX) ==
+                  "Press F8 or B to skip spoken dialogue and fast-forward supported cutscenes. Customize shortcuts under "
+                  "Controls > Port hotkeys",
+              "the Skip Dialogue help follows the saved shortcuts and the Xbox prompts");
+        Check(SkipDialogueHelp(settings, SOS_PROMPTS_PLAYSTATION) ==
+                  "Press F8 or Circle to skip spoken dialogue and fast-forward supported cutscenes. Customize shortcuts "
+                  "under Controls > Port hotkeys",
+              "the Skip Dialogue help follows the PlayStation prompts");
+        Check(ControllerButtonDisplayName(SDL_GAMEPAD_BUTTON_NORTH, SOS_PROMPTS_XBOX) == "Y" &&
+                  ControllerButtonDisplayName(SDL_GAMEPAD_BUTTON_NORTH, SOS_PROMPTS_PLAYSTATION) == "Triangle" &&
+                  ControllerButtonDisplayName(SDL_GAMEPAD_BUTTON_NORTH, SOS_PROMPTS_AUTOMATIC) == "Y / Triangle",
+              "one physical button, shown as Y, Triangle or both by prompt style");
+        Check(CheatsMenuHelp("Press F10 while playing.", "F8") == "Press F8 while playing.",
+              "the cheats help follows the Cheats menu hotkey");
+    }
+
+    {
+        PadCapture capture;
+        constexpr uint32_t south = 1u << SDL_GAMEPAD_BUTTON_SOUTH;
+        constexpr uint32_t north = 1u << SDL_GAMEPAD_BUTTON_NORTH;
+        Check(!capture.Active(), "no controller capture before it starts");
+        capture.Begin(south, 10);
+        Check(capture.Step(south, south, 10, false) < 0 && capture.Active(),
+              "the frame that starts the capture accepts no button");
+        Check(capture.Step(south, south, 11, false) < 0 && capture.Active(),
+              "the button that started the capture stays ignored while held");
+        Check(capture.Step(0, 0, 12, false) < 0 && capture.Active(), "releasing the starting button keeps waiting");
+        Check(capture.Step(0, south, 13, false) == SDL_GAMEPAD_BUTTON_SOUTH && !capture.Active(),
+              "releasing and pressing A binds A");
+        capture.Begin(south, 20);
+        Check(capture.Step(south, north, 21, false) == SDL_GAMEPAD_BUTTON_NORTH,
+              "another button pressed while A is held is captured");
+        capture.Begin(0, 30);
+        Check(capture.Step(0, north, 31, true) < 0 && !capture.Active(), "cancelling ends the capture");
+        capture.Begin(0, 40);
+        Check(capture.Step(0, north, 40, false) < 0 && capture.Active(), "the starting frame accepts nothing");
+        Check(capture.Step(0, north, 41, false) == SDL_GAMEPAD_BUTTON_NORTH, "the next button is captured");
+        LauncherSettings keep(file);
+        SetSkipDialogueButton(keep, SDL_GAMEPAD_BUTTON_WEST);
+        capture.Begin(0, 50);
+        capture.Step(0, north, 51, true);
+        Check(SavedSkipDialogueButton(keep) == SDL_GAMEPAD_BUTTON_WEST,
+              "cancelling the capture keeps the previous controller button");
     }
 
     Check(sos_detailed_logging(Utf8(file).c_str()) == 1, "detailed logging defaults on");
@@ -612,17 +740,28 @@ void TestSettings() {
         settings.ResetToDefaults();
         Check(settings.Get(kSkipDialogueKey) == "0" && settings.Save() && !sos_skip_dialogue_from_file(Utf8(file).c_str()),
               "reset persists Skip Dialogue Off after it was On");
+        LauncherSettings reset(file);
+        Check(reset.Get(SOS_SKIP_DIALOGUE_BUTTON_KEY) == SOS_SKIP_DIALOGUE_BUTTON_DEFAULT &&
+                  SavedKey(reset, SOS_KEY_HOTKEY_SKIP_DIALOGUE) == SDL_SCANCODE_G,
+              "Reset to Default restores the Skip Dialogue shortcuts");
     }
     SetUiLocale("en", "US");
     Check(std::string(Tr(kSkipDialogueLabel)) == "Skip Dialogue" &&
           std::string(Tr(kSkipDialogueHelp)) ==
-              "Press the confirm button to skip spoken dialogue and fast-forward supported cutscenes",
+              "Press %s or %s to skip spoken dialogue and fast-forward supported cutscenes. Customize shortcuts under "
+              "Controls > Port hotkeys",
           "Skip Dialogue uses the English Gameplay copy");
     SetUiLocale("pt", "BR");
     Check(std::string(Tr(kSkipDialogueLabel)) == "Pular diálogos" &&
           std::string(Tr(kSkipDialogueHelp)) ==
-              "Pressione o botão de confirmação para pular falas e acelerar cenas cinematográficas compatíveis",
+              "Pressione %s ou %s para pular diálogos falados e acelerar cenas compatíveis. Personalize os atalhos em "
+              "Controles > Atalhos do port",
           "Skip Dialogue uses the Brazilian Portuguese Gameplay copy");
+    Check(ControllerButtonDisplayName(SDL_GAMEPAD_BUTTON_NORTH, SOS_PROMPTS_AUTOMATIC) == "Y / Triângulo" &&
+              SkipDialogueHelp(LauncherSettings(file), SOS_PROMPTS_AUTOMATIC) ==
+                  "Pressione G ou Y / Triângulo para pular diálogos falados e acelerar cenas compatíveis. Personalize os "
+                  "atalhos em Controles > Atalhos do port",
+          "the Brazilian Portuguese help names the configured shortcuts");
     SetUiLocale("en", "US");
     for (const auto& build : SupportedBuilds()) {
         if (!build.consolidated) continue;
@@ -784,6 +923,11 @@ void TestLauncherSource() {
                               "\"Controller\"", "\"Keyboard\""}) {
         has(label, std::string("Controls page ") + label);
     }
+    has("SkipDialogueHelp(settings_, PromptStyle())", "the Gameplay description names the saved Skip Dialogue shortcuts");
+    has("ControllerButtonRow(ui)", "Port hotkeys lists the Skip Dialogue controller button");
+    has("action == SOS_KEY_HOTKEY_SKIP_DIALOGUE", "the controller button follows Window mode in Port hotkeys");
+    has("PortHotkeyConflict(settings_, action, scancode)", "the port hotkeys refuse each other's keys");
+    has("CheatsMenuHelp(Tr(cheats::kLauncherHelp), menu_key)", "the Cheats page names the saved Cheats menu key");
     for (const char* label : {"ui.SponsorCard", "\"Game files\"", "\"Saves and settings\"", "\"Settings file\"", "\"Show settings file\"",
                               "\"Reset settings\"", "\"Reset all settings\"", "\"Diagnostics\"", "\"Detailed logging\"",
                               "\"Logs folder\"", "{\"Port version\"", "{\"Game\"", "{\"Renderer\"", "{\"Platform\"",

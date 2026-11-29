@@ -1,10 +1,11 @@
 # Headless test of the pad the game reads, and of the controller kind it publishes for the prompts: the real src/runtime_pad.c on a fake SDL gamepad (Xbox A, B, X, Y, bumpers, Start, Back,
 # stick clicks, d-pad, sticks and triggers; pressed, held and released states; any number of reads a frame at 30 to 240 Hz; Back as the
-# Touchpad on every pad but the DualShock 4 and DualSense, with SOS_PAD_MAP precedence), and
+# Touchpad on every pad but the DualShock 4 and DualSense, with SOS_PAD_MAP precedence), the Skip Dialogue hotkeys (its own
+# keyboard key and controller button, never A/Cross, blocked by focus, the Cheats menu and its release gate), and
 # the same transcript from the baseline commit's runtime_pad.c, which must match line by line. No window, controller or audio
 # device is touched.
 [CmdletBinding()]
-param([switch]$ConfirmOnly)
+param([switch]$SkipHotkeysOnly)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -27,10 +28,10 @@ function Build-Pad([string]$Source, [string]$Output, [string[]]$Define = @()) {
 }
 
 $result = 0
-if ($ConfirmOnly) {
+if ($SkipHotkeysOnly) {
     try {
-        $exe = Join-Path $temp 'pad_confirm.exe'
-        Build-Pad (Join-Path $root 'src\runtime_pad.c') $exe @('-DPAD_CONFIRM_TEST')
+        $exe = Join-Path $temp 'pad_skip.exe'
+        Build-Pad (Join-Path $root 'src\runtime_pad.c') $exe @('-DPAD_SKIP_TEST')
         & $exe
         $result = $LASTEXITCODE
     } finally {

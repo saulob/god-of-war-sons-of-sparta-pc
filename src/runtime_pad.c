@@ -213,7 +213,7 @@ static ButtonMap pad_map={{
 /* Back is Share/Create on a DualShock 4 or DualSense, which have a real touchpad; elsewhere it is View/Select. */
 static bool back_is_touchpad=true;
 static ButtonMap key_map;
-static SosKeyMap keys;
+static SosKeyMap keys={.skip_dialogue_button=SDL_GAMEPAD_BUTTON_INVALID};
 void runtime_pad_set_settings(const char *settings_file) { snprintf(keys_file,sizeof(keys_file),"%s",settings_file ? settings_file : ""); }
 
 static const struct { SosKeyAction action; uint32_t ps; } key_buttons[]={
@@ -504,6 +504,18 @@ static uint32_t list_buttons(void) {
     pthread_mutex_unlock(&lock);
     return buttons;
 }
+/* Skip Dialogue's own key and button, read before the game's PS4 mapping. A key shared with a menu belongs to the menu. */
+static int skip_dialogue_held(void) {
+    const int key=keys.scancode[SOS_KEY_HOTKEY_SKIP_DIALOGUE];
+    const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
+    if (k && key>SDL_SCANCODE_UNKNOWN && key!=keys.scancode[SOS_KEY_HOTKEY_CHEATS_MENU] &&
+        key!=keys.scancode[SOS_KEY_HOTKEY_WINDOW_MODE] && k[key]) return 1;
+    SDL_Gamepad *g=slots[0].gamepad;
+    return g && keys.skip_dialogue_button>SDL_GAMEPAD_BUTTON_INVALID &&
+           keys.skip_dialogue_button<SDL_GAMEPAD_BUTTON_COUNT &&
+           SDL_GetGamepadButton(g,(SDL_GamepadButton)keys.skip_dialogue_button) ? 1 : 0;
+}
+
 static void sample_player1_scripts(PadData *d) {
     record_sample(d);
     read_inject();
@@ -525,7 +537,7 @@ static void sample(int slot, PadData *d) {
     if (dcpgpu_overlay_captures_input()) { s->hold_after_capture=1; return; }
     if (slot==0) sample_player1_scripts(d);
     if (s->hold_after_capture) {
-        if (d->buttons) d->buttons=0;
+        if (d->buttons || (slot==0 && skip_dialogue_held())) d->buttons=0;
         else s->hold_after_capture=0;
     }
 }
@@ -574,10 +586,10 @@ static ABI int32_t pad_open(int32_t user, int32_t type, int32_t index, const voi
     printf("Runtime: pad %d opened for user %d (%s)\n",player,user,player==1 ? "SDL gamepad or keyboard" : "SDL gamepad");
     return player;
 }
-static void (*confirm_observer)(int down, int blocked, uint64_t source);
+static void (*skip_dialogue_observer)(int down, int blocked, uint64_t source);
 
-void runtime_pad_set_confirm_observer(void (*observer)(int down, int blocked, uint64_t source)) {
-    confirm_observer=observer;
+void runtime_pad_set_skip_dialogue_observer(void (*observer)(int down, int blocked, uint64_t source)) {
+    skip_dialogue_observer=observer;
 }
 
 static ABI int32_t pad_close(int32_t handle) {
@@ -586,7 +598,7 @@ static ABI int32_t pad_close(int32_t handle) {
     pthread_mutex_lock(&lock);
     if (slots[slot].gamepad) SDL_RumbleGamepad(slots[slot].gamepad,0,0,0);
     slots[slot].opened=false;
-    if (slot==0 && confirm_observer) confirm_observer(0,1,0);
+    if (slot==0 && skip_dialogue_observer) skip_dialogue_observer(0,1,0);
     pthread_mutex_unlock(&lock);
     return 0;
 }
@@ -598,11 +610,11 @@ static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
     sample(slot,data); ++reads;
     if (slot==0) {
         trace_read(data);
-        if (confirm_observer) {
+        if (skip_dialogue_observer) {
             const uint32_t focus=dcpgpu_input_focus();
-            const int blocked=slots[0].hold_after_capture || !(focus & 1u);
+            const int blocked=slots[0].hold_after_capture || !(focus & 1u) || dcpgpu_overlay_captures_input();
             const uint32_t device=slots[0].gamepad ? SDL_GetGamepadID(slots[0].gamepad) : 0;
-            confirm_observer((data->buttons & BTN_CROSS)!=0,blocked,((uint64_t)focus << 32) | device);
+            skip_dialogue_observer(!blocked && skip_dialogue_held(),blocked,((uint64_t)focus << 32) | device);
         }
     }
     pthread_mutex_unlock(&lock);

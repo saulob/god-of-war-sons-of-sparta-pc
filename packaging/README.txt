@@ -55,9 +55,12 @@ Key Features
   normally without knockback, hit stun or knockdown; independent of God Mode),
   Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (2x/4x/6x/10x),
   Movement Speed (2x), Jump Height (2x/4x/6x) and Pass Through Gates. The
-  launcher's Cheats page saves the defaults; F10 while playing changes them for
-  that session only (not saved) and adds 1000 Blood Orbs or 10 of each upgrade
-  material
+  launcher's Cheats page saves the defaults; F10 (or the key set under
+  Controls > Port hotkeys) while playing changes them for that session only
+  (not saved) and adds 1000 Blood Orbs or 10 of each upgrade material
+- Skip Dialogue (off by default): its own keyboard key and controller button on
+  Controls > Port hotkeys (G and Y / Triangle by default), separate from the
+  confirm and jump button; the Gameplay page describes the saved shortcuts
 - Native SaveData with atomic writes and backups, plus full Trophy support
 
 Save Data & Portable Files

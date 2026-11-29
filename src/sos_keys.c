@@ -29,7 +29,22 @@ const SosKeyInfo sos_key_actions[SOS_KEY_COUNT] = {
     {"key_options", "Options (Start)", SDL_SCANCODE_RETURN},
     {"key_touchpad_left", "Touchpad left (Back)", SDL_SCANCODE_TAB},
     {"key_touchpad_right", "Touchpad right", SDL_SCANCODE_BACKSPACE},
+    {"hotkey_cheats_menu", "Cheats menu", SDL_SCANCODE_F10},
     {"hotkey_window_mode", "Window mode", SDL_SCANCODE_F11},
+    {"hotkey_skip_dialogue", "Skip Dialogue", SDL_SCANCODE_G},
+};
+
+/* SDL's own names for the buttons a shortcut may use, saved as they are so a later SDL keeps reading them. */
+static const struct { const char *name; int button; } pad_aliases[] = {
+    {"south", SDL_GAMEPAD_BUTTON_SOUTH}, {"east", SDL_GAMEPAD_BUTTON_EAST},
+    {"west", SDL_GAMEPAD_BUTTON_WEST}, {"north", SDL_GAMEPAD_BUTTON_NORTH},
+    {"back", SDL_GAMEPAD_BUTTON_BACK}, {"guide", SDL_GAMEPAD_BUTTON_GUIDE},
+    {"start", SDL_GAMEPAD_BUTTON_START},
+    {"leftstick", SDL_GAMEPAD_BUTTON_LEFT_STICK}, {"rightstick", SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+    {"leftshoulder", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER}, {"rightshoulder", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER},
+    {"dpup", SDL_GAMEPAD_BUTTON_DPAD_UP}, {"dpdown", SDL_GAMEPAD_BUTTON_DPAD_DOWN},
+    {"dpleft", SDL_GAMEPAD_BUTTON_DPAD_LEFT}, {"dpright", SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
+    {"misc1", SDL_GAMEPAD_BUTTON_MISC1}, {"touchpad", SDL_GAMEPAD_BUTTON_TOUCHPAD},
 };
 
 static const struct { const char *name; int scancode; } aliases[] = {
@@ -54,6 +69,26 @@ int sos_key_bindable(int scancode) {
     return name && *name;
 }
 
+int sos_pad_button_from_name(const char *name) {
+    if (!name || !*name) return -1;
+    for (size_t i=0;i<sizeof(pad_aliases)/sizeof(*pad_aliases);++i)
+        if (!SDL_strcasecmp(name,pad_aliases[i].name)) return pad_aliases[i].button;
+    const int button=(int)SDL_GetGamepadButtonFromString(name);
+    return button>SDL_GAMEPAD_BUTTON_INVALID && button<SDL_GAMEPAD_BUTTON_COUNT ? button : -1;
+}
+
+const char *sos_pad_button_name(int button, char *buffer, size_t size) {
+    if (!buffer) return buffer;
+    if (size) buffer[0]=0;
+    if (!size || button<=SDL_GAMEPAD_BUTTON_INVALID || button>=SDL_GAMEPAD_BUTTON_COUNT) return buffer;
+    for (size_t i=0;i<sizeof(pad_aliases)/sizeof(*pad_aliases);++i) {
+        if (pad_aliases[i].button==button) { SDL_strlcpy(buffer,pad_aliases[i].name,size); return buffer; }
+    }
+    const char *name=SDL_GetGamepadStringForButton((SDL_GamepadButton)button);
+    SDL_strlcpy(buffer,name ? name : "",size);
+    return buffer;
+}
+
 int sos_key_from_name(const char *name) {
     if (!name || !*name) return 0;
     int scancode=SDL_SCANCODE_UNKNOWN;
@@ -75,9 +110,16 @@ const char *sos_key_name(int scancode, char *buffer, size_t size) {
 
 void sos_keys_defaults(SosKeyMap *map) {
     for (int i=0;i<SOS_KEY_COUNT;++i) map->scancode[i]=sos_key_actions[i].default_scancode;
+    map->skip_dialogue_button=sos_pad_button_from_name(SOS_SKIP_DIALOGUE_BUTTON_DEFAULT);
 }
 
 int sos_keys_apply(SosKeyMap *map, const char *ini_key, const char *value) {
+    if (!strcmp(ini_key,SOS_SKIP_DIALOGUE_BUTTON_KEY)) {
+        const int button=sos_pad_button_from_name(value);
+        if (button<0) return 0;
+        map->skip_dialogue_button=button;
+        return 1;
+    }
     for (int i=0;i<SOS_KEY_COUNT;++i) {
         if (strcmp(ini_key,sos_key_actions[i].ini_key)) continue;
         const int scancode=sos_key_from_name(value);

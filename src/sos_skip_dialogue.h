@@ -12,6 +12,6 @@ typedef struct {
 
 SosSkipDialogueInstall sos_skip_dialogue_install(uint8_t *image, uint64_t size, const char *key,
                                                   uint8_t *stubs, size_t capacity, int enabled);
-void sos_skip_dialogue_confirm(int down, int blocked, uint64_t source);
+void sos_skip_dialogue_input(int down, int blocked, uint64_t source);
 
 #endif

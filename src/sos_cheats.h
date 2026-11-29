@@ -1,4 +1,4 @@
-// The cheats: one list for the launcher page, the F10 menu and the saved settings, the session layer the menu changes,
+// The cheats: one list for the launcher page, the Cheats menu and the saved settings, the session layer the menu changes,
 // and the rules the game hooks apply. Logic only: no game memory, no window.
 #pragma once
 
@@ -195,7 +195,7 @@ constexpr Saved ParseSaved(std::string_view text) {
     return saved;
 }
 
-// What the F10 menu changed this session, kept as a difference from the saved value: the saved value is never altered,
+// What the Cheats menu changed this session, kept as a difference from the saved value: the saved value is never altered,
 // and a cheat changed back follows the launcher again.
 class Session {
 public:

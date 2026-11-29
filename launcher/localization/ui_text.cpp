@@ -11,7 +11,12 @@ const char* Translation(std::string_view text) {
     if (!brazilian_portuguese.load(std::memory_order_relaxed)) return nullptr;
     if (text == kSkipDialogueLabel) return "Pular diálogos";
     if (text == kSkipDialogueHelp)
-        return "Pressione o botão de confirmação para pular falas e acelerar cenas cinematográficas compatíveis";
+        return "Pressione %s ou %s para pular diálogos falados e acelerar cenas compatíveis. Personalize os atalhos em "
+               "Controles > Atalhos do port";
+    if (text == kSkipDialogueButtonLabel) return "Pular diálogos (controle)";
+    if (text == kPressButtonHelp) return "Pressione um botão...  (Voltar cancela)";
+    if (text == kHotkeyTakenHelp) return "%s já é o atalho de %s. Escolha outra tecla.";
+    if (text == "Triangle") return "Triângulo";
     if (text == kRevealFullMapLabel) return "Revelar mapa completo";
     if (text == kRevealFullMapHelp)
         return "Revela áreas não exploradas e marcadores do mapa, incluindo pontos de salvamento e templos, sem alterar seu progresso de exploração";

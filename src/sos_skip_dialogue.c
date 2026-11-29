@@ -182,7 +182,7 @@ static bool string_matches(uintptr_t string, const char *text, bool exact) {
     return false;
 }
 
-void sos_skip_dialogue_confirm(int down, int blocked, uint64_t source) {
+void sos_skip_dialogue_input(int down, int blocked, uint64_t source) {
     const bool changed = input.sampled && source != input.source;
     input.source = source;
     input.sampled = true;

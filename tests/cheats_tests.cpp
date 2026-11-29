@@ -294,6 +294,9 @@ void TestMenu() {
     Check(cheats::TogglePress(false, true, false) == cheats::ToggleAction::Close, "F10 closes");
     Check(cheats::TogglePress(true, false, false) == cheats::ToggleAction::None, "a held F10 does nothing");
     Check(cheats::TogglePress(false, false, true) == cheats::ToggleAction::None, "F10 does not open over a loading screen");
+    Check(cheats::MenuCloseHint("F10") == "F10, Esc or B Close" && cheats::MenuCloseHint("F8") == "F8, Esc or B Close" &&
+              cheats::MenuCloseHint("") == "Esc or B Close",
+          "the close hint names the saved Cheats menu key");
     cheats::CloseGate gate;
     gate.Request();
     Check(!gate.Step(true, 0.0) && !gate.Step(true, 0.5), "closing waits while a menu key is held");

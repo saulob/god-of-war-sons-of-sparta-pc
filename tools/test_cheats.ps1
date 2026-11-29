@@ -50,6 +50,7 @@ function Get-ContractFailures([hashtable]$Text) {
     if ($overlay -notmatch 'if \(!cheat_open \|\| event\.key\.scancode == DcpSettings::Get\(\)\.window_mode_key\) \{\s*return false;') { $failures.Add('F11 still reaches the window while the menu is open') }
     if ($overlay -notmatch 'event\.key\.key == SDLK_ESCAPE && down && !event\.key\.repeat\) \{\s*menu_close\.Request\(\);') { $failures.Add('Escape closes the menu') }
     if ($overlay -notmatch 'menu_close\.Step\(menu_pressed\.any\(\)') { $failures.Add('closing waits until the keys pressed in the menu are released') }
+    if ($overlay -notmatch 'sos::cheats::MenuCloseHint\(KeyLabel\(DcpSettings::Get\(\)\.menu_key\)\)') { $failures.Add('the close hint names the saved Cheats menu key') }
     if ($overlay -notmatch 'runtime_cheats_frame\(\);\s*return Visible\(\);') { $failures.Add('an item action no player takes is given up on every presented frame') }
     if ($overlay -match 'ActivateCheatRow[\s\S]*?(get_game_object|is_player|wallet_add)') { $failures.Add('the window thread calls no game function') }
     $pad = $Text['pad']
@@ -73,6 +74,7 @@ function Get-ContractFailures([hashtable]$Text) {
         $last = $at
     }
     if ($page -match 'ui\.(Toggle|Combo)\(|Blood Orbs|Upgrade Materials') { $failures.Add('the item actions are not saved launcher settings') }
+    if ($launcher -notmatch 'CheatsMenuHelp\(Tr\(cheats::kLauncherHelp\), menu_key\)') { $failures.Add('the Cheats page names the saved Cheats menu key') }
     if ($Text['options'] -notmatch 'PageId::kGameplay, PageId::kCheats,') { $failures.Add('the Cheats page follows Gameplay in the sidebar') }
     if ($Text['icons'] -notmatch '\{PageId::kCheats, "cheats\.svg"') { $failures.Add('the Cheats page has its sidebar icon') }
     $settings = $Text['settings']
@@ -174,6 +176,7 @@ try {
         @{ Key = 'settings'; Old = '{cheats::kToggles[0].key, "0"}'; New = '{cheats::kToggles[0].key, "1"}'; What = 'God Mode saved On by default' }
         @{ Key = 'overlay'; Old = '            pad_state.Button(event.gbutton.which, bit, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);'+"`n        }`n        return cheat_open;"; New = '            pad_state.Button(event.gbutton.which, bit, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);'+"`n        }`n        return false;"; What = 'controller input leaks to the game while the menu is open' }
         @{ Key = 'overlay'; Old = 'MenuTop(margin, fps_shown, fps_shown ? FpsBox() : sos::cheats::Box{}'; New = 'MenuTop(margin, false, sos::cheats::Box{}'; What = 'the overlay ignores a shown frame counter' }
+        @{ Key = 'overlay'; Old = 'sos::cheats::MenuCloseHint(KeyLabel(DcpSettings::Get().menu_key))'; New = '"F10, Esc or B Close"'; What = 'the close hint names a fixed key' }
         @{ Key = 'model'; Old = '{Toggle::SuperArmor, "cheat_super_armor"'; New = '{Toggle::SuperArmor, "cheat_god_mode"'; What = 'Super Armor shares God Mode''s saved key' }
         @{ Key = 'menu'; Old = '    ToggleRow(Toggle::SuperArmor),'; New = '    HeadingRow("Super Armor"),'; What = 'Super Armor is not a toggle in the F10 menu' }
         @{ Key = 'model'; Old = '{Toggle::PassThroughGates, "cheat_pass_through_gates"'; New = '{Toggle::PassThroughGates, "cheat_god_mode"'; What = 'Pass Through Gates shares God Mode''s saved key' }

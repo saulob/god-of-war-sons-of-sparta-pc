@@ -1,10 +1,12 @@
-// The F10 cheat menu's model: its rows in order, what each row says, and how the selection moves past the headings.
+// The Cheats menu's model: its rows in order, what each row says, and how the selection moves past the headings.
 #pragma once
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <string>
+#include <string_view>
 
 #include "runtime_cheats.h"
 #include "sos_cheats.h"
@@ -13,8 +15,12 @@
 namespace sos::cheats {
 
 inline constexpr char kMenuTitle[] = "CHEATS";
-inline constexpr char kMenuCloseHint[] = "F10, Esc or B Close";
 inline constexpr char kMenuNote[] = "This session only, not saved";
+
+// "F10, Esc or B Close", with the key the launcher saved for the menu.
+inline std::string MenuCloseHint(std::string_view key) {
+    return key.empty() ? std::string("Esc or B Close") : std::string(key) + ", Esc or B Close";
+}
 
 enum class RowKind { Heading, Toggle, Multiplier, Action };
 
@@ -169,7 +175,7 @@ private:
     uint32_t latched_ = 0;
 };
 
-// F10: a held key repeats and only the first press counts; the menu never opens over a loading screen.
+// The menu key: a held key repeats and only the first press counts; the menu never opens over a loading screen.
 using menu::CloseGate;
 using menu::NavStep;
 using menu::PadNav;
