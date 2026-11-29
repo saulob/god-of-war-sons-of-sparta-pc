@@ -321,13 +321,31 @@ void BlitHelper::CreateColorToMSDepthPipeline(const MsPipelineKey& key) {
         .stencilAttachmentFormat = vk::Format::eUndefined,
     };
 
+    vk::RenderPass classic_pass;
+    if (instance.UsesClassicRenderPass()) {
+        Vulkan::GpuCompat::ClassicPass pass{};
+        pass.depth_stencil = {
+            .format = u32(key.attachment_format),
+            .samples = u32(ToSampleCount(key.num_samples, instance.GetDepthSampleCounts())),
+            .layout = Vulkan::GpuCompat::DepthStencilAttachmentOptimal,
+            .load = Vulkan::GpuCompat::LoadOp::Load,
+            .store = Vulkan::GpuCompat::StoreOp::Store,
+            .stencil_layout = Vulkan::GpuCompat::DepthStencilAttachmentOptimal,
+            .stencil_load = Vulkan::GpuCompat::LoadOp::DontCare,
+            .stencil_store = Vulkan::GpuCompat::StoreOp::DontCare,
+            .depth_aspect = true,
+        };
+        classic_pass =
+            instance.GetClassicRenderPass(Vulkan::GpuCompat::ClassicPassCompatibleOnly(pass));
+    }
+
     const vk::PipelineColorBlendStateCreateInfo color_blending{};
     const vk::PipelineViewportStateCreateInfo viewport_info{};
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info{};
     const vk::PipelineRasterizationStateCreateInfo raster_state{.lineWidth = 1.f};
 
     const vk::GraphicsPipelineCreateInfo pipeline_info = {
-        .pNext = &pipeline_rendering_ci,
+        .pNext = classic_pass ? nullptr : &pipeline_rendering_ci,
         .stageCount = static_cast<u32>(shader_stages.size()),
         .pStages = shader_stages.data(),
         .pVertexInputState = &vertex_input_info,
@@ -339,6 +357,7 @@ void BlitHelper::CreateColorToMSDepthPipeline(const MsPipelineKey& key) {
         .pColorBlendState = &color_blending,
         .pDynamicState = &dynamic_info,
         .layout = *single_texture_pl_layout,
+        .renderPass = classic_pass,
     };
 
     auto [pipeline_result, pipeline] =
@@ -394,6 +413,21 @@ void BlitHelper::CreateMsCopyPipeline(const MsPipelineKey& key) {
         .stencilAttachmentFormat = vk::Format::eUndefined,
     };
 
+    vk::RenderPass classic_pass;
+    if (instance.UsesClassicRenderPass()) {
+        Vulkan::GpuCompat::ClassicPass pass{};
+        pass.color_count = 1;
+        pass.colors[0] = {
+            .format = u32(key.attachment_format),
+            .samples = u32(ToSampleCount(key.num_samples, instance.GetColorSampleCounts())),
+            .layout = Vulkan::GpuCompat::ColorAttachmentOptimal,
+            .load = Vulkan::GpuCompat::LoadOp::Load,
+            .store = Vulkan::GpuCompat::StoreOp::Store,
+        };
+        classic_pass =
+            instance.GetClassicRenderPass(Vulkan::GpuCompat::ClassicPassCompatibleOnly(pass));
+    }
+
     const vk::PipelineColorBlendAttachmentState attachment = {
         .blendEnable = false,
         .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
@@ -411,7 +445,7 @@ void BlitHelper::CreateMsCopyPipeline(const MsPipelineKey& key) {
     const vk::PipelineRasterizationStateCreateInfo raster_state{.lineWidth = 1.f};
 
     const vk::GraphicsPipelineCreateInfo pipeline_info = {
-        .pNext = &pipeline_rendering_ci,
+        .pNext = classic_pass ? nullptr : &pipeline_rendering_ci,
         .stageCount = static_cast<u32>(shader_stages.size()),
         .pStages = shader_stages.data(),
         .pVertexInputState = &vertex_input_info,
@@ -423,6 +457,7 @@ void BlitHelper::CreateMsCopyPipeline(const MsPipelineKey& key) {
         .pColorBlendState = &color_blending,
         .pDynamicState = &dynamic_info,
         .layout = *single_texture_pl_layout,
+        .renderPass = classic_pass,
     };
 
     auto [pipeline_result, pipeline] =

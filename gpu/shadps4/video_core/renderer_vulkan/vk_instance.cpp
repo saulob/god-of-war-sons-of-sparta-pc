@@ -17,6 +17,7 @@
 #include "common/types.h"
 #include "imgui/renderer/imgui_core.h"
 #include "dcp_graphics.h"
+#include "dcp_rendering_trace.h"
 #include "dcp_settings.h"
 #include "sdl_window.h"
 #include "startup_phase.h"
@@ -342,37 +343,88 @@ Instance::~Instance() {
     vmaDestroyAllocator(allocator);
 }
 
-vk::RenderPass Instance::GetLegacyColorPass(vk::Format format, vk::SampleCountFlagBits samples,
-                                            vk::ImageLayout layout, vk::AttachmentLoadOp load) const {
-    const auto key = std::tuple{format, samples, layout, load};
-    std::scoped_lock lock{legacy_color_pass_mutex};
-    if (const auto it = legacy_color_passes.find(key); it != legacy_color_passes.end()) {
+vk::RenderPass Instance::GetClassicRenderPass(const GpuCompat::ClassicPass& desc) const {
+    std::scoped_lock lock{classic_render_pass_mutex};
+    if (const auto it = classic_render_passes.find(desc); it != classic_render_passes.end()) {
         return *it->second;
     }
-    // The texture cache has already transitioned the view and owns the next transition.
-    const vk::AttachmentDescription attachment{
-        .format = format,
-        .samples = samples,
-        .loadOp = load,
-        .storeOp = vk::AttachmentStoreOp::eStore,
-        .stencilLoadOp = vk::AttachmentLoadOp::eDontCare,
-        .stencilStoreOp = vk::AttachmentStoreOp::eDontCare,
-        .initialLayout = layout,
-        .finalLayout = layout,
-    };
-    const vk::AttachmentReference color{.attachment = 0, .layout = layout};
-    const vk::SubpassDescription subpass{
+
+    std::array<vk::AttachmentDescription2, GpuCompat::MaxClassicColorAttachments + 1> attachments{};
+    std::array<vk::AttachmentReference2, GpuCompat::MaxClassicColorAttachments> color_refs{};
+    vk::AttachmentReference2 depth_ref{};
+    vk::AttachmentDescriptionStencilLayout stencil_layout{};
+    vk::AttachmentReferenceStencilLayout stencil_ref{};
+    const u32 color_count = std::min(desc.color_count, GpuCompat::MaxClassicColorAttachments);
+    u32 count = 0;
+    for (u32 i = 0; i < color_count; ++i) {
+        color_refs[i] = {
+            .attachment = VK_ATTACHMENT_UNUSED,
+            .layout = vk::ImageLayout::eUndefined,
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+        };
+        const auto& color = desc.colors[i];
+        if (!color.Used()) {
+            continue;
+        }
+        const auto layout = static_cast<vk::ImageLayout>(color.layout);
+        attachments[count] = {
+            .format = static_cast<vk::Format>(color.format),
+            .samples = static_cast<vk::SampleCountFlagBits>(color.samples),
+            .loadOp = static_cast<vk::AttachmentLoadOp>(color.load),
+            .storeOp = static_cast<vk::AttachmentStoreOp>(color.store),
+            .stencilLoadOp = vk::AttachmentLoadOp::eDontCare,
+            .stencilStoreOp = vk::AttachmentStoreOp::eDontCare,
+            .initialLayout = layout,
+            .finalLayout = layout,
+        };
+        color_refs[i].attachment = count++;
+        color_refs[i].layout = layout;
+    }
+
+    const auto& ds = desc.depth_stencil;
+    if (ds.Used()) {
+        const auto layout = static_cast<vk::ImageLayout>(ds.layout);
+        attachments[count] = {
+            .format = static_cast<vk::Format>(ds.format),
+            .samples = static_cast<vk::SampleCountFlagBits>(ds.samples),
+            .loadOp = static_cast<vk::AttachmentLoadOp>(ds.load),
+            .storeOp = static_cast<vk::AttachmentStoreOp>(ds.store),
+            .stencilLoadOp = static_cast<vk::AttachmentLoadOp>(ds.stencil_load),
+            .stencilStoreOp = static_cast<vk::AttachmentStoreOp>(ds.stencil_store),
+            .initialLayout = layout,
+            .finalLayout = layout,
+        };
+        vk::ImageAspectFlags aspects{};
+        if (desc.depth_aspect()) {
+            aspects |= vk::ImageAspectFlagBits::eDepth;
+        }
+        if (desc.stencil_aspect()) {
+            aspects |= vk::ImageAspectFlagBits::eStencil;
+        }
+        depth_ref = {.attachment = count, .layout = layout, .aspectMask = aspects};
+        if (desc.SeparateStencilLayout()) {
+            stencil_layout.stencilInitialLayout = static_cast<vk::ImageLayout>(ds.stencil_layout);
+            stencil_layout.stencilFinalLayout = static_cast<vk::ImageLayout>(ds.stencil_layout);
+            attachments[count].pNext = &stencil_layout;
+            stencil_ref.stencilLayout = static_cast<vk::ImageLayout>(ds.stencil_layout);
+            depth_ref.pNext = &stencil_ref;
+        }
+        ++count;
+    }
+
+    const vk::SubpassDescription2 subpass{
         .pipelineBindPoint = vk::PipelineBindPoint::eGraphics,
-        .colorAttachmentCount = 1,
-        .pColorAttachments = &color,
+        .colorAttachmentCount = color_count,
+        .pColorAttachments = color_refs.data(),
+        .pDepthStencilAttachment = ds.Used() ? &depth_ref : nullptr,
     };
-    auto pass = Check(device->createRenderPassUnique({
-        .attachmentCount = 1,
-        .pAttachments = &attachment,
+    auto pass = Check(device->createRenderPass2Unique({
+        .attachmentCount = count,
+        .pAttachments = attachments.data(),
         .subpassCount = 1,
         .pSubpasses = &subpass,
     }));
-    return *legacy_color_passes.emplace(key, std::move(pass)).first->second;
+    return *classic_render_passes.emplace(desc, std::move(pass)).first->second;
 }
 
 std::string Instance::GetDriverVersionName() {
@@ -851,15 +903,28 @@ bool Instance::CreateDevice() {
     pipeline_binaries =
         InitializePipelineBinaryCache(*device, pipeline_binaries, pipeline_binary_global_key);
 
-    legacy_color_pass = !attachment_feedback_loop && GpuCompat::NeedsLegacyColorPass(
-        GetVendorID(), GetDeviceID(), driver_id == vk::DriverId::eIntelProprietaryWindows,
-        GetDriverVersion());
+    const u32 device_id = GetDeviceID();
+    const u32 driver_version = GetDriverVersion();
+    const bool intel_windows = driver_id == vk::DriverId::eIntelProprietaryWindows;
+    classic_render_pass = GpuCompat::NeedsClassicRenderPass(GetVendorID(), device_id, intel_windows,
+                                                            driver_version);
+    if (classic_render_pass) {
+        fmt::print("GPU compatibility: Intel legacy detected, vendor={:#06x} device={:#06x} "
+                   "driver={} driver_id={}\n",
+                   GetVendorID(), device_id, GetDriverVersionName(), u32(driver_id));
+        fmt::print("GPU compatibility: Classic Render Pass enabled (legacy Intel Vulkan driver, "
+                   "driver family 101)\n");
+    } else {
+        fmt::print("GPU compatibility: Dynamic Rendering enabled, vendor={:#06x} device={:#06x} "
+                   "driver={} driver_id={}\n",
+                   GetVendorID(), device_id, GetDriverVersionName(), u32(driver_id));
+    }
+    DcpRendering::SetMode(classic_render_pass ? "classic_render_pass" : "dynamic_rendering");
     fmt::print("GPU: rendering={} device={:#06x} driver={} dynamicRendering={} synchronization2={} "
                "vertexInputDynamicState={} separateDepthStencilLayouts={} attachmentFeedbackLoop={} "
                "mixedAttachmentSamples={} sparseBuffers={} pipelineBinaries={}\n",
-               legacy_color_pass ? "legacy single-color guest passes (Intel Windows driver workaround)"
-                                 : "dynamic",
-               GetDeviceID(), GetDriverVersionName(), bool(vk13_features.dynamicRendering),
+               classic_render_pass ? "classic_render_pass" : "dynamic_rendering",
+               device_id, GetDriverVersionName(), bool(vk13_features.dynamicRendering),
                bool(vk13_features.synchronization2), vertex_input_dynamic_state,
                bool(vk12_features.separateDepthStencilLayouts), attachment_feedback_loop,
                IsMixedDepthSamplesSupported(), IsSparseBufferBindingSupported(), pipeline_binaries);

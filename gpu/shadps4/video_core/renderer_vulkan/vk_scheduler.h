@@ -60,8 +60,6 @@ struct RenderState {
     u16 height;
     u16 num_layers;
     u16 num_color_attachments;
-    vk::Format legacy_color_format{};
-    vk::SampleCountFlagBits legacy_color_samples{};
 
     bool operator==(const RenderState& other) const noexcept {
         return std::memcmp(this, &other, sizeof(RenderState)) == 0;
@@ -931,8 +929,8 @@ private:
     void AllocateWorkerCommandBuffers();
 
     void ReplayBeginRendering(vk::CommandBuffer cmdbuf, const RenderState& state);
-    void ReplayBeginLegacyColor(vk::CommandBuffer cmdbuf, const RenderState& state,
-                                vk::RenderPass pass, vk::Framebuffer framebuffer);
+    void ReplayBeginClassic(vk::CommandBuffer cmdbuf, const RenderState& state,
+                            vk::RenderPass pass, vk::Framebuffer framebuffer);
     void OpenReplayRendering(vk::CommandBuffer cmdbuf, bool legacy);
     void ReplayEndRendering(vk::CommandBuffer cmdbuf);
 

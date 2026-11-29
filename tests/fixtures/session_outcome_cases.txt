@@ -374,6 +374,16 @@ CRASH: access violation (0xc0000005) read at 0x298, flags 0x0 [no handler took t
   rip 0x7ff9b17ffab2 = igvk64.dll+0x5cfab2
   host module: module=igvk64.dll module_offset=0x5cfab2 file_version=31.0.101.2115
 CRASH: the process ends with exit code 0xc0000005
+=== SOS-FMMSGD (Intel HD Graphics 530, vkCmdBeginRendering #4, classic render pass policy active)
+expect: gpu_driver_access_violation
+detail: last stage: game running; faulting module: igvk64.dll
+GPU compatibility: Classic Render Pass enabled (legacy Intel Vulkan driver, driver family 101)
+Stage: game running started +29923 ms
+rendering: vkCmdBeginRendering #4 IN PROGRESS on thread 13300: colors=1 unbound_colors=0 depth=no stencil=no null_depth_stencil_view=no area=1280x720 layers=1 rendering_mode=classic_render_pass
+CRASH: access violation (0xc0000005) read at 0x298, flags 0x0 [no handler took this exception]
+  rip 0x7ff94ba8fab2 = igvk64.dll+0x5cfab2
+  host module: module=igvk64.dll module_offset=0x5cfab2 file_version=31.0.101.2115
+CRASH: the process ends with exit code 0xc0000005
 === driver access violation following an authoritative device loss
 expect: device_lost
 GPU device lost: first detected in vkQueueSubmit (site submit)

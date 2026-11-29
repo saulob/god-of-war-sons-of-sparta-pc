@@ -1,7 +1,8 @@
-# Headless proof for issue #2 (Intel UHD Graphics 630 startup crash in a host DLL under vkCmdBeginRendering): crash
-# reports name the DLL (module, base, offset, size, file version, timestamp, no path), the Bug Report scrubber keeps that
-# line, the newest vkCmdBeginRendering is reported with its attachments and whether the driver was inside it, the UHD 630
-# capability profile, and the production wiring. Mutated copies must fail. No window, GPU, launcher or game.
+# Headless proof for the legacy Intel Vulkan crashes (issue #2 / SOS-EW84CR and SOS-FMMSGD): crash reports name the DLL
+# (module, base, offset, size, file version, timestamp, no path), the Bug Report scrubber keeps that line, the newest
+# render pass is reported with its attachments, whether the driver was inside it and the active rendering mode, the
+# Gen9/Gen9.5 device and 101 driver policy, classic render pass completeness/compatibility for color, depth, stencil,
+# MRT, MSAA and unbound slots, and the production wiring. Mutated copies must fail. No window, GPU, launcher or game.
 [CmdletBinding()]
 param()
 
@@ -44,7 +45,10 @@ try {
         'gpu/shadps4/common/thread.cpp',
         'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h',
         'gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp',
-        'gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp'
+        'gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp',
+        'gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp',
+        'gpu/shadps4/video_core/renderer_vulkan/vk_scene_resolution.cpp',
+        'gpu/shadps4/video_core/texture_cache/blit_helper.cpp'
     )
 
     $newWorkspace = {
@@ -112,7 +116,9 @@ try {
         @{ Name = 'a pass inside the driver reads as returned'; File = $trace; Old = '        in_driver.store(true, std::memory_order_release);'; New = '' },
         @{ Name = 'the unbound mask is not kept'; File = $trace; Old = 'std::uint64_t(s.unbound_colors & 0xff) << 4 |'; New = '' },
         @{ Name = 'the recorder never leaves the driver'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp'; Old = "    cmdbuf.beginRendering(info);`n    trace.End();"; New = '    cmdbuf.beginRendering(info);' },
-        @{ Name = 'Arc and other Intel GPUs are included by default'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = "    default:`n        return false;"; New = "    default:`n        return driver_version == v2115;" },
+        @{ Name = 'Arc and other Intel GPUs are included by default'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = "    default:`n        return false;"; New = "    default:`n        return true;" },
+        @{ Name = 'a bound classic slot may have no samples'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = 'if (pass.colors[i].Used() && (!pass.colors[i].samples || !pass.colors[i].format)) {'; New = 'if (false) {' },
+        @{ Name = 'classic compatibility ignores format and samples'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = 'if (x.Used() != y.Used() || (x.Used() && (x.format != y.format || x.samples != y.samples))) {'; New = 'if (x.Used() != y.Used()) {' },
         @{ Name = 'legacy rendering ends through the dynamic command'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp'; Old = '        cmdbuf.endRenderPass();'; New = '        cmdbuf.endRendering();' },
         @{ Name = 'pipeline binaries ignore the maintenance5 extension'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = 'return maintenance5_extension && maintenance5_feature && pipeline_binaries_feature;'; New = 'return maintenance5_feature && pipeline_binaries_feature;' },
         @{ Name = 'the Windows crash report omits the rendering pass'; File = 'src/loader.c'; Old = 'fprintf(stderr, "  rendering: %s\n", rendering);'; New = '' },

@@ -2794,8 +2794,6 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         DcpStats::scene_draws.fetch_add(scene_started, std::memory_order_relaxed);
     }
     RenderState state;
-    state.legacy_color_format = pipeline->LegacyColorFormat();
-    state.legacy_color_samples = pipeline->LegacyColorSamples();
     state.width = instance.GetMaxFramebufferWidth();
     state.height = instance.GetMaxFramebufferHeight();
     state.num_layers = std::numeric_limits<u16>::max();
@@ -2830,7 +2828,8 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
             runtime.FlushBarriers();
             needs_barrier |=
                 runtime.Transit(image,
-                                instance.IsAttachmentFeedbackLoopLayoutSupported()
+                                instance.IsAttachmentFeedbackLoopLayoutSupported() &&
+                                        !instance.UsesClassicRenderPass()
                                     ? vk::ImageLayout::eAttachmentFeedbackLoopOptimalEXT
                                     : vk::ImageLayout::eGeneral,
                                 vk::PipelineStageFlagBits2::eColorAttachmentOutput,

@@ -3,7 +3,10 @@
 // (tests/gpu_compat_tests.cpp).
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <atomic>
+#include <compare>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -103,23 +106,149 @@ constexpr bool PipelineBinariesUsable(bool maintenance5_extension, bool maintena
     return maintenance5_extension && maintenance5_feature && pipeline_binaries_feature;
 }
 
-constexpr bool NeedsLegacyColorPass(std::uint32_t vendor, std::uint32_t device,
-                                    bool intel_windows, std::uint32_t driver_version) {
-    if (vendor != 0x8086 || !intel_windows) {
-        return false;
-    }
-    constexpr auto v2115 = (101u << 14) | 2115u;
-    constexpr auto v2135 = (101u << 14) | 2135u;
+constexpr bool IsIntelGen9Device(std::uint32_t device) {
     switch (device) {
-    case 0x1912: case 0x1916: case 0x191b:
-    case 0x5912: case 0x591b:
-        return driver_version == v2115;
-    case 0x3e91: case 0x3e92: case 0x3e98: case 0x3e9b:
-    case 0x9bc5: case 0x9bc8:
-        return driver_version == v2115 || driver_version == v2135;
+    case 0x1902: case 0x1906: case 0x190b: case 0x1912: case 0x1916: case 0x191b:
+    case 0x191d: case 0x191e: case 0x1926: case 0x1927: case 0x1932: case 0x193b:
+    case 0x5912: case 0x5916: case 0x591b: case 0x591e: case 0x5921: case 0x5923:
+    case 0x5926: case 0x5927: case 0x593b:
+    case 0x3e91: case 0x3e92: case 0x3e93: case 0x3e96: case 0x3e98: case 0x3e9b:
+    case 0x3ea0: case 0x3ea5: case 0x3ea6: case 0x3ea7: case 0x3ea8:
+    case 0x3184: case 0x3185: case 0x3195:
+    case 0x9b21: case 0x9b41: case 0x9ba0: case 0x9ba2: case 0x9ba4: case 0x9ba5:
+    case 0x9ba8: case 0x9baa: case 0x9bab: case 0x9bac: case 0x9bc0: case 0x9bc2:
+    case 0x9bc4: case 0x9bc5: case 0x9bc6: case 0x9bc8: case 0x9bca: case 0x9bcb:
+    case 0x9bcc: case 0x9be6: case 0x9bf6:
+        return true;
     default:
         return false;
     }
+}
+
+constexpr bool IsIntelGen9WindowsDriver(std::uint32_t driver_version) {
+    return (driver_version >> 14) == 101u;
+}
+
+constexpr bool NeedsClassicRenderPass(std::uint32_t vendor, std::uint32_t device,
+                                      bool intel_windows, std::uint32_t driver_version) {
+    return vendor == 0x8086 && intel_windows && IsIntelGen9Device(device) &&
+           IsIntelGen9WindowsDriver(driver_version);
+}
+
+constexpr std::uint32_t MaxClassicColorAttachments = 8;
+constexpr std::uint32_t ColorAttachmentOptimal = 2;
+constexpr std::uint32_t DepthStencilAttachmentOptimal = 3;
+
+enum class LoadOp : std::uint32_t { Load = 0, Clear = 1, DontCare = 2 };
+enum class StoreOp : std::uint32_t { Store = 0, DontCare = 1 };
+
+struct ClassicAttachment {
+    std::uint32_t format{};
+    std::uint32_t samples{1};
+    std::uint32_t layout{};
+    LoadOp load{LoadOp::DontCare};
+    StoreOp store{StoreOp::DontCare};
+    std::uint32_t stencil_layout{};
+    LoadOp stencil_load{LoadOp::DontCare};
+    StoreOp stencil_store{StoreOp::DontCare};
+    bool depth_aspect{};
+    bool stencil_aspect{};
+
+    [[nodiscard]] constexpr bool Used() const {
+        return format != 0;
+    }
+
+    auto operator<=>(const ClassicAttachment&) const = default;
+};
+
+struct ClassicPass {
+    std::array<ClassicAttachment, MaxClassicColorAttachments> colors{};
+    ClassicAttachment depth_stencil{};
+    std::uint32_t color_count{};
+    bool compatible_only{};
+
+    [[nodiscard]] constexpr bool SeparateStencilLayout() const {
+        return depth_aspect() && stencil_aspect() &&
+               depth_stencil.stencil_layout != depth_stencil.layout;
+    }
+
+    [[nodiscard]] constexpr bool depth_aspect() const {
+        return depth_stencil.depth_aspect;
+    }
+
+    [[nodiscard]] constexpr bool stencil_aspect() const {
+        return depth_stencil.stencil_aspect;
+    }
+
+    auto operator<=>(const ClassicPass&) const = default;
+};
+
+/// Every used slot names a real format and sample count. Unused color slots are legal and become
+/// VK_ATTACHMENT_UNUSED, so a pass with fewer bound targets than the shader's MRT mask still works.
+constexpr bool ClassicPassComplete(const ClassicPass& pass) {
+    if (pass.color_count > MaxClassicColorAttachments) {
+        return false;
+    }
+    for (std::uint32_t i = 0; i < pass.color_count; ++i) {
+        if (pass.colors[i].Used() && (!pass.colors[i].samples || !pass.colors[i].format)) {
+            return false;
+        }
+    }
+    if ((pass.depth_aspect() || pass.stencil_aspect()) &&
+        (!pass.depth_stencil.format || !pass.depth_stencil.samples)) {
+        return false;
+    }
+    return true;
+}
+
+/// The pass that only fixes formats and sample counts. Pipeline compatibility ignores layouts and
+/// load/store operations.
+constexpr ClassicPass ClassicPassCompatibleOnly(const ClassicPass& desc) {
+    ClassicPass out{};
+    out.compatible_only = true;
+    out.color_count = desc.color_count < MaxClassicColorAttachments ? desc.color_count
+                                                                    : MaxClassicColorAttachments;
+    for (std::uint32_t i = 0; i < out.color_count; ++i) {
+        if (!desc.colors[i].Used()) {
+            continue;
+        }
+        out.colors[i] = {.format = desc.colors[i].format,
+                         .samples = desc.colors[i].samples,
+                         .layout = ColorAttachmentOptimal,
+                         .load = LoadOp::DontCare,
+                         .store = StoreOp::DontCare};
+    }
+    if (desc.depth_aspect() || desc.stencil_aspect()) {
+        out.depth_stencil = {.format = desc.depth_stencil.format,
+                             .samples = desc.depth_stencil.samples,
+                             .layout = DepthStencilAttachmentOptimal,
+                             .load = LoadOp::DontCare,
+                             .store = StoreOp::DontCare,
+                             .stencil_layout = DepthStencilAttachmentOptimal,
+                             .stencil_load = LoadOp::DontCare,
+                             .stencil_store = StoreOp::DontCare,
+                             .depth_aspect = desc.depth_aspect(),
+                             .stencil_aspect = desc.stencil_aspect()};
+    }
+    return out;
+}
+
+/// Vulkan render pass compatibility: matching formats and sample counts per attachment reference,
+/// unused slots matching unused slots.
+constexpr bool ClassicPassCompatible(const ClassicPass& a, const ClassicPass& b) {
+    const std::uint32_t count = std::min(
+        a.color_count > b.color_count ? a.color_count : b.color_count, MaxClassicColorAttachments);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const ClassicAttachment none{};
+        const ClassicAttachment& x = i < a.color_count ? a.colors[i] : none;
+        const ClassicAttachment& y = i < b.color_count ? b.colors[i] : none;
+        if (x.Used() != y.Used() || (x.Used() && (x.format != y.format || x.samples != y.samples))) {
+            return false;
+        }
+    }
+    const ClassicAttachment& x = a.depth_stencil;
+    const ClassicAttachment& y = b.depth_stencil;
+    return x.Used() == y.Used() && (!x.Used() || (x.format == y.format && x.samples == y.samples));
 }
 
 /// The buffer cache binds its arenas with sparse residency: the device needs sparseBinding and

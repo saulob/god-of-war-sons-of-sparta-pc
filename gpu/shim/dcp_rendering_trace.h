@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// dcp: the attachments of the newest vkCmdBeginRendering and whether the driver is still inside it, for crash reports.
+// dcp: the attachments of the newest render pass, the active rendering mode and whether the driver is still inside it,
+// for crash reports.
 // Lock-free, readable by the fault handler on the crashing thread. No Vulkan headers (tests/intel_uhd630_tests.cpp).
 #pragma once
 
@@ -35,6 +36,15 @@ struct Details {
     Attachment depth{};
     Attachment stencil{};
 };
+
+inline std::atomic<const char*>& ModeName() noexcept {
+    static std::atomic<const char*> mode{nullptr};
+    return mode;
+}
+
+inline void SetMode(const char* mode) noexcept {
+    ModeName().store(mode, std::memory_order_relaxed);
+}
 
 constexpr std::uint64_t Pack(const Shape& s) noexcept {
     return std::uint64_t(s.colors & 0xf) | std::uint64_t(s.unbound_colors & 0xff) << 4 | std::uint64_t(s.depth) << 12 |
@@ -108,14 +118,15 @@ public:
         out[0] = '\0';
         const bool inside = in_driver.load(std::memory_order_acquire);
         const std::uint64_t number = count.load(std::memory_order_relaxed);
+        int used = 0;
         if (!number) {
-            std::snprintf(out, size, "no vkCmdBeginRendering recorded");
+            used = std::snprintf(out, size, "no vkCmdBeginRendering recorded");
         } else {
             const auto op = operation.load(std::memory_order_relaxed);
             const auto shape = Unpack(packed.load(std::memory_order_relaxed));
-            int used = std::snprintf(out, size, "%s #%llu %s thread %u: ", Name(op),
-                                     static_cast<unsigned long long>(number),
-                                     inside ? "IN PROGRESS on" : "returned on", owner.load(std::memory_order_relaxed));
+            used = std::snprintf(out, size, "%s #%llu %s thread %u: ", Name(op),
+                                 static_cast<unsigned long long>(number),
+                                 inside ? "IN PROGRESS on" : "returned on", owner.load(std::memory_order_relaxed));
             if (used > 0 && std::size_t(used) < size) {
                 used += FormatShape(out + used, size - std::size_t(used), shape);
             }
@@ -141,6 +152,10 @@ public:
                 if (shape.depth) append("depth", depth);
                 if (shape.stencil) append("stencil", stencil);
             }
+        }
+        if (const char* mode = ModeName().load(std::memory_order_relaxed);
+            mode && used > 0 && std::size_t(used) < size) {
+            std::snprintf(out + used, size - std::size_t(used), " rendering_mode=%s", mode);
         }
         std::size_t length = 0;
         while (length + 1 < size && out[length]) {

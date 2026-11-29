@@ -226,6 +226,10 @@ from the `logs` folder.
 - **4K and the other resolutions above 1080p** need a powerful graphics card.
 - **Vulkan 1.3 is required**: update the graphics driver if Vulkan device creation fails. On laptops with two graphics
   cards, choose the discrete one on the launcher's **Display** page.
+- **Legacy Intel graphics on Windows**: Skylake and Gen9.5 integrated GPUs using an Intel 101.x Windows driver switch
+  the whole guest renderer to classic render passes, avoiding a known `igvk64.dll` crash inside
+  `vkCmdBeginRendering`. NVIDIA, AMD, Intel Arc, Iris Xe and Mesa ANV keep dynamic rendering. The HD Graphics 530
+  workaround is not yet confirmed on that hardware; see [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md).
 - **Overlays**: third-party Vulkan overlays (RivaTuner, Bandicam, OBS hooks) can interfere with graphics start-up. Keep
   **Allow overlay programs** off unless you need it.
 
