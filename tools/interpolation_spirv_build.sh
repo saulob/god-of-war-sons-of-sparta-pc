@@ -9,7 +9,8 @@ set -eu
 repo=$1
 out=$2
 overlay=${SOS_OVERLAY:-}
-mkdir -p "$out/obj"
+obj_dir=${SOS_OBJECT_DIR:-"$out/obj"}
+mkdir -p "$obj_dir" "$out"
 cd "$repo"
 includes="-Igpu/shim -Igpu/shadps4 -Isrc -Igpu/third_party/sirit/include -Igpu/third_party/sirit/src \
  -Igpu/third_party/sirit/externals/SPIRV-Headers/include -Igpu/third_party/magic_enum/include \
@@ -26,11 +27,15 @@ sources=$( (find gpu/shadps4/shader_recompiler -name '*.cpp'; find gpu/third_par
 for source in $sources; do
   file=$(pick "$source")
   key=$( (cat "$file"; echo "$source $flags") | sha1sum | cut -c1-16)
-  echo "$file $out/obj/$key.o"
+  printf '%s\t%s\n' "$file" "$obj_dir/$key.o"
 done > "$out/objects.txt"
-# Compile what is missing, 8 at a time.
-while read -r file object; do
-  [ -f "$object" ] || echo "$file $object"
-done < "$out/objects.txt" | xargs -r -P 8 -n 2 sh -c 'clang++ '"$flags"' -c "$0" -o "$1.tmp" && mv "$1.tmp" "$1" || { echo "compile failed: $0" >&2; exit 255; }'
-clang++ $flags "$(pick tests/interpolation_fallback_spirv_tests.cpp)" $(awk '{print $2}' "$out/objects.txt") \
+tab=$(printf '\t')
+while IFS="$tab" read -r file object; do
+  [ -f "$object" ] || printf '%s\0%s\0' "$file" "$object"
+done < "$out/objects.txt" | xargs -0 -r -P 8 -n 2 sh -c 'clang++ '"$flags"' -c "$0" -o "$1.tmp" && mv "$1.tmp" "$1" || { echo "compile failed: $0" >&2; exit 255; }'
+set --
+while IFS="$tab" read -r file object; do
+  set -- "$@" "$object"
+done < "$out/objects.txt"
+clang++ $flags "$(pick tests/interpolation_fallback_spirv_tests.cpp)" "$@" \
   -lfmt -lZydis -pthread -o "$out/interpolation_fallback_spirv_tests"

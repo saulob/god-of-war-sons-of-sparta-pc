@@ -13,6 +13,7 @@
 #include <fmt/format.h>
 #include <spirv/unified1/spirv.hpp11>
 
+#include <atomic>
 #include <numbers>
 #include <string_view>
 
@@ -343,14 +344,26 @@ void EmitContext::DefineInputs() {
         for (const auto& attrib : fetch_shader->attributes) {
             ASSERT(attrib.semantic < IR::NumParams);
             const auto sharp = attrib.GetSharp(info);
-            const Id type{GetAttributeType(*this, sharp.GetNumberFmt())[4]};
+            const bool packed = profile.unpack_packed_float_vertex_input &&
+                                sharp.IsPackedFloat101111();
+            if (packed) {
+                static std::atomic_flag reported{};
+                if (!reported.test_and_set(std::memory_order_relaxed)) {
+                    fmt::print("DEBUG_SAULO: packed vertex shader {:#018x}, location {}\n",
+                               info.pgm_hash, attrib.semantic);
+                }
+            }
+            const auto format = packed ? AmdGpu::NumberFormat::Uint : sharp.GetNumberFmt();
+            const u32 components = packed ? 1u : 4u;
+            const Id type{GetAttributeType(*this, format)[components]};
             Id id{DefineInput(type, attrib.semantic)};
             if (attrib.GetStepRate() != Gcn::VertexAttribute::InstanceIdType::None) {
                 Name(id, fmt::format("vs_instance_attr{}", attrib.semantic));
             } else {
                 Name(id, fmt::format("vs_in_attr{}", attrib.semantic));
             }
-            input_params[attrib.semantic] = GetAttributeInfo(sharp.GetNumberFmt(), id, 4, false);
+            input_params[attrib.semantic] = GetAttributeInfo(format, id, components, false);
+            packed_float_inputs[attrib.semantic] = packed;
         }
         break;
     }

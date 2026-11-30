@@ -24,6 +24,7 @@
 #include "common/unique_function.h"
 #include "video_core/amdgpu/regs_color.h"
 #include "video_core/amdgpu/regs_primitive.h"
+#include "video_core/renderer_vulkan/vk_gpu_compat.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
@@ -930,6 +931,7 @@ private:
 
     void ReplayBeginRendering(vk::CommandBuffer cmdbuf, const RenderState& state);
     void ReplayBeginClassic(vk::CommandBuffer cmdbuf, const RenderState& state,
+                            const GpuCompat::ClassicAttachmentIndices& indices,
                             vk::RenderPass pass, vk::Framebuffer framebuffer);
     void OpenReplayRendering(vk::CommandBuffer cmdbuf, bool legacy);
     void ReplayEndRendering(vk::CommandBuffer cmdbuf);

@@ -11,10 +11,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_intel_uhd630_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'intel_uhd630'
 
 try {
     $tc = Resolve-Toolchain 'auto'
@@ -119,6 +116,8 @@ try {
         @{ Name = 'Arc and other Intel GPUs are included by default'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = "    default:`n        return false;"; New = "    default:`n        return true;" },
         @{ Name = 'a bound classic slot may have no samples'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = 'if (pass.colors[i].Used() && (!pass.colors[i].samples || !pass.colors[i].format)) {'; New = 'if (false) {' },
         @{ Name = 'classic compatibility ignores format and samples'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = 'if (x.Used() != y.Used() || (x.Used() && (x.format != y.format || x.samples != y.samples))) {'; New = 'if (x.Used() != y.Used()) {' },
+        @{ Name = 'the inactive stencil aspect is discarded'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = 'attachment.stencil_store = StoreOp::Store;'; New = 'attachment.stencil_store = StoreOp::DontCare;' },
+        @{ Name = 'unbound MRT holes shift the depth attachment'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = 'indices.depth_stencil = indices.count++;'; New = 'indices.depth_stencil = pass.color_count; ++indices.count;' },
         @{ Name = 'legacy rendering ends through the dynamic command'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp'; Old = '        cmdbuf.endRenderPass();'; New = '        cmdbuf.endRendering();' },
         @{ Name = 'pipeline binaries ignore the maintenance5 extension'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_gpu_compat.h'; Old = 'return maintenance5_extension && maintenance5_feature && pipeline_binaries_feature;'; New = 'return maintenance5_feature && pipeline_binaries_feature;' },
         @{ Name = 'the Windows crash report omits the rendering pass'; File = 'src/loader.c'; Old = 'fprintf(stderr, "  rendering: %s\n", rendering);'; New = '' },
@@ -137,5 +136,5 @@ try {
     Write-Host "intel-uhd630 mutations: $detected of $($mutations.Count) detected"
     exit $result
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories
 }

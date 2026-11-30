@@ -161,6 +161,18 @@ struct ClassicAttachment {
     auto operator<=>(const ClassicAttachment&) const = default;
 };
 
+constexpr void PreserveCombinedDepthStencil(ClassicAttachment& attachment) {
+    // A classic subpass's depth/stencil reference cannot mask out either aspect.
+    if (!attachment.depth_aspect) {
+        attachment.load = LoadOp::Load;
+        attachment.store = StoreOp::Store;
+    }
+    if (!attachment.stencil_aspect) {
+        attachment.stencil_load = LoadOp::Load;
+        attachment.stencil_store = StoreOp::Store;
+    }
+}
+
 struct ClassicPass {
     std::array<ClassicAttachment, MaxClassicColorAttachments> colors{};
     ClassicAttachment depth_stencil{};
@@ -182,6 +194,28 @@ struct ClassicPass {
 
     auto operator<=>(const ClassicPass&) const = default;
 };
+
+constexpr std::uint32_t UnusedClassicAttachment = ~std::uint32_t{};
+
+struct ClassicAttachmentIndices {
+    std::array<std::uint32_t, MaxClassicColorAttachments> colors{};
+    std::uint32_t depth_stencil{UnusedClassicAttachment};
+    std::uint32_t count{};
+};
+
+constexpr ClassicAttachmentIndices MapClassicAttachments(const ClassicPass& pass) {
+    ClassicAttachmentIndices indices;
+    indices.colors.fill(UnusedClassicAttachment);
+    for (std::uint32_t i = 0; i < std::min(pass.color_count, MaxClassicColorAttachments); ++i) {
+        if (pass.colors[i].Used()) {
+            indices.colors[i] = indices.count++;
+        }
+    }
+    if (pass.depth_stencil.Used()) {
+        indices.depth_stencil = indices.count++;
+    }
+    return indices;
+}
 
 /// Every used slot names a real format and sample count. Unused color slots are legal and become
 /// VK_ATTACHMENT_UNUSED, so a pass with fewer bound targets than the shader's MRT mask still works.

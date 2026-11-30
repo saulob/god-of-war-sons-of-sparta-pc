@@ -27,7 +27,7 @@ function New-SosTestDirectory([string]$Name) {
     return (New-Item -ItemType Directory -Path $path).FullName
 }
 
-function Remove-SosTestDirectory([string]$Path) {
+function Remove-SosTestDirectory([string]$Path, [switch]$AllowSubdirectories) {
     if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathRooted($Path)) { throw 'invalid test directory path' }
     $base = Get-SosTestTempBase
     $dir = Get-Item -LiteralPath (Resolve-Path -LiteralPath $Path).ProviderPath
@@ -37,12 +37,21 @@ function Remove-SosTestDirectory([string]$Path) {
         ($script:RepoRoot.TrimEnd('\') + '\').StartsWith($dir.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
         throw "refusing to remove test directory: $Path"
     }
-    $files = @(Get-ChildItem -LiteralPath $dir.FullName -Force)
-    if ($files | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }) {
-        throw "unexpected contents in test directory: $Path"
+    $dirs = [Collections.Generic.List[string]]::new()
+    $files = [Collections.Generic.List[string]]::new()
+    $dirs.Add($dir.FullName)
+    for ($i = 0; $i -lt $dirs.Count; ++$i) {
+        foreach ($entry in Get-ChildItem -LiteralPath $dirs[$i] -Force) {
+            if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $entry.Name -in @('.git', '.claude') -or
+                ($entry.PSIsContainer -and -not $AllowSubdirectories)) {
+                throw "unexpected contents in test directory: $($entry.FullName)"
+            }
+            if ($entry.PSIsContainer) { $dirs.Add($entry.FullName) } else { $files.Add($entry.FullName) }
+        }
     }
-    foreach ($file in $files) { Remove-Item -LiteralPath $file.FullName }
-    [IO.Directory]::Delete($dir.FullName)
+    foreach ($file in $files) { Remove-Item -LiteralPath $file }
+    for ($i = $dirs.Count - 1; $i -ge 0; --$i) { [IO.Directory]::Delete($dirs[$i]) }
 }
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan; Write-BuildLogLine "==> $Text" }

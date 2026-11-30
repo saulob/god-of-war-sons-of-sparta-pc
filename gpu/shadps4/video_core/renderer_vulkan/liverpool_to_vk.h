@@ -67,6 +67,13 @@ vk::Format SurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberFormat nu
 /// readers such as the draw-preparation workers.
 vk::Format TrySurfaceFormat(AmdGpu::DataFormat data_format, AmdGpu::NumberFormat num_format);
 
+constexpr vk::Format VertexInputFormat(vk::Format format, bool unpack_packed_float) {
+    if (unpack_packed_float && format == vk::Format::eB10G11R11UfloatPack32) {
+        return vk::Format::eR32Uint;
+    }
+    return format;
+}
+
 struct DepthFormatInfo {
     AmdGpu::DepthBuffer::ZFormat z_format;
     AmdGpu::DepthBuffer::StencilFormat stencil_format;

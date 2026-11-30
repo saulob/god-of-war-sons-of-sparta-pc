@@ -77,6 +77,11 @@ struct Buffer {
         return RemapDataFormat(DataFormat(data_format));
     }
 
+    bool IsPackedFloat101111() const noexcept {
+        return GetDataFmt() == DataFormat::Format10_11_11 &&
+               GetNumberFmt() == NumberFormat::Float;
+    }
+
     NumberConversion GetNumberConversion() const noexcept {
         return MapNumberConversion(NumberFormat(num_format), DataFormat(data_format));
     }

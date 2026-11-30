@@ -98,6 +98,11 @@ GpuCompat::ClassicPass DescribeClassicPass(const RenderState& state) {
             .depth_aspect = ds.has_depth,
             .stencil_aspect = ds.has_stencil,
         };
+        if (ds.format == vk::Format::eD16UnormS8Uint ||
+            ds.format == vk::Format::eD24UnormS8Uint ||
+            ds.format == vk::Format::eD32SfloatS8Uint) {
+            GpuCompat::PreserveCombinedDepthStencil(pass.depth_stencil);
+        }
     }
     return pass;
 }
@@ -117,19 +122,19 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
             desc.depth_stencil.Used() && !new_state.depth_stencil_attachment.image_view;
         if (GpuCompat::ClassicPassComplete(desc) && !depth_view_missing) {
             const auto pass = instance.GetClassicRenderPass(desc);
+            const auto indices = GpuCompat::MapClassicAttachments(desc);
             std::array<vk::ImageView, GpuCompat::MaxClassicColorAttachments + 1> views{};
-            u32 attachment_count = 0;
             for (u32 i = 0; i < desc.color_count; ++i) {
-                if (desc.colors[i].Used()) {
-                    views[attachment_count++] = new_state.color_attachments[i].image_view;
+                if (indices.colors[i] != GpuCompat::UnusedClassicAttachment) {
+                    views[indices.colors[i]] = new_state.color_attachments[i].image_view;
                 }
             }
             if (desc.depth_stencil.Used()) {
-                views[attachment_count++] = new_state.depth_stencil_attachment.image_view;
+                views[indices.depth_stencil] = new_state.depth_stencil_attachment.image_view;
             }
             auto framebuffer = Check(instance.GetDevice().createFramebufferUnique({
                 .renderPass = pass,
-                .attachmentCount = attachment_count,
+                .attachmentCount = indices.count,
                 .pAttachments = views.data(),
                 .width = std::max<u32>(new_state.width, 1),
                 .height = std::max<u32>(new_state.height, 1),
@@ -138,8 +143,8 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
             const auto handle = *framebuffer;
             DeferOperation(
                 [framebuffer = std::move(framebuffer)]() mutable { framebuffer.reset(); });
-            Record([this, state = new_state, pass, handle](vk::CommandBuffer cmdbuf) {
-                ReplayBeginClassic(cmdbuf, state, pass, handle);
+            Record([this, state = new_state, indices, pass, handle](vk::CommandBuffer cmdbuf) {
+                ReplayBeginClassic(cmdbuf, state, indices, pass, handle);
             });
             return;
         }
@@ -295,21 +300,21 @@ void Scheduler::OpenReplayRendering(vk::CommandBuffer cmdbuf, bool legacy) {
 }
 
 void Scheduler::ReplayBeginClassic(vk::CommandBuffer cmdbuf, const RenderState& state,
+                                   const GpuCompat::ClassicAttachmentIndices& indices,
                                    vk::RenderPass pass, vk::Framebuffer framebuffer) {
     std::array<vk::ClearValue, GpuCompat::MaxClassicColorAttachments + 1> clears{};
-    u32 clear_count = 0;
     for (u32 i = 0; i < state.num_color_attachments; ++i) {
-        const auto& color = state.color_attachments[i];
-        if (!color.image_view) {
+        const u32 index = indices.colors[i];
+        if (index == GpuCompat::UnusedClassicAttachment) {
             continue;
         }
-        clears[clear_count++] = {
-            .color = vk::ClearColorValue{.uint32 = color.clear_value},
+        clears[index] = {
+            .color = vk::ClearColorValue{.uint32 = state.color_attachments[i].clear_value},
         };
     }
     const auto& ds = state.depth_stencil_attachment;
-    if (ds.has_depth || ds.has_stencil) {
-        clears[clear_count++] = {
+    if (indices.depth_stencil != GpuCompat::UnusedClassicAttachment) {
+        clears[indices.depth_stencil] = {
             .depthStencil =
                 vk::ClearDepthStencilValue{
                     .depth = std::bit_cast<float>(ds.clear_value[0]),
@@ -321,7 +326,7 @@ void Scheduler::ReplayBeginClassic(vk::CommandBuffer cmdbuf, const RenderState& 
         .renderPass = pass,
         .framebuffer = framebuffer,
         .renderArea = {{0, 0}, {state.width, state.height}},
-        .clearValueCount = clear_count,
+        .clearValueCount = indices.count,
         .pClearValues = clears.data(),
     };
     OpenReplayRendering(cmdbuf, true);

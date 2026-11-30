@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <fmt/format.h>
 #include "common/logging/log.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -142,7 +144,20 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         }
     }
 
+    const auto requested_format = format;
     format = instance.GetSupportedFormat(format, image.format_features);
+    if (format != requested_format && instance.UsesClassicRenderPass()) {
+        static std::atomic<u32> reported{};
+        const u32 bit = requested_format == vk::Format::eR8Srgb ? 1u
+                        : requested_format == vk::Format::eR8G8Srgb ? 2u
+                        : 4u;
+        if (!(reported.fetch_or(bit, std::memory_order_relaxed) & bit)) {
+            fmt::print("DEBUG_SAULO: image view fallback {} -> {}, aspects={}, swizzle={}/{}/{}/{}\n",
+                       vk::to_string(requested_format), vk::to_string(format), vk::to_string(aspect),
+                       vk::to_string(info.mapping.r), vk::to_string(info.mapping.g),
+                       vk::to_string(info.mapping.b), vk::to_string(info.mapping.a));
+        }
+    }
     const vk::ImageViewCreateInfo image_view_ci = {
         .pNext = &usage_ci,
         .image = image.GetImage(),

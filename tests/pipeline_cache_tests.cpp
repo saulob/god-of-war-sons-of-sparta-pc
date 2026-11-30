@@ -60,16 +60,24 @@ struct TempDir {
     fs::path path;
     explicit TempDir(const char* name) {
         static std::atomic<int> sequence{0};
-        path = fs::temp_directory_path() /
+        path = fs::canonical(fs::temp_directory_path()) /
                ("sos-pipeline-cache-" + std::to_string(GetCurrentProcessId()) + "-" +
                 std::to_string(sequence++) + "-" + name);
-        std::error_code error;
-        fs::remove_all(path, error);
-        fs::create_directories(path);
+        if (!fs::create_directory(path)) {
+            throw std::runtime_error("cache test directory already exists: " + path.string());
+        }
     }
-    ~TempDir() {
-        std::error_code error;
-        fs::remove_all(path, error);
+    ~TempDir() noexcept(false) {
+        if (fs::canonical(path) != path || !fs::is_directory(path)) {
+            throw std::runtime_error("unexpected cache test directory: " + path.string());
+        }
+        for (const auto& entry : fs::recursive_directory_iterator(path)) {
+            if ((GetFileAttributesW(entry.path().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+                entry.path().filename() == ".git" || entry.path().filename() == ".claude") {
+                throw std::runtime_error("unexpected cache test entry: " + entry.path().string());
+            }
+        }
+        fs::remove_all(path);
     }
 };
 
@@ -611,6 +619,20 @@ void TestEachBuildHasItsOwnFolderAndIdentity() {
     // What the store does: the record is sealed on disk and unsealed on load.
     auto on_disk = Sealed(EncodeStoreIdentity(b));
     CHECK(Unseal(on_disk) && CheckStore(on_disk, b) == StoreVerdict::Reuse);
+
+    const auto current = CurrentStoreIdentity(Serial, V101, Format, RenderModes(true, true));
+    for (const auto modes : {RenderModes(false, false), RenderModes(false, true),
+                             RenderModes(true, false)}) {
+        CHECK(CheckStore(EncodeStoreIdentity(current),
+                         CurrentStoreIdentity(Serial, V101, Format, modes)) ==
+              StoreVerdict::Incompatible);
+    }
+    CHECK(CheckStore(EncodeStoreIdentity(current), current) == StoreVerdict::Reuse);
+    CHECK(CheckStore(EncodeLegacyStoreIdentity(Format), current) == StoreVerdict::Incompatible);
+    auto old_build_record = EncodeStoreIdentity(a);
+    old_build_record.resize(old_build_record.size() - sizeof(a.render_modes));
+    old_build_record[8] = 32;
+    CHECK(CheckStore(old_build_record, a) == StoreVerdict::Incompatible);
 }
 
 /// The identity record as the single-folder store wrote it: magic, record version 1, 24 bytes of
