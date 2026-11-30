@@ -12,6 +12,7 @@
 #include "core/emulator_settings.h"
 #include "sdl_window.h"
 #include "startup_phase.h"
+#include "startup_overlay.h"
 #include "video_core/allocation_fallback.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderdoc.h"
@@ -605,10 +606,12 @@ void Presenter::PresentLoadingFrame() {
     info.AddWait(swapchain.GetImageAcquiredSemaphore());
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     present_scheduler.Flush(info);
+    bool presented;
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
-        swapchain.Present();
+        presented = swapchain.Present();
     }
+    sos_startup_overlay_presented(presented, false);
     // A few frames a second during start-up: waiting keeps semaphores and the swapchain simple.
     present_scheduler.Finish();
 }
@@ -685,6 +688,7 @@ void Presenter::ReportPresentGeometry(const Frame* frame, vk::Extent2D extent, c
 }
 
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
+    const bool startup_ready = !is_reusing_frame && is_game_frame && sos_startup_overlay_state() == SOS_OVERLAY_READY;
     // Free the frame for reuse (a reused frame was taken out of the queue by PrepareLastFrame).
     const auto free_frame = [&] {
         std::scoped_lock fl{free_mutex};
@@ -885,6 +889,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     } else {
         RecreateSwapchain();
     }
+    sos_startup_overlay_presented(presented, startup_ready);
 
     free_frame();
     if (!is_reusing_frame && is_game_frame) {

@@ -21,6 +21,7 @@
 #include "sos_launcher.h"
 #include "skip_intro.h"
 #include "sos_skip_intro.h"
+#include "startup_overlay.h"
 #include "sos_skip_dialogue.h"
 #include "sos_hermes_unlock.h"
 #include "sos_pit_unlock.h"
@@ -1141,6 +1142,7 @@ int main(int argc, char **argv) {
             printf("Controller prompts: Automatic requested but unavailable: not a supported game build\n");
         }
     }
+    sos_startup_overlay_begin(skip_intro_wanted);
     if (runtime_memory_prepare()) fail("guest memory unavailable");
     {
         uint64_t sdk = 0;
@@ -1156,8 +1158,10 @@ int main(int argc, char **argv) {
             gpu_enabled = 1;
             printf("GPU: window and presenter ready, %u HLE symbols\n", dcpgpu_symbol_count());
             sos_startup_milestone("GPU ready");
-        } else
+        } else {
+            sos_startup_overlay_cancel();
             printf("GPU: video core not started (see the log)\n");
+        }
     }
 
     sos_startup_phase("module registration");
@@ -1314,9 +1318,11 @@ int main(int argc, char **argv) {
             char skip_key[64];
             snprintf(skip_key, sizeof(skip_key), "%s-%s", skip_build.title_id, skip_build.version);
             char skip_message[160];
-            sos_skip_intro_apply(image, size, skip_key, image + round_page(size), stub_area, skip_message, sizeof(skip_message));
+            sos_skip_intro_set_ready_callback(sos_startup_overlay_ready);
+            if (!sos_skip_intro_apply(image, size, skip_key, image + round_page(size), stub_area, skip_message, sizeof(skip_message)))
+                sos_startup_overlay_cancel();
             printf("Skip Intro: %s\n", skip_message);
-        }
+        } else sos_startup_overlay_cancel();
     }
     if (hermes_unlock_wanted) {
         char hermes_message[200] = "unavailable: not a supported game build";

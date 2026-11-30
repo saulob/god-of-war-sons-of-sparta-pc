@@ -104,6 +104,7 @@ set(SOS_RUNTIME_SOURCES
     src/redzone_analysis.c
     src/redzone_cache.c
     src/startup_profile.c
+    src/startup_overlay.c
     src/sos_skip_intro.c
     src/sos_skip_dialogue.c
     src/sos_hermes_unlock.c

@@ -408,6 +408,8 @@ void TestRealImage(const char* key, const fs::path& boot) {
 }
 
 #ifdef _WIN32
+static int g_ready_calls;
+static void OnTitleReady() { ++g_ready_calls; }
 // The title stub, run for real on a function shaped like the intro's TickState around the check.
 void TestTitleStub() {
     using Tick = int(__attribute__((sysv_abi)) *)(void*);
@@ -456,12 +458,15 @@ void TestTitleStub() {
     object[0x6c] = 1;
     Check(tick(object) == 1 && object[0x6c] == 1, "title stub: not armed, a queued switch still counts");
 
+    sos_skip_intro_set_ready_callback(OnTitleReady);
     arm();
     Check(tick(object) == 0 && tick(object) == 0 && object[0x6c] == 0, "title stub: armed, the first ticks of the intro do not switch");
     Check(tick(object) == 1 && object[0x6c] == 1, "title stub: armed, ready: the switch is queued and taken");
+    Check(g_ready_calls == 1, "title stub: readiness is published once");
     object[0x6c] = 0;
     Check(tick(object) == 0 && object[0x6c] == 0, "title stub: the next test runs the original");
     Check(tick(object) == 0 && tick(object) == 0, "title stub: it never claims again until armed");
+    Check(g_ready_calls == 1, "title stub: repeated ticks do not publish readiness");
 
     arm();
     link(false, false);
@@ -501,6 +506,7 @@ void TestTitleStub() {
         : [a] "m"(kept[0]), [b] "m"(kept[1]), [c] "m"(kept[2]), [d] "m"(kept[3]), [obj] "r"(object), [stub] "r"(stub)
         : "rax", "rcx", "rdx", "rsi", "rdi", "r14", "r8", "r9", "r10", "r11", "memory", "cc");
     Check(object[0x6c] == 1 && std::equal(kept, kept + 4, after), "title stub: rdi, rsi, rcx and rdx come back as they went in");
+    sos_skip_intro_set_ready_callback(nullptr);
     VirtualFree(block, 0, MEM_RELEASE);
 }
 #else
@@ -554,8 +560,10 @@ void TestWiring() {
     Check(Has(loader, "sos_skip_intro_from_file(settings_file) && sos_skip_intro_supported(paths.image_dir)"),
           "loader: the setting and the build gate the patch");
     Check(Has(loader, "if (skip_intro_wanted) {"), "loader: with the setting off nothing is applied, the 10 s delay stays");
-    Check(Has(loader, "sos_skip_intro_apply(image, size, skip_key, image + round_page(size), stub_area, skip_message, sizeof(skip_message));"),
+    Check(Has(loader, "sos_skip_intro_apply(image, size, skip_key, image + round_page(size), stub_area, skip_message, sizeof(skip_message))"),
           "loader: the patch is applied once, on the verified key");
+    Check(Has(loader, "sos_skip_intro_set_ready_callback(sos_startup_overlay_ready)") &&
+              Has(loader, "sos_startup_overlay_cancel()"), "loader: readiness and failure reach the startup overlay");
     const auto apply_at = loader.find("sos_skip_intro_apply(");
     const auto redzone_at = loader.find("runtime_redzone_install(");
     const auto protect_at = loader.find("protect(image, round_page(size), 0);");

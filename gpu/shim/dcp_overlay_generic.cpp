@@ -15,6 +15,7 @@
 
 #include <SDL3/SDL.h>
 #include "dcp_overlay_box.h"
+#include "dcp_startup_overlay.h"
 #include "dcp_settings.h"
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -59,13 +60,14 @@ struct Panel {
     float size;
 };
 
-Panel PlacePanel(const char* text, int corner) {
+Panel PlacePanel(const char* text, int corner, const Panel* after = nullptr) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float size = ImGui::GetFontSize() * DcpSettings::Get().overlay_scale / 100.0f;
     const ImVec2 text_size = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
     const DcpOverlayBox::Rect work{viewport->WorkPos.x, viewport->WorkPos.y, viewport->WorkPos.x + viewport->WorkSize.x,
                                    viewport->WorkPos.y + viewport->WorkSize.y};
-    return {DcpOverlayBox::Place(corner, text_size.x, text_size.y, size, work), size};
+    return {after ? DcpOverlayBox::StackAfter(after->box, corner, text_size.x, text_size.y, size, work)
+                  : DcpOverlayBox::Place(corner, text_size.x, text_size.y, size, work), size};
 }
 
 void DrawPanel(const Panel& panel, const char* text) {
@@ -408,6 +410,15 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
         const std::string label = FrameCounterText();
         DrawPanel(PlacePanel(label.c_str(), DcpSettings::Get().overlay_corner), label.c_str());
     }
+    if (StartupOverlayVisible()) {
+        const bool stack = sos_startup_overlay_stack_fps(DcpSettings::Get().show_fps && frame_ms_avg > 0.0f, DcpSettings::Get().overlay_corner);
+        const Panel fps = stack ? PlacePanel(FrameCounterText().c_str(), 0) : Panel{};
+        char label[64];
+        std::snprintf(label, sizeof(label), "%s    ", sos_startup_overlay_text(sos_startup_overlay_state()));
+        const Panel panel = PlacePanel(label, 0, stack ? &fps : nullptr);
+        DrawPanel(panel, label);
+        DrawStartupActivity(panel.box, panel.size);
+    }
     if (background_total && !loading) {
         BackgroundLoading();
     }
@@ -571,7 +582,7 @@ void ShowNotice(const std::string& text) {
 }
 
 bool Visible() {
-    return initialized && (loading || background_total || cheat_open || DcpSettings::Get().show_fps || NoticeShown());
+    return initialized && (loading || background_total || cheat_open || DcpSettings::Get().show_fps || NoticeShown() || StartupOverlayVisible());
 }
 
 void LogPresent() {
