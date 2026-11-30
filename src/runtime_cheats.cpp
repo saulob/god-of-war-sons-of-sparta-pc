@@ -26,7 +26,7 @@ constexpr int kMaxFunctions = 32;
 constexpr size_t kNativeObject = 0x10;
 constexpr size_t kMaxHp = 0x38, kCurrentHp = 0x40, kGreyHp = 0x44;
 constexpr size_t kCurrentSpirit = 0x20, kMaxSpirit = 0x24;
-constexpr size_t kMaxMana = 0x2c;
+constexpr size_t kCurrentMana = 0x28, kManaTickTarget = 0x10;
 constexpr size_t kHitAffectedBySuperArmor = 0x43;
 constexpr size_t kHitReactorThisOffset = 0x70;
 constexpr size_t kArgsInstigator = 0x18;
@@ -53,7 +53,8 @@ constexpr UnitSpec kSpecs[kUnitCount] = {
      {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER},
      2},
     {"Infinite Spartan Spirit", {SOS_CHEAT_SITE_SPIRIT}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
-    {"Infinite Magic", {SOS_CHEAT_SITE_MAGIC}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
+    {"Infinite Magic", {SOS_CHEAT_SITE_MAGIC, SOS_CHEAT_SITE_MAGIC_EVENT, SOS_CHEAT_SITE_MAGIC_TICK}, 3,
+     {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
     {"Damage Multiplier", {SOS_CHEAT_SITE_DAMAGE}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
     {"Movement Speed", {SOS_CHEAT_SITE_MOVEMENT}, 1,
      {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER, SOS_CHEAT_FN_SLOPE_ALIGNED}, 3},
@@ -93,6 +94,7 @@ std::recursive_mutex lock;
 std::mutex gate_lifecycle;  // a crossing cannot start between Off deciding it is idle and removing the hooks
 std::atomic<bool> used{false};
 std::atomic<bool> any_available{false};
+std::atomic<unsigned> magic_reported{0};
 
 constexpr UnitId UnitOf(Toggle toggle) {
     switch (toggle) {
@@ -330,13 +332,49 @@ SOS_CHEAT_SYSV int Spirit(SosCheatContext* context, SosCheatVector* vectors) {
     return 0;
 }
 
-SOS_CHEAT_SYSV int Magic(SosCheatContext* context, SosCheatVector* vectors) {
-    void* mana = reinterpret_cast<void*>(context->rbx);
-    if (!units[kMagic].active.load(std::memory_order_relaxed) || !OnPlayer(mana)) {
+enum class ManaPath { Offset, Event, Tick };
+
+int HoldMana(ManaPath path, void* mana, void* source, float& value) {
+    if (!units[kMagic].active.load() || !Alive(mana) || !std::isfinite(value)) {
         return 0;
     }
-    vectors[0].f[0] = HeldMana(true, true, Field<float>(mana, kMaxMana), vectors[0].f[0]);
+    const bool delta = path == ManaPath::Tick;
+    const float current = Field<float>(mana, kCurrentMana);
+    if (!std::isfinite(current) || value >= (delta ? 0.0f : current)) {
+        return 0;
+    }
+    void* target = source;
+    if (path == ManaPath::Offset) {
+        target = game.get_game_object(mana, nullptr);
+    } else if (delta) {
+        target = source ? Field<void*>(source, kManaTickTarget) : nullptr;
+    }
+    const bool prevent = PlayerObject(target) && units[kMagic].active.load();
+    if (prevent) {
+        value = delta ? 0.0f : current;
+    }
+    const unsigned bit = 1u << (2 * static_cast<unsigned>(path) + (prevent ? 1u : 0u));
+    if (!(magic_reported.load(std::memory_order_relaxed) & bit) &&
+        !(magic_reported.fetch_or(bit, std::memory_order_relaxed) & bit)) {
+        constexpr const char* names[] = {"OffsetMana", "AffectMana", "OffsetManaPerSec"};
+        std::printf("DEBUG_SAULO Infinite Magic: %s consumption %s\n", names[static_cast<unsigned>(path)],
+                    prevent ? "prevented for player" : "unchanged (owner rejected or disabled)");
+    }
     return 0;
+}
+
+SOS_CHEAT_SYSV int Magic(SosCheatContext* context, SosCheatVector* vectors) {
+    return HoldMana(ManaPath::Offset, reinterpret_cast<void*>(context->rbx), nullptr, vectors[0].f[0]);
+}
+
+SOS_CHEAT_SYSV int MagicEvent(SosCheatContext* context, SosCheatVector* vectors) {
+    return HoldMana(ManaPath::Event, reinterpret_cast<void*>(context->r15), reinterpret_cast<void*>(context->r14),
+                    vectors[0].f[0]);
+}
+
+SOS_CHEAT_SYSV int MagicTick(SosCheatContext* context, SosCheatVector* vectors) {
+    return HoldMana(ManaPath::Tick, reinterpret_cast<void*>(context->rbx), reinterpret_cast<void*>(context->r14),
+                    vectors[0].f[0]);
 }
 
 // EventModule_Damage::ApplyModule: scales the private cloned DamageConfig before TakeDamage runs,
@@ -1057,6 +1095,8 @@ constexpr SosCheatHandler kHandlers[SOS_CHEAT_SITE_COUNT] = {
     SuperArmorImpulse,
     SuperArmorTriggerKnockback,
     SuperArmorLastHitImpulse,
+    MagicEvent,
+    MagicTick,
 };
 
 std::string ReadFile(const char* path) {
@@ -1108,6 +1148,7 @@ extern "C" {
 void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatBuild* build, uint8_t* stubs,
                                   size_t stubs_size, const SosCheatBindings* bindings, char* message, size_t message_size) {
     const std::lock_guard guard(lock);
+    magic_reported.store(0, std::memory_order_relaxed);
     int ready = 0;
     std::string unavailable;
     for (int id = 0; id < kUnitCount; ++id) {
@@ -1147,6 +1188,9 @@ void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatB
     }
     if (build) {
         game = bindings ? *bindings : ResolveBindings(image, build);
+    }
+    if (units[kMagic].available) {
+        std::printf("DEBUG_SAULO Infinite Magic: three detours ready\n");
     }
     if (units[kSuperArmor].available) {
         std::printf("Cheats: Super Armor ready\n");

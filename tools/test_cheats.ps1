@@ -11,23 +11,23 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$parent = (Resolve-Path -LiteralPath $parent).Path
+$parent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
 $temp = Join-Path $parent ('sos_cheats_' + [guid]::NewGuid().ToString('N').Substring(0, 12))
 
 # Removes only the folder this run made: never an empty path, the repository, an ancestor of it, .git or .claude.
 function Remove-RunFolder([string]$Path) {
-    if ([string]::IsNullOrWhiteSpace($Path) -or $Path -in @('.', '..')) { return }
-    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathRooted($Path)) { throw 'Invalid test path' }
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $full = (Resolve-Path -LiteralPath $Path).Path.TrimEnd('\')
     $repo = [IO.Path]::GetFullPath($root).TrimEnd('\')
     $leaf = Split-Path $full -Leaf
     $inside = $full.StartsWith($parent.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
     $related = $full.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase) -or $repo.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)
-    if (-not $inside -or $related -or -not $leaf.StartsWith('sos_cheats_') -or $leaf -in @('.git', '.claude')) {
+    if ($full -ne $temp -or -not $inside -or $related -or -not $leaf.StartsWith('sos_cheats_') -or
+        ((Get-Item -LiteralPath $full -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "refusing to remove '$Path'"
     }
-    if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force }
+    Remove-Item -LiteralPath $full -Recurse -Force
 }
 
 New-Item -ItemType Directory -Path $temp | Out-Null
@@ -216,6 +216,8 @@ try {
         @{ File = 'runtime_cheats.cpp'; Old = "    session.Set(which, saved, on);"; New = "    saved.toggles[Index(which)] = on;`n    session.Set(which, saved, on);"; What = 'an F10 override saved as the launcher value' }
         @{ File = 'runtime_cheats.cpp'; Old = "    session.Reset();`n"; New = "`n"; What = 'a new session keeps the F10 overrides' }
         @{ File = 'runtime_cheats.cpp'; Old = '    const SosCheatWrite result = Transition(unit, false);'; New = '    const SosCheatWrite result = SOS_CHEAT_WRITE_DONE;'; What = 'restore removed' }
+        @{ File = 'runtime_cheats.cpp'; Old = 'ManaPath::Event, reinterpret_cast<void*>(context->r15)'; New = 'ManaPath::Event, reinterpret_cast<void*>(context->r14)'; What = 'inline Magic event reads the target instead of the mana component' }
+        @{ File = 'runtime_cheats.cpp'; Old = 'target = source ? Field<void*>(source, kManaTickTarget) : nullptr;'; New = 'target = source && Field<void*>(source, kManaTickTarget) ? game.get_game_object(mana, nullptr) : nullptr;'; What = 'inline Magic tick rejects player mana on a child object' }
         @{ File = 'runtime_cheats.cpp'; Old = '        game.wallet_add(wallet, items[i], amount, hide, nullptr);'; New = '        game.wallet_add(wallet, items[i], amount - game.wallet_amount(wallet, items[i], nullptr), hide, nullptr);'; What = 'Add 1000 Blood Orbs overwrites the count instead of adding' }
         @{ File = 'runtime_cheats.cpp'; Old = "    damage = MultipliedDamage(factor, original);"; New = "    (void)MultipliedDamage(factor, original);"; What = 'Damage Multiplier does not write the scaled damage to the cloned config' }
         @{ File = 'runtime_cheats.cpp'; Old = '    wallet_action.store(action);'; New = "    game.get_pawn(nullptr, nullptr);`n    wallet_action.store(action);"; What = 'an item action touches game objects on the requesting (window) thread' }
@@ -252,7 +254,6 @@ try {
         }
         $mutantSandbox = Join-Path $folder 'sos_cheats_data'
         New-Item -ItemType Directory -Path $mutantSandbox | Out-Null
-        if (Test-Path -LiteralPath $exe) { Remove-Item -LiteralPath $exe -Force }
         & $compile
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) {
             Report "mutation '$($m.What)' compiles" $false

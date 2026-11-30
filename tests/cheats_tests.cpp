@@ -168,10 +168,6 @@ void TestRules() {
     Check(cheats::HeldSpirit(true, false, 50.0f, {20.0f, -10.0f}).delta == -10.0f, "Spirit: only the player");
     Check(cheats::HeldSpirit(false, true, 50.0f, {20.0f, -10.0f}).current == 20.0f, "Spirit Off: original behaviour");
 
-    Check(cheats::HeldMana(true, true, 40.0f, 3.0f) == 40.0f, "Magic: a cost leaves it at the maximum");
-    Check(cheats::HeldMana(true, true, 40.0f, 40.0f) == 40.0f, "Magic: a gain stops at the maximum (clamp)");
-    Check(cheats::HeldMana(true, false, 40.0f, 3.0f) == 3.0f, "Magic: only the player");
-    Check(cheats::HeldMana(false, true, 40.0f, 3.0f) == 3.0f, "Magic Off: original behaviour");
 
     Check(cheats::SuperArmorActive(true, true) && !cheats::SuperArmorActive(false, true) &&
               !cheats::SuperArmorActive(true, false) && !cheats::SuperArmorActive(false, false),
@@ -492,7 +488,8 @@ constexpr uint32_t kGodHp = 0x1000, kGodGrey = 0x1100, kSpiritFn = 0x1200, kMagi
                    kMovementFn = 0x1500, kIdentity = 0x1580, kStringNew = 0x1590, kJumpFn = 0x1600, kWalletFn = 0x1700,
                    kRegsFn = 0x1800, kGateMoveFn = 0x1900, kGateBlockedFn = 0x1a00, kGateLockFn = 0x1b00,
                    kSuperArmorReactFn = 0x1c00, kSuperArmorImpulseFn = 0x1d00, kSuperArmorTriggerKbFn = 0x1e00,
-                   kSuperArmorLastImpulseFn = 0x1f00, kLastImpulseTarget = 0x1f80;
+                   kSuperArmorLastImpulseFn = 0x1f00, kLastImpulseTarget = 0x1f80,
+                   kMagicEventFn = 0x2000, kMagicTickFn = 0x2100;
 
 struct Code {
     uint32_t at;
@@ -519,6 +516,10 @@ const std::vector<Code>& Functions() {
         {kSpiritFn, Join({{0x53, 0x48, 0x89, 0xfb, 0xc5, 0xf8, 0x28, 0xc8}, Nops(8),
                           {0xc5, 0xf2, 0x58, 0x43, 0x20, 0xc5, 0xfa, 0x11, 0x43, 0x20, 0x5b, 0xc3}})},
         {kMagicFn, Join({{0x53, 0x48, 0x89, 0xfb}, Nops(12), {0xc5, 0xfa, 0x11, 0x43, 0x28, 0x5b, 0xc3}})},
+        {kMagicEventFn, Join({{0x41, 0x57, 0x41, 0x56, 0x49, 0x89, 0xff, 0x49, 0x89, 0xf6}, Nops(6),
+                              {0xc4, 0xc1, 0x7a, 0x11, 0x47, 0x28, 0x41, 0x5e, 0x41, 0x5f, 0xc3}})},
+        {kMagicTickFn, Join({{0x53, 0x41, 0x56, 0x48, 0x89, 0xfb, 0x49, 0x89, 0xf6}, Nops(7),
+                             {0xc5, 0xfa, 0x58, 0x43, 0x28, 0xc5, 0xfa, 0x11, 0x43, 0x28, 0x41, 0x5e, 0x5b, 0xc3}})},
         {kDamageFn, Join({{0x53, 0x41, 0x54, 0x41, 0x55, 0x48, 0x89, 0xfb, 0x49, 0x89, 0xf4, 0x49, 0x89, 0xd5},
                           Nops(2),
                           {0xc4, 0xc1, 0x7a, 0x10, 0x45, 0x10},
@@ -611,6 +612,8 @@ struct Synthetic {
         b.sites[SOS_CHEAT_SITE_GOD_GREY] = Site(kGodGrey + 0x10, 5, 5, -1, 0, kGodGrey, kGodGrey + 0x20);
         b.sites[SOS_CHEAT_SITE_SPIRIT] = Site(kSpiritFn + 0x10, 5, 5, -1, 0, kSpiritFn, kSpiritFn + 0x20);
         b.sites[SOS_CHEAT_SITE_MAGIC] = Site(kMagicFn + 0x10, 5, 5, -1, 0, kMagicFn, kMagicFn + 0x20);
+        b.sites[SOS_CHEAT_SITE_MAGIC_EVENT] = Site(kMagicEventFn + 0x10, 6, 6, -1, 0, kMagicEventFn, kMagicEventFn + 0x20);
+        b.sites[SOS_CHEAT_SITE_MAGIC_TICK] = Site(kMagicTickFn + 0x10, 5, 5, -1, 0, kMagicTickFn, kMagicTickFn + 0x20);
         b.sites[SOS_CHEAT_SITE_DAMAGE] = Site(kDamageFn + 0x10, 6, 6, -1, 0, kDamageFn, kDamageFn + 0x20);
         b.sites[SOS_CHEAT_SITE_MOVEMENT] = Site(kMovementFn + 0x10, 5, 5, -1, 1, kMovementFn, kMovementFn + 0x20);
         b.sites[SOS_CHEAT_SITE_JUMP] = Site(kJumpFn + 0x10, 7, 7, 2, 0, kJumpFn, kJumpFn + 0x20);
@@ -905,6 +908,84 @@ bool ChangedOnlyAt(const Synthetic& s, std::initializer_list<int> sites) {
 
 // ---- runtime on synthetic code ----------------------------------------------------------------------------------------
 
+void TestMagicRuntime(Synthetic& s) {
+    constexpr auto magic = cheats::Toggle::InfiniteMagic;
+    using InlineManaFn = void(SOS_CHEAT_SYSV*)(void*, void*, float);
+    const auto offset = s.Fn<VitalsFn>(kMagicFn);
+    const auto event = s.Fn<InlineManaFn>(kMagicEventFn);
+    const auto tick = s.Fn<InlineManaFn>(kMagicTickFn);
+    Obj mana_p(true), mana_e, player1(true, 0), player2(true, 1), enemy, childMana, args;
+    for (Obj* mana : {&mana_p, &mana_e, &childMana}) {
+        mana->At<float>(0x28) = 20.0f;
+        mana->At<float>(0x2c) = 40.0f;
+    }
+    runtime_cheats_start_text("cheat_infinite_magic=1\ncheat_infinite_spirit=1");
+    Check(Toggle(magic) == SOS_CHEAT_ON && Toggle(cheats::Toggle::InfiniteSpirit) == SOS_CHEAT_ON,
+          "saved Magic starts with all three hooks alongside Spirit");
+    args.At<void*>(0x10) = &player1;
+    for (int i = 0; i < 3; ++i) {
+        offset(&mana_p, 3.0f);
+        event(&mana_p, &player1, 3.0f);
+        tick(&childMana, &args, -5.0f);
+        Check(mana_p.At<float>(0x28) == 20.0f && childMana.At<float>(0x28) == 20.0f,
+              "all paths preserve partial mana over repeated costs");
+    }
+    event(&mana_e, &enemy, 16.0f);
+    offset(&mana_e, 12.0f);
+    args.At<void*>(0x10) = &enemy;
+    tick(&mana_e, &args, -4.0f);
+    Check(mana_e.At<float>(0x28) == 8.0f, "all paths leave enemy spending native");
+    offset(&mana_p, 24.0f);
+    event(&mana_p, &player1, 25.0f);
+    args.At<void*>(0x10) = &player2;
+    tick(&childMana, &args, 3.0f);
+    tick(&childMana, &args, -4.0f);
+    Check(mana_p.At<float>(0x28) == 25.0f && childMana.At<float>(0x28) == 23.0f &&
+              childMana.At<float>(0x2c) == 40.0f, "restoration remains native and a replacement player root is recognised");
+    Obj replacementMana;
+    replacementMana.At<float>(0x28) = 15.0f;
+    event(&replacementMana, &player2, 4.0f);
+    tick(&replacementMana, &args, -5.0f);
+    Check(replacementMana.At<float>(0x28) == 15.0f, "a replacement mana instance is protected with no cached owner");
+    event(&childMana, nullptr, 18.0f);
+    tick(&childMana, nullptr, -3.0f);
+    player2.At<void*>(0x10) = nullptr;
+    tick(&childMana, &args, -2.0f);
+    Check(childMana.At<float>(0x28) == 13.0f, "absent args and unavailable targets leave spending native");
+    childMana.At<void*>(0x10) = nullptr;
+    event(&childMana, &player1, 12.0f);
+    Check(childMana.At<float>(0x28) == 12.0f, "an unavailable mana object is ignored by the cheat");
+    runtime_cheat_toggle(int(magic));
+    offset(&mana_p, 19.0f);
+    event(&replacementMana, &player1, 10.0f);
+    args.At<void*>(0x10) = &player1;
+    tick(&replacementMana, &args, -5.0f);
+    Check(mana_p.At<float>(0x28) == 19.0f && replacementMana.At<float>(0x28) == 5.0f,
+          "F10 Off immediately restores native behavior at all three sites");
+    runtime_cheat_toggle(int(magic));
+    event(&replacementMana, &player1, 1.0f);
+    Check(Toggle(magic) == SOS_CHEAT_ON && replacementMana.At<float>(0x28) == 5.0f,
+          "F10 On reinstalls the inline event hook");
+    runtime_cheat_toggle(int(magic));
+    runtime_cheat_toggle(int(cheats::Toggle::InfiniteSpirit));
+    Check(s.Pristine(), "Spirit and Magic Off leave no residual patch");
+    const auto& third = s.build.sites[SOS_CHEAT_SITE_MAGIC_TICK];
+    s.Protect(PAGE_EXECUTE_READWRITE);
+    s.image[third.rva] ^= 1;
+    s.Protect(PAGE_EXECUTE_READ);
+    runtime_cheat_toggle(int(magic));
+    event(&replacementMana, &player1, 1.0f);
+    Check(Toggle(magic) != SOS_CHEAT_ON && replacementMana.At<float>(0x28) == 1.0f &&
+              s.image[s.build.sites[SOS_CHEAT_SITE_MAGIC].rva] == 0xc5 &&
+              s.image[s.build.sites[SOS_CHEAT_SITE_MAGIC_EVENT].rva] == 0xc4,
+          "a foreign third site rolls back both earlier Magic detours");
+    s.Protect(PAGE_EXECUTE_READWRITE);
+    s.image[third.rva] = third.original[0];
+    s.Protect(PAGE_EXECUTE_READ);
+    Check(s.Pristine(), "Magic rollback restores the other sites byte for byte");
+    Install(s, &s.build);
+}
+
 void TestSyntheticRuntime(const fs::path& sandbox) {
     Synthetic s;
     std::string message;
@@ -971,16 +1052,8 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
     Check(spirit_e.At<float>(0x20) == 10.0f, "Spirit: only the player");
     runtime_cheat_toggle(int(cheats::Toggle::InfiniteSpirit));
 
-    runtime_cheat_toggle(int(cheats::Toggle::InfiniteMagic));
-    Obj mana_p(true), mana_e(false);
-    mana_p.At<float>(0x2c) = 40.0f;
-    s.Fn<VitalsFn>(kMagicFn)(&mana_p, 3.0f);
-    Check(mana_p.At<float>(0x28) == 40.0f, "Magic: the stored value is the maximum");
-    mana_e.At<float>(0x2c) = 40.0f;
-    s.Fn<VitalsFn>(kMagicFn)(&mana_e, 3.0f);
-    Check(mana_e.At<float>(0x28) == 3.0f, "Magic: only the player");
-    runtime_cheat_toggle(int(cheats::Toggle::InfiniteMagic));
-    Check(s.Pristine(), "Spirit and Magic Off leave no residual patch");
+    TestMagicRuntime(s);
+
 
     // Damage: EventModule_Damage::ApplyModule scales only the private cloned DamageConfig and returns directly to guest code.
     Obj shared_config, source_p(true), source_p2(true), source_e(false), target_p(true), target_e(false), target_e2(false), args;
