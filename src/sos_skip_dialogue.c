@@ -301,15 +301,16 @@ static void invalidate_advance(void) {
     game.manual.invalidated = true;
 }
 
+static bool timeline_still_playing(const Playback *playback);
+
 static void check_acceleration(uint64_t now) {
     const Playback *playback = &game.acceleration.playback;
+    Handle mixer_graph;
     if (!game.acceleration.active) return;
     if (now >= game.acceleration.deadline) {
         restore_speed("timeout");
-    } else if (!playback_root_valid(playback) || !game.api.handle_valid(&playback->mixer) ||
-               !game.api.graph_playing(&playback->graph) ||
-               game.api.root_count(&playback->graph) != 1 ||
-               game.api.get_resolver(&playback->graph) != playback->director)
+    } else if (!playback_root_valid(playback) || !timeline_still_playing(playback) ||
+               !get_graph(playback->mixer, &mixer_graph) || !same_handle(mixer_graph, playback->graph))
         restore_speed("graph stopped or invalid");
     else if (game.api.get_speed(&playback->root) != scene_speed)
         restore_speed("speed changed by game");
