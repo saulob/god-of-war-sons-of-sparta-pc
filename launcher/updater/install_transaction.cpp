@@ -79,6 +79,12 @@ bool ReadManifest(const UpdateJob& job, const InstallOptions& options, std::vect
       error = "The update manifest contains a protected path: " + normalized + ".";
       return false;
     }
+    if (normalized == kReleaseManifest &&
+        (line != normalized || !IsRegularFile(job.staging_dir / "sons_of_sparta.exe") ||
+         !IsRegularFile(job.install_dir / "sons_of_sparta.exe") || seen.contains(normalized))) {
+      error = "The update manifest contains an invalid release manifest entry.";
+      return false;
+    }
     if (!seen.insert(normalized).second) {
       continue;
     }
@@ -87,7 +93,18 @@ bool ReadManifest(const UpdateJob& job, const InstallOptions& options, std::vect
     entry.source = job.staging_dir / PathFromUtf8(normalized);
     entry.target = job.install_dir / PathFromUtf8(normalized);
     entry.backup = job.backup_dir / PathFromUtf8(normalized);
-    if (!PathIsWithin(entry.source, job.staging_dir) || !IsRegularFile(entry.source)) {
+    if (normalized == kReleaseManifest) {
+      std::error_code ec;
+      const auto status = std::filesystem::symlink_status(entry.target, ec);
+      if (status.type() != std::filesystem::file_type::not_found &&
+          (ec || !IsRegularFile(entry.target) || std::filesystem::hard_link_count(entry.target, ec) != 1 || ec ||
+           Utf8Path(std::filesystem::canonical(entry.target, ec).filename()) != kReleaseManifest || ec)) {
+        error = "The installed release manifest has an unexpected name or file type.";
+        return false;
+      }
+    }
+    if (!PathIsWithin(entry.source, job.staging_dir) || HasReparseAncestor(entry.source, job.staging_dir) ||
+        !IsRegularFile(entry.source)) {
       error = "The update is missing " + normalized + ".";
       return false;
     }

@@ -1,5 +1,7 @@
 # God of War: Sons of Sparta PC v@VERSION@
 
+@RECOMPLAUNCHER_UPGRADE@
+
 An update of this unofficial PC port, on top of v0.1.1. It adds map and dialogue options, new cheats, configurable port hotkeys, Xbox map and Region Report prompt fixes, support for consolidated USA 1.01 packages and a candidate compatibility path for legacy Intel graphics. The port runs the PlayStation 4 version of *God of War: Sons of Sparta* natively on Windows x64 and, experimentally, on Linux x86-64 and Steam Deck. It is a fan project, not affiliated with or endorsed by Sony Interactive Entertainment, Santa Monica Studio or any other rights holder
 
 **No game files are included.** You need your own legally obtained *God of War: Sons of Sparta* PS4 package of a supported build: `CUSA57767` USA **1.00**, or `CUSA57767` USA **1.01**. The 1.01 update can be installed over 1.00 or from a consolidated USA 1.01 package. Install it from the launcher's **Play** page

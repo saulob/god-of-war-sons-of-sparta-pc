@@ -9,6 +9,7 @@
 
 #include "updater/third_party/miniz/miniz.h"
 #include "updater/update_paths.h"
+#include "release_assets.h"
 
 namespace trg::update {
 namespace {
@@ -41,6 +42,21 @@ std::string DuplicateKey(std::string path) {
   std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return char(std::tolower(c)); });
 #endif
   return path;
+}
+
+bool IsManifestArchivePath(std::string_view path) {
+  if (path == kReleaseManifest) return true;
+  const size_t slash = path.find('/');
+  if (slash == path.npos || path.substr(slash + 1) != kReleaseManifest) return false;
+  const auto wrapper = path.substr(0, slash);
+  constexpr std::string_view suffix = "-windows-x64";
+  if (!wrapper.starts_with(sos::kReleaseAssetPrefix) || !wrapper.ends_with(suffix) ||
+      wrapper.size() <= sos::kReleaseAssetPrefix.size() + suffix.size()) return false;
+  const auto version = wrapper.substr(sos::kReleaseAssetPrefix.size(),
+                                      wrapper.size() - sos::kReleaseAssetPrefix.size() - suffix.size());
+  return std::count(version.begin(), version.end(), '.') == 2 &&
+         version.find_first_not_of("0123456789.") == version.npos &&
+         version.front() != '.' && version.back() != '.' && version.find("..") == version.npos;
 }
 
 bool ReadArchive(const std::filesystem::path& archive, const ZipLimits& limits, std::vector<std::uint8_t>& data,
@@ -104,6 +120,8 @@ bool ExtractZip(const std::filesystem::path& archive, const std::filesystem::pat
     return false;
   }
   std::set<std::string> names;
+  std::set<std::string> top_level;
+  std::string manifest;
   std::uint64_t total = 0;
   for (mz_uint index = 0; index < entries; ++index) {
     mz_zip_archive_file_stat stat{};
@@ -126,7 +144,13 @@ bool ExtractZip(const std::filesystem::path& archive, const std::filesystem::pat
       error = "The update archive contains an unsafe path (" + reason + ").";
       return false;
     }
-    if (IsProtectedRelativePath(normalized)) {
+    if (IsManifestArchivePath(normalized)) {
+      if (directory || raw_name != normalized || !manifest.empty()) {
+        error = "The update archive contains an invalid release manifest entry.";
+        return false;
+      }
+      manifest = normalized;
+    } else if (IsProtectedRelativePath(normalized)) {
       error = "The update archive contains a protected path: " + normalized + ".";
       return false;
     }
@@ -134,6 +158,7 @@ bool ExtractZip(const std::filesystem::path& archive, const std::filesystem::pat
       error = "The update archive contains the same path twice: " + normalized + ".";
       return false;
     }
+    top_level.insert(normalized.substr(0, normalized.find('/')));
     if (directory) {
       continue;
     }
@@ -141,7 +166,8 @@ bool ExtractZip(const std::filesystem::path& archive, const std::filesystem::pat
       error = "The update archive uses an unsupported entry.";
       return false;
     }
-    if (IsSymlinkZipEntry(stat.m_external_attr)) {
+    if (IsSymlinkZipEntry(stat.m_external_attr) ||
+        (normalized == manifest && (stat.m_external_attr & 0x400u))) {
       error = "The update archive contains a symbolic link: " + normalized + ".";
       return false;
     }
@@ -158,7 +184,8 @@ bool ExtractZip(const std::filesystem::path& archive, const std::filesystem::pat
     }
 
     const std::filesystem::path target = destination / PathFromUtf8(normalized);
-    if (!PathIsWithin(target, destination)) {
+    if (!PathIsWithin(target, destination) || HasReparseAncestor(target, destination) ||
+        std::filesystem::symlink_status(target, ec).type() != std::filesystem::file_type::not_found) {
       error = "The update archive contains a path outside the staging folder.";
       return false;
     }
@@ -179,6 +206,16 @@ bool ExtractZip(const std::filesystem::path& archive, const std::filesystem::pat
     out.close();
     if (!out) {
       error = "Cannot write the update file " + normalized + ".";
+      return false;
+    }
+  }
+  if (!manifest.empty()) {
+    std::filesystem::path root;
+    if ((manifest != kReleaseManifest &&
+         (top_level.size() != 1 || *top_level.begin() != manifest.substr(0, manifest.find('/')))) ||
+        !ResolveStagingRoot(destination, {"sons_of_sparta.exe"}, root, error) ||
+        root / PathFromUtf8(kReleaseManifest) != destination / PathFromUtf8(manifest)) {
+      error = "The release manifest must be next to sons_of_sparta.exe at the release root.";
       return false;
     }
   }
@@ -245,7 +282,7 @@ bool ValidateStaging(const std::filesystem::path& staging, const std::vector<std
     if (ec) {
       break;
     }
-    if (std::filesystem::is_symlink(status)) {
+    if (std::filesystem::is_symlink(status) || HasReparseAncestor(it->path() / ".", staging)) {
       error = "The update staging folder contains a symbolic link.";
       return false;
     }
@@ -265,6 +302,12 @@ bool ValidateStaging(const std::filesystem::path& staging, const std::vector<std
     }
     if (IsProtectedRelativePath(path)) {
       error = "The update staging folder contains a protected path: " + path + ".";
+      return false;
+    }
+    if (path == kReleaseManifest &&
+        (!IsRegularFile(it->path()) || std::filesystem::hard_link_count(it->path(), ec) != 1 || ec ||
+         !IsRegularFile(staging / "sons_of_sparta.exe"))) {
+      error = "The release manifest has no sibling sons_of_sparta.exe.";
       return false;
     }
     const std::uintmax_t size = it->file_size(ec);
@@ -305,6 +348,7 @@ bool ValidateStaging(const std::filesystem::path& staging, const std::vector<std
 std::vector<std::string> ListStagingFiles(const std::filesystem::path& staging, std::string& error) {
   error.clear();
   std::vector<std::string> files;
+  if (!ValidateStaging(staging, {}, error)) return {};
   std::error_code ec;
   for (std::filesystem::recursive_directory_iterator it(staging, ec), end; !ec && it != end; it.increment(ec)) {
     const std::filesystem::file_status status = it->symlink_status(ec);

@@ -125,7 +125,8 @@ function Test-ReleaseFolder([string]$Folder, [string]$Version, [string]$Objdump)
     }
     $exe = Join-Path $Folder 'sons_of_sparta.exe'
     $updater = Join-Path $Folder 'trg-updater.exe'
-    foreach ($req in 'sons_of_sparta.exe', 'trg-updater.exe', 'README.txt', 'LICENSE.txt',
+    $manifestName = 'recomplauncher.json'
+    foreach ($req in 'sons_of_sparta.exe', 'trg-updater.exe', 'README.txt', 'LICENSE.txt', $manifestName,
                      'assets\launcher\header-art.png', 'assets\launcher\sponsor-heart.png', 'licenses\THIRD-PARTY-LICENSES.txt',
                      'licenses\VENDOR.txt', 'licenses\components\Boost\LICENSE_1_0.txt') {
         if (-not (Test-Path -LiteralPath (Join-Path $Folder $req) -PathType Leaf)) {
@@ -205,7 +206,18 @@ function Test-ReleaseFolder([string]$Folder, [string]$Version, [string]$Objdump)
         if ($forbiddenExts -contains $extLower) { $problems.Add("Forbidden extension in package: $rel") }
         if ($nameLower -like 'vklayer_*' -or $nameLower -like 'renderdoc*') { $problems.Add("Forbidden debug/layer file: $rel") }
         if ($protected.Files -contains $nameLower) { $problems.Add("Updater-protected filename staged: $rel") }
-        if ($protected.Exts -contains $extLower) { $problems.Add("Updater-protected extension staged: $rel") }
+        if ($rel -ceq $manifestName) {
+            $reference = Join-Path $root $manifestName
+            $match = [Convert]::ToBase64String([IO.File]::ReadAllBytes($reference)) -ceq
+                     [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
+            if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $match) {
+                $problems.Add("$manifestName must be a regular file identical to the repository copy")
+            }
+            try {
+                $profile = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+                if ($profile.format -isnot [ValueType] -or $profile.format -ne 1) { throw 'expected format 1' }
+            } catch { $problems.Add("Invalid ${manifestName}: $_") }
+        } elseif ($protected.Exts -contains $extLower) { $problems.Add("Updater-protected extension staged: $rel") }
         foreach ($seg in $segments) {
             if ($protected.Names -contains $seg) { $problems.Add("Updater-protected path segment '$seg' in $rel") }
         }
@@ -395,6 +407,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $root "assets\launcher\$image") -Destination (Join-Path $stageRoot "assets\launcher\$image") -Force
     }
     Copy-Item -LiteralPath (Join-Path $root 'packaging\README.txt') -Destination (Join-Path $stageRoot 'README.txt') -Force
+    Copy-Item -LiteralPath (Join-Path $root 'recomplauncher.json') -Destination $stageRoot -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stageRoot 'LICENSE.txt') -Force
     Copy-Item -LiteralPath (Join-Path $root 'packaging\licenses\THIRD-PARTY-LICENSES.txt') -Destination (Join-Path $licensesDir 'THIRD-PARTY-LICENSES.txt') -Force
     $componentsSrc = Join-Path $root 'packaging\licenses\components'

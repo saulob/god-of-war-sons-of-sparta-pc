@@ -1,0 +1,501 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "God of War: Sons of Sparta",
+  "repo": "saulob/god-of-war-sons-of-sparta-pc",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "USA CUSA57767 base 1.00 or consolidated 1.01 PS4 PKG",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "pkg"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "update",
+      "label": "Official USA CUSA57767 1.01 update PKG for base 1.00 (optional)",
+      "role": "update",
+      "optional": true,
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "pkg"
+          ]
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "sons_of_sparta.exe",
+      "SonsOfSpartaPC-x86_64.AppImage"
+    ],
+    "args": [
+      "--sos-skip-launcher"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "sons_of_sparta.exe",
+      "SonsOfSpartaPC-x86_64.AppImage"
+    ],
+    "args": [
+      "--sos-prepare",
+      "--game={input:game}",
+      "--update={input:update}"
+    ],
+    "label": "Installing God of War: Sons of Sparta"
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/user/sons_of_sparta.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "display_mode",
+      "label": "Display mode",
+      "group": "Graphics",
+      "defaults": {
+        "display_mode": "windowed"
+      },
+      "choices": [
+        {
+          "label": "Windowed",
+          "set": {
+            "display_mode": "windowed"
+          }
+        },
+        {
+          "label": "Borderless Fullscreen",
+          "set": {
+            "display_mode": "borderless"
+          }
+        }
+      ]
+    },
+    {
+      "id": "render_resolution",
+      "label": "Render resolution",
+      "group": "Graphics",
+      "defaults": {
+        "render_resolution": "native"
+      },
+      "choices": [
+        {
+          "label": "Native (1080p)",
+          "set": {
+            "render_resolution": "native"
+          }
+        },
+        {
+          "label": "720p",
+          "set": {
+            "render_resolution": "720p"
+          }
+        },
+        {
+          "label": "1440p",
+          "set": {
+            "render_resolution": "1440p"
+          }
+        },
+        {
+          "label": "1800p",
+          "set": {
+            "render_resolution": "1800p"
+          }
+        },
+        {
+          "label": "4K",
+          "set": {
+            "render_resolution": "4K"
+          }
+        }
+      ]
+    },
+    {
+      "id": "aspect_ratio",
+      "label": "Aspect ratio",
+      "group": "Graphics",
+      "defaults": {
+        "aspect_ratio": "16:9"
+      },
+      "choices": [
+        {
+          "label": "16:9 Original",
+          "set": {
+            "aspect_ratio": "16:9"
+          }
+        },
+        {
+          "label": "16:10",
+          "set": {
+            "aspect_ratio": "16:10"
+          }
+        },
+        {
+          "label": "21:9 Ultrawide",
+          "set": {
+            "aspect_ratio": "21:9"
+          }
+        },
+        {
+          "label": "32:9 Super Ultrawide",
+          "set": {
+            "aspect_ratio": "32:9"
+          }
+        },
+        {
+          "label": "4:3",
+          "set": {
+            "aspect_ratio": "4:3"
+          }
+        },
+        {
+          "label": "5:4",
+          "set": {
+            "aspect_ratio": "5:4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Graphics",
+      "defaults": {
+        "vsync": "1"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vsync": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "vsync": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "frame_rate",
+      "label": "Frame rate",
+      "group": "Graphics",
+      "defaults": {
+        "frame_rate": "60"
+      },
+      "choices": [
+        {
+          "label": "30 FPS",
+          "set": {
+            "frame_rate": "30"
+          }
+        },
+        {
+          "label": "60 FPS (Original)",
+          "set": {
+            "frame_rate": "60"
+          }
+        },
+        {
+          "label": "90 FPS",
+          "set": {
+            "frame_rate": "90"
+          }
+        },
+        {
+          "label": "120 FPS",
+          "set": {
+            "frame_rate": "120"
+          }
+        },
+        {
+          "label": "144 FPS",
+          "set": {
+            "frame_rate": "144"
+          }
+        },
+        {
+          "label": "165 FPS",
+          "set": {
+            "frame_rate": "165"
+          }
+        },
+        {
+          "label": "240 FPS",
+          "set": {
+            "frame_rate": "240"
+          }
+        },
+        {
+          "label": "Unlimited",
+          "set": {
+            "frame_rate": "0"
+          }
+        }
+      ]
+    },
+    {
+      "id": "smaa",
+      "label": "Anti-aliasing",
+      "group": "Graphics",
+      "defaults": {
+        "smaa": "0"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "smaa": "0"
+          }
+        },
+        {
+          "label": "SMAA",
+          "set": {
+            "smaa": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fsr1",
+      "label": "Upscaling",
+      "group": "Graphics",
+      "defaults": {
+        "fsr1": "0"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fsr1": "0"
+          }
+        },
+        {
+          "label": "FSR 1",
+          "set": {
+            "fsr1": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "rcas",
+      "label": "RCAS sharpening",
+      "help": "Applies at render size, or as part of FSR 1 when upscaling.",
+      "group": "Graphics",
+      "defaults": {
+        "rcas": "1"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "rcas": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "rcas": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "controller_prompts",
+      "label": "Controller prompts",
+      "group": "Gameplay",
+      "defaults": {
+        "controller_prompts": "automatic"
+      },
+      "choices": [
+        {
+          "label": "Automatic",
+          "set": {
+            "controller_prompts": "automatic"
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "controller_prompts": "playstation"
+          }
+        },
+        {
+          "label": "Xbox",
+          "set": {
+            "controller_prompts": "xbox"
+          }
+        }
+      ]
+    },
+    {
+      "id": "skip_intro",
+      "label": "Skip Intro",
+      "group": "Gameplay",
+      "defaults": {
+        "skip_intro": "0"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "skip_intro": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "skip_intro": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "skip_dialogue",
+      "label": "Skip Dialogue",
+      "group": "Gameplay",
+      "defaults": {
+        "skip_dialogue": "0"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "skip_dialogue": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "skip_dialogue": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "reveal_full_map",
+      "label": "Reveal Full Map",
+      "group": "Gameplay",
+      "defaults": {
+        "reveal_full_map": "0"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "reveal_full_map": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "reveal_full_map": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "unlock_hermes_mode",
+      "label": "Unlock Hermes Mode",
+      "group": "Gameplay",
+      "defaults": {
+        "unlock_hermes_mode": "0"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "unlock_hermes_mode": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "unlock_hermes_mode": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "unlock_the_pit",
+      "label": "Unlock The Pit Early",
+      "group": "Gameplay",
+      "defaults": {
+        "unlock_the_pit": "0"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "unlock_the_pit": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "unlock_the_pit": "1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "show_fps",
+      "label": "Frame counter",
+      "group": "Graphics",
+      "defaults": {
+        "show_fps": "0"
+      },
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "show_fps": "0"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "show_fps": "1"
+          }
+        }
+      ]
+    }
+  ],
+  "saves": [
+    "{data}/user/data/savedata",
+    "{data}/user/savedata"
+  ],
+  "system": {
+    "windows": {
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    },
+    "linux": {
+      "glibc": "2.31",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    }
+  }
+}

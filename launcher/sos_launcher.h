@@ -49,6 +49,9 @@ typedef struct {
 
 /* 0 when the executable's folder is unknown, a path does not fit or SOS_GAME_BUILD cannot be used. */
 int sos_resolve_paths(const SosPathRequest* request, SosPaths* paths);
+int sos_recomplauncher_managed(void);
+int sos_recomplauncher_prepare(int argc, char** argv);
+int sos_managed_child_log(const char* logs_dir, const char* log_file);
 
 /* The folder holding this run's log: the log_file's parent when one is given, else logs_dir. 0 when
  * neither yields a path. */

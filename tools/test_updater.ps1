@@ -2,7 +2,7 @@
 # against a scripted loopback HTTP server (never GitHub); the trg-updater helper on a temporary install folder. The tests
 # are compiled directly with clang++ and start only console helper processes: no game, launcher, window or network.
 [CmdletBinding()]
-param()
+param([switch]$RecompLauncher)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -192,14 +192,20 @@ try {
 
     $core = 'github_release', 'install_transaction', 'json', 'sha256', 'update_job', 'update_paths', 'update_platform', 'update_zip', 'version' |
         ForEach-Object { Compile-Object (Join-Path $updater "$_.cpp") }
-    $controller = 'update_controller', 'update_http' | ForEach-Object { Compile-Object (Join-Path $updater "$_.cpp") }
-    $updateConfig = Compile-Object (Join-Path $launcher 'update_config.cpp')
-    $trgCore = 'settings', 'platform', 'download' | ForEach-Object { Compile-Object (Join-Path $trg "src\$_.cpp") 'c++17' }
-
     $exeTests = Join-Path $temp 'sos-update-tests.exe'
     $unitObject = Compile-Object (Join-Path $tests 'update_tests.cpp')
     Link-Test $exeTests (@($unitObject) + $core + $miniz) @('-lshell32')
+    if ($RecompLauncher) {
+        $env:TMP = $temp
+        $env:TEMP = $temp
+        Run-Test 'RecompLauncher ZIP and rollback' $exeTests @('--recomplauncher')
+        exit $failures.Count
+    }
     Run-Test 'updater (no network)' $exeTests
+
+    $controller = 'update_controller', 'update_http' | ForEach-Object { Compile-Object (Join-Path $updater "$_.cpp") }
+    $updateConfig = Compile-Object (Join-Path $launcher 'update_config.cpp')
+    $trgCore = 'settings', 'platform', 'download' | ForEach-Object { Compile-Object (Join-Path $trg "src\$_.cpp") 'c++17' }
 
     $exeNetwork = Join-Path $temp 'sos-update-network-tests.exe'
     $networkObject = Compile-Object (Join-Path $tests 'update_network_tests.cpp')
@@ -229,7 +235,18 @@ try {
     Invoke-Mutations $suites
 }
 finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    if ($RecompLauncher) {
+        $resolved = (Resolve-Path -LiteralPath $temp).ProviderPath
+        if ($resolved -cne $temp -or $resolved.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -or
+            $root.StartsWith($resolved, [StringComparison]::OrdinalIgnoreCase) -or
+            @(Get-ChildItem -LiteralPath $temp -Directory -Force).Count) {
+            throw "Unexpected RecompLauncher test residue at $temp. Inspect it before cleanup."
+        }
+        Get-ChildItem -LiteralPath $temp -Force -File | Remove-Item -Force
+        [IO.Directory]::Delete($resolved)
+    } else {
+        Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 if ($failures.Count -gt 0) {

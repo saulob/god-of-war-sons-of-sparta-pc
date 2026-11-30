@@ -740,6 +740,8 @@ static ImportClass classify_import(const char *name, const char *symbol, int lin
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc > 1 && !strcmp(argv[1], "--sos-prepare"))
+        return sos_recomplauncher_prepare(argc, argv);
 #ifndef _WIN32
     sos_ignore_sigpipe();
 #endif
@@ -751,7 +753,8 @@ int main(int argc, char **argv) {
     int check_imports = 0, cpu_only = 0, list_all = 0, skip_launcher = 0, force_launcher = 0, game_child = 0;
     const char *boot = NULL, *app0 = NULL, *content_profile = NULL;
     const char *prepare_view = NULL, *prepare_image = NULL;
-    const char *user_dir = "user", *logs_dir = "logs", *log_file = NULL;
+    static const char default_user_dir[] = "user", default_logs_dir[] = "logs";
+    const char *user_dir = default_user_dir, *logs_dir = default_logs_dir, *log_file = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--check-imports")) check_imports = 1;
         else if (!strcmp(argv[i], "--list-all")) list_all = 1;
@@ -775,7 +778,34 @@ int main(int argc, char **argv) {
         }
     }
 
-    char log_path[4200];
+    SosPaths paths = {0};
+    const SosPathRequest path_request = { boot, content_profile, app0, user_dir, logs_dir };
+    const int managed = sos_recomplauncher_managed();
+    int resolved_paths = 0;
+    if (managed) {
+        if (prepare_view || !sos_resolve_paths(&path_request, &paths)) {
+            fprintf(stderr, "%s\n", paths.error[0] ? paths.error : "Invalid managed startup");
+            return 1;
+        }
+        resolved_paths = 1;
+        logs_dir = paths.logs_dir;
+        if (!game_child || !sos_managed_child_log(logs_dir, log_file)) log_file = NULL;
+    }
+#ifndef _WIN32
+    else if (!prepare_view && ((getenv("APPIMAGE") && *getenv("APPIMAGE")) ||
+                              (getenv("SOS_PORTABLE_DIR") && *getenv("SOS_PORTABLE_DIR")))) {
+        const SosPathRequest portable = { boot, content_profile, app0,
+                                         user_dir == default_user_dir ? NULL : user_dir,
+                                         logs_dir == default_logs_dir ? NULL : logs_dir };
+        if (!sos_resolve_paths(&portable, &paths)) {
+            fprintf(stderr, "%s\n", paths.error);
+            return 1;
+        }
+        resolved_paths = 1;
+        logs_dir = paths.logs_dir;
+    }
+#endif
+    char log_path[4200] = {0};
     /* An existing --log file is continued: the session log tools\build.ps1 -Run started. */
     int log_started = 0;
     if (log_file) log_started = runtime_log_continue(log_file, log_path, sizeof(log_path));
@@ -827,10 +857,8 @@ int main(int argc, char **argv) {
     runtime_thread_reserve_tls();
 #endif
 
-    SosPaths paths;
     sos_startup_phase("configuration load");
-    const SosPathRequest path_request = { boot, content_profile, app0, user_dir, logs_dir };
-    if (!sos_resolve_paths(&path_request, &paths)) fail(paths.error);
+    if (!resolved_paths && !sos_resolve_paths(&path_request, &paths)) fail(paths.error);
     static char settings_file[4200];
     snprintf(settings_file, sizeof(settings_file), "%s/sons_of_sparta.ini", paths.user_dir);
     runtime_log_set_detailed(sos_detailed_logging(settings_file));
@@ -847,7 +875,7 @@ int main(int argc, char **argv) {
         if (!sos_logs_directory(paths.logs_dir, log_started ? log_path : NULL, log_folder, sizeof(log_folder)))
             snprintf(log_folder, sizeof(log_folder), "%s", paths.logs_dir);
         const SosLauncherConfig launcher = { paths.app0, paths.image_dir, paths.user_dir, settings_file, log_folder,
-                                            skip_launcher, force_launcher, system_usable, game_process,
+                                            skip_launcher && !force_launcher, force_launcher, system_usable, game_process,
                                             log_started ? log_path : NULL };
         sos_startup_phase("launcher handoff");
         const SosLauncherResult launched = sos_launcher_run(&launcher);
@@ -881,7 +909,8 @@ int main(int argc, char **argv) {
             return 0;
         }
 #endif
-        if (!sos_resolve_paths(&path_request, &paths)) fail(paths.error);
+        const SosPathRequest selected = {boot, content_profile, app0, paths.user_dir, paths.logs_dir};
+        if (!sos_resolve_paths(&selected, &paths)) fail(paths.error);
     }
     printf("Overlay compatibility: %s game process\n", game_child ? "separate" : "original");
     if (!check_imports) {

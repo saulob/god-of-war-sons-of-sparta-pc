@@ -3,7 +3,12 @@
 #include <filesystem>
 #include <string>
 
+#include "game_files.h"
+
 namespace sos {
+
+bool ExecutableDirectory(std::filesystem::path& dir);
+GameRoots RecompGameRoots(const std::filesystem::path& root);
 
 // Empty strings ask for the default.
 struct PathRequest {

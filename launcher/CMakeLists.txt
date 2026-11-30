@@ -36,7 +36,7 @@ find_package(ZLIB REQUIRED)
 add_library(sos_launcher_core STATIC boot_image.cpp bug_report.cpp bug_report_link.cpp build_diagnostics.cpp
     controller_icons.cpp icon_bundle.cpp controller_prompts.c prompt_dialog.c image_glyphs.c file_browser.cpp
     game_files.cpp
-    game_install.cpp game_process.cpp game_profile.cpp header_art.cpp install_fs.cpp log_scrubber.cpp options.cpp page_icons.cpp paths.cpp
+    game_install.cpp game_process.cpp game_profile.cpp header_art.cpp install_fs.cpp log_scrubber.cpp options.cpp page_icons.cpp paths.cpp recomplauncher.cpp
     pkg_extract.cpp report_history.cpp resolution.cpp settings.cpp trophy_content.cpp localization/ui_text.cpp
     updater/json.cpp
     ${PROJECT_SOURCE_DIR}/src/net/json.cpp ${PROJECT_SOURCE_DIR}/src/net/report_link.cpp
@@ -51,7 +51,7 @@ target_link_libraries(sos_launcher_core PUBLIC trg_core SDL3::SDL3 sos_keys sos_
 # Hashes and ciphers: CNG on Windows, OpenSSL's libcrypto elsewhere.
 if (WIN32)
     target_sources(sos_launcher_core PRIVATE crypto_win.cpp ${PROJECT_SOURCE_DIR}/src/net/websocket_win.cpp)
-    target_link_libraries(sos_launcher_core PRIVATE bcrypt winhttp)
+    target_link_libraries(sos_launcher_core PRIVATE bcrypt winhttp shell32)
 else()
     find_package(OpenSSL REQUIRED COMPONENTS SSL Crypto)
     target_sources(sos_launcher_core PRIVATE crypto_openssl.cpp ${PROJECT_SOURCE_DIR}/src/net/websocket_posix.cpp)

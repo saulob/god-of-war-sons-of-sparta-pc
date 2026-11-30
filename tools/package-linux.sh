@@ -24,7 +24,7 @@ out_sha="${out_appimage}.sha256"
 APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
 source "$root/patches/appimage-runtime/baseline.env"
 
-for tool in readelf objcopy patchelf ldd sha256sum diff dpkg-query perl; do
+for tool in readelf objcopy patchelf ldd sha256sum diff dpkg-query perl python3; do
     command -v "$tool" >/dev/null || die "Missing packaging tool: $tool"
 done
 [[ -x $bin ]] || die "Missing Linux Release binary: $bin (run tools/build.sh --release first)"
@@ -237,10 +237,16 @@ sed -e "s/@VERSION@/$version/g" -e "s/@DATE@/$release_date/g" \
 
 cp -f "$root/packaging/icons/app-icon-256.png" "$appdir/sons-of-sparta-pc.png"
 cp -f "$root/packaging/icons/app-icon-256.png" "$appdir/.DirIcon"
+cp -f "$root/recomplauncher.json" "$appdir/recomplauncher.json"
 cp -f "$root/packaging/icons/app-icon-256.png" "$appdir/usr/share/icons/hicolor/256x256/apps/sons-of-sparta-pc.png"
 
 check_appdir() {
     local dir=$1
+    [[ -f "$dir/recomplauncher.json" && ! -L "$dir/recomplauncher.json" ]] &&
+        cmp -s "$root/recomplauncher.json" "$dir/recomplauncher.json" ||
+        die "AppDir manifest is missing or differs from the repository copy"
+    python3 -c 'import json, sys; value = json.load(open(sys.argv[1], encoding="utf-8"))["format"]; sys.exit(type(value) is not int or value != 1)' \
+        "$dir/recomplauncher.json" || die "Invalid RecompLauncher manifest format"
     [[ -x "$dir/AppRun" ]] || die "AppRun missing or not executable"
     [[ -x "$dir/usr/bin/sons_of_sparta" ]] || die "usr/bin/sons_of_sparta missing"
     [[ -f "$dir/usr/bin/assets/launcher/header-art.png" ]] || die "header-art.png missing"

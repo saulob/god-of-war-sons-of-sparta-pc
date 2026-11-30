@@ -179,8 +179,8 @@ function Get-GroupResult($Run, [string]$Scope, [string]$Label) {
     return Result 'PASS'
 }
 
-function Invoke-Helper([string]$Script, [string]$Scope) {
-    $run = Invoke-Native $shell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot $Script))
+function Invoke-Helper([string]$Script, [string]$Scope, [string[]]$Arguments = @()) {
+    $run = Invoke-Native $shell (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot $Script)) + $Arguments)
     Get-GroupResult $run $Scope $Script
 }
 
@@ -239,6 +239,9 @@ function Invoke-GitWhitespace {
 $parity = Join-Path $root 'scripts\build_parity_check.py'
 
 $steps = @(
+    @{ Name = 'recomplauncher-prepare'; Scope = 'host'; Title = 'RecompLauncher headless setup, data paths, cancellation and recovery'; Block = { Invoke-Helper 'test_install.ps1' 'host' @('-RecompLauncher') } },
+    @{ Name = 'recomplauncher-updater'; Scope = 'host'; Title = 'RecompLauncher ZIP staging, protected paths and rollback'; Block = { Invoke-Helper 'test_updater.ps1' 'host' @('-RecompLauncher') } },
+    @{ Name = 'recomplauncher-manifest'; Scope = 'host'; Title = 'RecompLauncher schema, settings and release packaging contract'; Block = { Invoke-PythonCheck @((Join-Path $root 'tests\recomplauncher_manifest_tests.py')) 'host' } },
     @{ Name = 'build-parity'; Scope = 'build'; Title = 'Build parity: every build-specific table (identity, Skip Intro sites, Xbox prompt sites and hook, dialog glyph sites, resolution sites) covers CUSA57767 1.00 and 1.01 and nothing else, the builds agree where they must, any local eboot or boot image is the supported build it is for, the builds register, agree on image size and fingerprint and share their base layer, and the AvPlayer caller (InitEx, 6 video buffers, auto start off, file callbacks, SetAvSyncMode None) is equivalent in both'; Block = { Invoke-PythonCheck @($parity) 'build' } },
     @{ Name = 'build-contract'; Scope = 'build'; Title = 'Build contract of CUSA57767 1.00 and 1.01 from the source tables alone (registration, fingerprints, every feature in every build, patched and verified ranges inside the image and shared by no two features, unknown builds refused) and mutated tables that must fail'; Block = { Invoke-Helper 'test_build_contract.ps1' 'build' } },
     @{ Name = 'build-evidence'; Scope = 'host'; Title = 'Local build evidence: boot image lookup (build\image, then build\research\image), game folders and extracted layers, and the gates and the run summary with only 1.00, only 1.01, both, a research image alone, no prepared folder and no data at all (temporary synthetic folders, no game data)'; Block = { Invoke-Helper 'test_build_evidence.ps1' 'host' } },

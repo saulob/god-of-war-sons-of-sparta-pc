@@ -8,6 +8,8 @@
 [![Downloads](https://img.shields.io/github/downloads/saulob/god-of-war-sons-of-sparta-pc/total?style=for-the-badge&color=e0bb32&labelColor=07101f&cacheSeconds=300)](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20experimental%20%7C%20Steam%20Deck%20experimental-00acc1?style=for-the-badge&labelColor=07101f)
 
+<a href="https://recomplauncher.com/game/god-of-war-sons-of-sparta-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 <sub>The game's original PS4 x86-64 code runs directly on the PC, with replacement PS4 system libraries and a Vulkan renderer derived from <a href="https://github.com/shadps4-emu/shadPS4">shadPS4</a>. It is not an emulator. <b>The game itself is not included</b>: bring your own legally obtained God of War: Sons of Sparta PS4 package.</sub>
 
 </div>
@@ -158,6 +160,24 @@ Both builds have the same features. The PC port version (`0.1.2`) identifies the
 game build (`1.00` or `1.01`) identifies the original game content installed from your own `.pkg` files.
 
 ## Installing
+
+### RecompLauncher
+
+Starting with 0.1.3, add the port in RecompLauncher and select your own PS4 `.pkg` for USA `CUSA57767` 1.00 or a
+consolidated 1.01. If you choose 1.00 you can also supply the official USA 1.01 update PKG. The badge's game page
+address is pending confirmation after submission.
+
+RecompLauncher installs the files with `--sos-prepare --game=PATH [--update=PATH]` and starts the game with
+`--sos-skip-launcher`. Use absolute package paths and omit the whole update argument when you have no update.
+In managed mode, `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA` select the external folder. It holds prepared files
+and boot images under `game/`, settings at `user/sons_of_sparta.ini`, saves under `user/data/savedata/` and
+`user/savedata/`, and logs under `logs/`. RecompLauncher manages program updates. Standalone installs keep their
+own launcher, updater and data folders.
+
+Windows users on v0.1.0 through v0.1.2 must install 0.1.3 once by extracting the Windows ZIP over the existing
+installation. Keep the existing `game`, `user` and `logs` folders.
+
+### Standalone
 
 1. Download **SonsOfSpartaPC-v&lt;version&gt;-windows-x64.zip** from the [latest release](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/latest) and extract it into a folder you can write to.
 2. Run **sons_of_sparta.exe**. The launcher opens.

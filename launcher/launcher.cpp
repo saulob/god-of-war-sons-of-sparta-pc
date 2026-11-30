@@ -422,8 +422,10 @@ public:
         SDL_free(locales);
         trg::SetTranslator(&TranslateLauncherText);
         launcher_ = std::make_unique<trg::Launcher>(MakeConfig());
-        updater_ = std::make_unique<trg::update::UpdateController>(MakeUpdateConfig(InstallDir()));
-        updater_->StartCheck();
+        if (!sos_recomplauncher_managed()) {
+            updater_ = std::make_unique<trg::update::UpdateController>(MakeUpdateConfig(InstallDir()));
+            updater_->StartCheck();
+        }
 
         outcome = Outcome::kRunning;
         host_.Reach(StartupStage::kPagesReady);
@@ -503,7 +505,7 @@ private:
         ImGui::BeginDisabled(play_.starting());
         const trg::Result result = launcher_->Frame();
         ImGui::EndDisabled();
-        if (result == trg::Result::kNone && !play_.starting()) {
+        if (updater_ && result == trg::Result::kNone && !play_.starting()) {
             if (HandleUpdateAction(
                     trg::update::DrawUpdateBanner(updater_->snapshot(), launcher_->config().theme, fonts_))) {
                 return Outcome::kQuit;
