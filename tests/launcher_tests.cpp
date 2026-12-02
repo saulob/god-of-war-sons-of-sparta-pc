@@ -15,6 +15,8 @@
 #include <string_view>
 #include <vector>
 
+#include "crypto.h"
+#include "embedded_file.h"
 #include "game_files.h"
 #include "game_process.h"
 #include "game_profile.h"
@@ -33,6 +35,10 @@
 
 namespace fs = std::filesystem;
 using namespace sos;
+
+namespace sos {
+extern const EmbeddedFile kPageIconFiles[];
+}
 
 namespace {
 
@@ -80,14 +86,14 @@ std::vector<fs::path> SourceFiles(const fs::path& folder) {
 std::string Relative(const fs::path& path) { return path.lexically_relative(kRoot).generic_string(); }
 
 void TestPages() {
-    const std::vector<std::string> expected = {"Play",     "Display",  "Graphics",   "Gameplay", "Cheats",
-                                               "Controls", "Trophies", "Bug Report", "About"};
+    const std::vector<std::string> expected = {"Play",     "Display",  "Graphics",   "Gameplay", "Online",
+                                               "Cheats",   "Controls", "Trophies",   "Bug Report", "About"};
     std::vector<std::string> actual;
     for (const PageId page : kPageOrder) {
         actual.emplace_back(PageName(page));
     }
-    Check(actual == expected, "page order is Play, Display, Graphics, Gameplay, Cheats, Controls, Trophies, Bug Report, About");
-    Check(std::count(actual.begin(), actual.end(), "Online") == 0, "no Online page");
+    Check(actual == expected, "page order is Play, Display, Graphics, Gameplay, Online, Cheats, Controls, Trophies, Bug Report, About");
+    Check(std::count(actual.begin(), actual.end(), "Online") == 1, "Online page present");
     Check(std::count(actual.begin(), actual.end(), "Cheats") == 1, "Cheats page present");
     Check(std::count(actual.begin(), actual.end(), "Bug Report") == 1, "Bug Report page present");
     Check(std::count(actual.begin(), actual.end(), "Trophies") == 1, "Trophies page present");
@@ -95,7 +101,31 @@ void TestPages() {
 
 int IconPixels(float scale) { return static_cast<int>(21.0f * scale + 0.5f); }
 
+void TestOnlineGlobe() {
+    const PageIconAsset* asset = FindPageIcon(PageId::kOnline);
+    Check(asset && std::string_view(asset->file) == "online.svg" && asset->optical_scale == 0.90f,
+          "Online maps to the reference Globe at the reference optical scale");
+    const EmbeddedFile* file = kPageIconFiles;
+    while (file->name && std::string_view(file->name) != "online.svg") ++file;
+    Check(file->name != nullptr, "the compiled icon table contains online.svg");
+    if (!file->name) return;
+
+    std::string blob = "blob " + std::to_string(file->size);
+    blob.push_back('\0');
+    blob.append(reinterpret_cast<const char*>(file->data), file->size);
+    uint8_t digest[20]{};
+    Check(crypto::Sha1(reinterpret_cast<const uint8_t*>(blob.data()), blob.size(), digest) &&
+              std::string_view(reinterpret_cast<const char*>(digest), sizeof(digest)) ==
+                  "\xf9\x9a\x13\x4b\x39\x91\xd0\xf5\xdc\xad\x6a\xe7\x95\x14\xc5\x5c\x72\x17\x5c\x0c",
+          "the linked Online SVG has the Alienation and Dragon's Crown Globe Git blob hash");
+    for (const int pixels : {21, 32, 47}) {
+        Check(RenderPageIcon(PageId::kOnline, pixels) == RasterizeIcon(file->data, file->size, 0.90f, pixels),
+              "the sidebar rasterizes the embedded Globe at " + std::to_string(pixels) + " pixels");
+    }
+}
+
 void TestIcons() {
+    TestOnlineGlobe();
     const fs::path icons = kRoot / "assets" / "launcher" / "icons";
     std::set<std::string> referenced;
     for (const PageId page : kPageOrder) {
@@ -146,7 +176,7 @@ void TestIcons() {
         }
     }
     Check(on_disk == referenced, "icons folder holds exactly the page icons");
-    Check(on_disk.count("online.svg") == 0, "no online.svg");
+    Check(on_disk.count("online.svg") == 1, "online.svg present");
     Check(fs::is_regular_file(icons / "SOURCES.md"), "icons SOURCES.md kept");
     const std::string sources = ReadFile(icons / "SOURCES.md");
     for (const std::string& file : on_disk) {
@@ -512,9 +542,14 @@ void TestSettings() {
     }
     Check(managed.count(SOS_SKIP_DIALOGUE_BUTTON_KEY) == 1, "managed Skip Dialogue controller button");
     Check(managed.count("asian_menu_buttons") == 0 && managed.count("local_coop") == 0, "no Asian Menu Buttons or co-op setting");
-    for (const std::string& key : managed) {
-        Check(key.find("online") == std::string::npos && key.find("lobby") == std::string::npos, "no online setting: " + key);
+    for (const char* key : {kOnlineEnabledKey, kOnlineNameKey, kOnlineLobbyVisibleKey, kOnlineLobbyKey, kOnlineStunKey,
+                            kOnlineUpnpKey, kOnlineUdpPortKey}) {
+        Check(managed.count(key) == 1, std::string("managed online setting: ") + key);
     }
+    Check(IsValidSetting(kOnlineEnabledKey, "0") && IsValidSetting(kOnlineEnabledKey, "1") &&
+          !IsValidSetting(kOnlineEnabledKey, "2"), "online enabled is a boolean");
+    Check(IsValidSetting(kOnlineNameKey, "Alpha_1") && !IsValidSetting(kOnlineNameKey, "two words"), "online name rules");
+    Check(IsValidSetting(kOnlineUdpPortKey, "7201") && !IsValidSetting(kOnlineUdpPortKey, "70000"), "online port rules");
 
     {
         LauncherSettings settings(file);
@@ -857,7 +892,7 @@ void TestProfile() {
     const std::string summary = SettingsSummary(LauncherSettings(fs::path()), &builds[0]);
     Check(Contains(summary, "Settings: God of War: Sons of Sparta PC v") && Contains(summary, "CUSA57767 1.00"),
           "run log settings line names the game and build");
-    Check(!Contains(Lower(summary), "online"), "run log settings has no online line");
+    Check(Contains(Lower(summary), "online play"), "run log settings names online play");
 }
 
 void TestLauncherSource() {
@@ -867,7 +902,8 @@ void TestLauncherSource() {
     has("c.note = \"Play applies the changes. Save keeps them without starting.\";", "footer note is exact");
     has("c.sponsor = {\"Sponsor on GitHub\", kSponsorUrl, sponsor_icon_};", "footer Sponsor on GitHub configured");
     has("c.save_on_play = false;", "Save and Play are separate");
-    has("WithAction(\n        kAccent, Hex(palette::kActionEdge), Hex(palette::kActionLink))", "Midnight theme with palette actions");
+    Check(Contains(source, "WithAction(") && Contains(source, "kAccent, Hex(palette::kActionEdge), Hex(palette::kActionLink)"),
+          "Midnight theme with palette actions");
     has("c.branding.fade_into_page = false;", "header does not fade into the page");
     has("{\"PC PORT   \\xC2\\xB7   \", \"\"}", "subtitle: PC PORT");
     has("{\"v\" SOS_PORT_VERSION \"   \\xC2\\xB7   \", \"\"}", "subtitle: version");
@@ -939,6 +975,12 @@ void TestLauncherSource() {
         has(label, std::string("Play page ") + label);
     }
     Check(Contains(source, "case PageId::kCheats:") && Contains(source, "PageCheats(ui)"), "the Cheats page is drawn by PageCheats");
+    Check(Contains(source, "case PageId::kOnline:") && Contains(source, "online_page_->Draw(ui)") &&
+              Contains(source, "online_page_->Tick(settings_") && Contains(source, "online_page_->PlayNeedsTest(settings_)") &&
+              Contains(source, "online_page_->PointToConnectionTest()"),
+          "the Online page is drawn by OnlinePage and gates PLAY on its Connection test");
+    Check(fs::is_regular_file(kRoot / "launcher" / "online_page.cpp") && fs::is_regular_file(kRoot / "launcher" / "online_page.h"),
+          "the Online page implementation is present");
     Check(Contains(ReadFile(kRoot / "launcher" / "options.h"), "kCheats") &&
               Contains(ReadFile(kRoot / "launcher" / "page_icons.cpp"), "{PageId::kCheats, \"cheats.svg\""),
           "Cheats page id and icon are present");
@@ -979,32 +1021,32 @@ void TestDocumentation() {
     Check(Contains(readme, "## The Pit of Agonies") && Contains(readme, "Unlock The Pit Early"), "README explains The Pit option");
 }
 
-void TestNoOnlineBackend() {
-    for (const char* file : {"online_client.cpp", "online_client.h", "online_page.cpp", "online_page.h", "online_view.cpp",
-                             "online_view.h", "online_settings.cpp", "online_settings.h", "online_status_script.c",
-                             "controller_prompts.cpp", "exit_game_script.c", "menu_buttons.c", "text_fix.c",
-                             "frame_rate.c", "resolution.c"}) {
-        Check(!fs::exists(kRoot / "launcher" / file), std::string("launcher has no ") + file);
-    }
-    const std::vector<std::string> forbidden = {"online_page", "online_client", "online_view", "OnlinePage", "kOnline",
-                                                "online.svg", "Connection test", "PlayNeedsTest", "lobby", "Lobby",
-                                                "IncidentPage", "Worker URL"};
+void TestOnlineBackend() {
+    Check(fs::is_regular_file(kRoot / "launcher" / "online_page.cpp") && fs::is_regular_file(kRoot / "launcher" / "online_page.h"),
+          "the launcher has the Online page");
+    Check(fs::is_regular_file(kRoot / "src" / "online" / "online_service.cpp") &&
+              fs::is_regular_file(kRoot / "src" / "online" / "pit_sync.cpp"),
+          "the game has the online service and Pit sync");
+    const std::vector<std::string> forbidden = {"DCP_DASHBOARD_TOKEN", "dcp-lobby", "DragonsCrownPro", "alienation-lobby",
+                                                "ALN_DASHBOARD_TOKEN", "el-chavo-kart-pc", "ECK_LOBBY"};
     for (const fs::path& path : SourceFiles(kRoot / "launcher")) {
         const std::string name = Relative(path);
-        if (name.find("launcher/third_party/") == 0 || name.find("launcher/updater/third_party/") == 0) {
-            continue;
-        }
+        if (name.find("launcher/third_party/") == 0 || name.find("launcher/updater/third_party/") == 0) continue;
         const std::string text = ReadFile(path);
-        for (const std::string& word : forbidden) {
-            Check(!Contains(text, word), name + " has no " + word);
-        }
+        for (const std::string& word : forbidden) Check(!Contains(text, word), name + " has no " + word);
     }
     Check(Contains(ReadFile(kRoot / "launcher" / "bug_report_page.h"), "MyReports"),
           "the Bug Report page includes My reports");
     Check(Contains(ReadFile(kRoot / "launcher" / "bug_report_link.h"), "ResolveBugReportConfig"),
           "one endpoint resolver configures the report service");
+    const std::string launcher_source = ReadFile(kRoot / "launcher" / "launcher.cpp");
+    Check(Contains(launcher_source, "OnlinePlayRequested(settings_)") &&
+              Contains(launcher_source, "cheats::kOnlineLockoutText") &&
+              Contains(launcher_source, "KeepCheatsOffOnline();"),
+          "Online Play locks the launcher Cheats page and turns cheats off");
+    Check(Contains(launcher_source, "ApplyOnlineEnvironment(EffectiveOnlineConfig(settings))"),
+          "direct startup hands the same Online configuration to the game");
 }
-
 void TestNoAlienationLeftovers() {
     const std::string a = "alien", b = "ation";
     const std::vector<std::string> words = {a + b, "aln_", "cusa04430", "cusa00062", "alienation-pc", "ALN_", "AlnPng"};
@@ -1082,7 +1124,7 @@ int main(int argc, char** argv) {
     TestProfile();
     TestLauncherSource();
     TestDocumentation();
-    TestNoOnlineBackend();
+    TestOnlineBackend();
     TestNoAlienationLeftovers();
     TestTrgPatchSet();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

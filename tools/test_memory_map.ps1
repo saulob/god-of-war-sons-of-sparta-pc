@@ -7,10 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_memory_map_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'memory_map'
 $source = Join-Path $temp 'test.c'
 @'
 #include "runtime.h"
@@ -51,10 +48,13 @@ typedef int32_t (ABI *FlexFn)(void **, uint64_t, int, int, const char *);
 typedef int32_t (ABI *ReserveFn)(void **, uint64_t, int, uint64_t);
 typedef int32_t (ABI *ProtectFn)(const void *, uint64_t, int);
 typedef int32_t (ABI *AvailFn)(uint64_t *);
+typedef int32_t (ABI *DirectAllocateFn)(int64_t, int64_t, uint64_t, uint64_t, int, int64_t *);
+typedef int32_t (ABI *DirectReleaseFn)(uint64_t, uint64_t);
 
 enum { MAP_FIXED_FLAG = 0x10, MAP_NO_OVERWRITE_FLAG = 0x80, MAP_ANON_FLAG = 0x1000, MAP_PRIVATE_FLAG = 0x2 };
 #define EINVAL_SCE ((int32_t)0x80020016)
 #define ENOMEM_SCE ((int32_t)0x8002000c)
+#define ENOSPC_SCE ((int32_t)0x80020023)
 static int failures;
 static void check(const char *name, int condition) {
     if (condition) {
@@ -74,7 +74,12 @@ int main(void) {
     ReserveFn reserve = (ReserveFn)resolve("sceKernelReserveVirtualRange");
     ProtectFn protect = (ProtectFn)resolve("sceKernelMprotect");
     AvailFn available = (AvailFn)resolve("sceKernelAvailableFlexibleMemorySize");
-    if (!mmap_fn || !munmap_fn || !flex || !reserve || !protect || !available) { puts("  [fail] memory exports are missing"); return 1; }
+    DirectAllocateFn allocate = (DirectAllocateFn)resolve("sceKernelAllocateDirectMemory");
+    DirectReleaseFn release = (DirectReleaseFn)resolve("sceKernelReleaseDirectMemory");
+    if (!mmap_fn || !munmap_fn || !flex || !reserve || !protect || !available || !allocate || !release) {
+        puts("  [fail] memory exports are missing");
+        return 1;
+    }
 
     const uint64_t page = 16384;
     unsigned char *anon = mmap_fn(NULL, 2 * page, 3, MAP_ANON_FLAG | MAP_PRIVATE_FLAG, -1, 0);
@@ -126,6 +131,12 @@ int main(void) {
     check("available flexible memory is reported", available(&left) == 0 && left > 0);
     void *huge = NULL;
     check("a flexible map larger than the flexible pool is invalid", flex(&huge, left + page, 3, 0, "huge") == EINVAL_SCE);
+    int64_t physical = -1;
+    check("direct allocation fills a bounded physical range", allocate(0, page, page, page, 0, &physical) == 0 && physical == 0);
+    physical = -1;
+    check("exhausted direct range reports no space and preserves the output", allocate(0, page, page, page, 0, &physical) == ENOSPC_SCE && physical == -1);
+    check("direct allocation works again after the earlier reservation is released",
+          release(0, page) == 0 && allocate(0, page, page, page, 0, &physical) == 0 && physical == 0 && release(0, page) == 0);
     return failures == 0 ? 0 : 1;
 }
 '@ | Set-Content -LiteralPath $source -Encoding ascii
@@ -140,5 +151,5 @@ if ($LASTEXITCODE -ne 0) { throw 'could not compile the memory map test' }
 $env:PATH = "$($tc.Bin);$env:PATH"
 & $exe
 $result = $LASTEXITCODE
-Remove-Item -LiteralPath $temp -Recurse -Force
+Remove-SosTestDirectory $temp
 exit $result

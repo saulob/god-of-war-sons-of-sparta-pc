@@ -20,6 +20,7 @@
 #include "dcp_settings.h"
 #include "dcp_toggles.h"
 #include "dcp_write_log.h"
+#include "sos_instance.h"
 #include "dcpgpu.h"
 #include "common/device_lost.h"
 #include "common/elf_info.h"
@@ -240,7 +241,9 @@ extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
     Common::FS::SetUserDir(std::filesystem::path(std::u8string(user_dir.begin(), user_dir.end())));
     g_sdk_version = config->sdk_version;
     Core::Emulator::FillElfInfo(*config);
-    const std::string title = config->title ? config->title : "God of War: Sons of Sparta";
+    const std::string instance = sos::InstanceSuffix();
+    const std::string title = std::string(config->title ? config->title : "God of War: Sons of Sparta") +
+                              (instance.empty() ? std::string() : " PC" + instance);
     const s32 width = config->width, height = config->height;
     g_window_thread = std::thread([title, width, height] {
         Common::SetCurrentThreadName("dcp:window");

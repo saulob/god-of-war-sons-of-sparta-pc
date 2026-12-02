@@ -17,9 +17,9 @@ __pycache__/
 *.part
 
 # Wrangler local state and secrets: never tracked
-server/bug-report/.wrangler/
-server/bug-report/node_modules/
-server/bug-report/.dev.vars
+server/lobby/.wrangler/
+server/lobby/node_modules/
+server/lobby/.dev.vars
 
 # Shader and pipeline caches, package metadata caches, should they land outside user/ or cache/
 *.spv

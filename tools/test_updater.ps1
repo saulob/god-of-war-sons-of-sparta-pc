@@ -25,10 +25,10 @@ $version = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists
     'project\(sons_of_sparta_pc VERSION (\d+\.\d+\.\d+)').Groups[1].Value
 if (-not $version) { throw 'CMakeLists.txt has no project version' }
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_updater_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$originalTempBase = (Resolve-Path -LiteralPath (Get-SosTestTempBase)).ProviderPath.TrimEnd('\')
+$savedTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+$savedTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+$temp = New-SosTestDirectory 'updater'
 
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
@@ -235,17 +235,20 @@ try {
     Invoke-Mutations $suites
 }
 finally {
+    [Environment]::SetEnvironmentVariable('TMP', $savedTmp, 'Process')
+    [Environment]::SetEnvironmentVariable('TEMP', $savedTemp, 'Process')
     if ($RecompLauncher) {
         $resolved = (Resolve-Path -LiteralPath $temp).ProviderPath
-        if ($resolved -cne $temp -or $resolved.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -or
+        $parent = (Split-Path -Parent $resolved).TrimEnd('\')
+        if ($resolved -cne $temp -or $parent -ine $originalTempBase -or
+            $resolved.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -or
             $root.StartsWith($resolved, [StringComparison]::OrdinalIgnoreCase) -or
             @(Get-ChildItem -LiteralPath $temp -Directory -Force).Count) {
             throw "Unexpected RecompLauncher test residue at $temp. Inspect it before cleanup."
         }
-        Get-ChildItem -LiteralPath $temp -Force -File | Remove-Item -Force
-        [IO.Directory]::Delete($resolved)
+        Remove-SosTestDirectory $temp
     } else {
-        Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-SosTestDirectory $temp -AllowSubdirectories
     }
 }
 

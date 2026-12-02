@@ -56,6 +56,14 @@ inline constexpr char kSkipDialogueKey[] = "skip_dialogue";
 inline constexpr char kDetailedLoggingKey[] = "detailed_logging";
 // Windows, on: Play starts the game as a separate process that overlay programs can attach to (game_process.h).
 inline constexpr char kAllowOverlayProgramsKey[] = "allow_overlay_programs";
+// Online play: Off by default. The game reads the same keys (src/runtime_online.cpp).
+inline constexpr char kOnlineEnabledKey[] = "online_enabled";
+inline constexpr char kOnlineNameKey[] = "online_name";
+inline constexpr char kOnlineLobbyVisibleKey[] = "online_lobby_visible";
+inline constexpr char kOnlineLobbyKey[] = "online_lobby";
+inline constexpr char kOnlineStunKey[] = "online_stun";
+inline constexpr char kOnlineUpnpKey[] = "online_upnp";
+inline constexpr char kOnlineUdpPortKey[] = "online_udp_port";
 inline constexpr char kLauncherXKey[] = "launcher_x";
 inline constexpr char kLauncherYKey[] = "launcher_y";
 inline constexpr char kLauncherWidthKey[] = "launcher_width";

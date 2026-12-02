@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // The port's overlay (Dear ImGui): the F10 cheat menu, the game's save list and text dialogs, loading notes, the frame
-// counter, the Ping and notices, drawn by the presenter into the swapchain image after the game frame.
+// counter and notices, drawn by the presenter into the swapchain image after the game frame.
 
 #pragma once
 
@@ -46,6 +46,9 @@ u64 PresentedFrames();
 void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent);
 /// The same over the bound OpenGL framebuffer.
 void RenderOpenGL(u32 width, u32 height);
+
+/// Present thread, before Render: where the game's picture is inside the window (the rest is letterbox).
+void SetContentRegion(float x0, float y0, float x1, float y1);
 
 /// The window's display content scale (DPI): the cheat menu grows with it.
 void SetDisplayScale(float scale);

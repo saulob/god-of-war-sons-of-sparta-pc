@@ -301,6 +301,65 @@ static const struct { SDL_GamepadType type; const char *name; int playstation; }
 };
 #define PAD_COUNT (sizeof(kPads) / sizeof(*kPads))
 #endif
+#if defined(PAD_REMOTE_TEST)
+static void remote_test(void) {
+    capture = 0;
+    release_all();
+    RuntimePadState input = {.buttons = BTN_CROSS, .left_x = 64, .left_y = 192, .right_x = 128, .right_y = 128};
+    RuntimePadState output;
+    runtime_pad_set_remote(2, &input, 1);
+    runtime_pad_sample(2, &output);
+    check(output.connected == 1 && output.buttons == BTN_CROSS && output.left_x == 64,
+          "the verified remote friend is one connected virtual pad");
+    runtime_pad_set_remote(2, NULL, 1);
+    runtime_pad_sample(2, &output);
+    check(output.connected == 1 && output.buttons == 0 && output.left_x == 128, "stale input is neutral while the friend stays connected");
+    runtime_pad_set_remote(2, &input, 1);
+    slots[1].gamepad = (SDL_Gamepad*)&fake;
+    fake.buttons[SDL_GAMEPAD_BUTTON_EAST] = true;
+    runtime_pad_sample(2, &output);
+    check(output.connected == 1 && output.buttons == BTN_CIRCLE && output.left_x == 128, "the physical second pad keeps native priority");
+    runtime_pad_set_remote(2, &input, 1);
+    slots[1].gamepad = NULL;
+    runtime_pad_sample(2, &output);
+    check(output.connected == 0, "a physical second pad prevents virtual pad registration");
+    runtime_pad_set_remote(2, NULL, 0);
+    runtime_pad_sample(2, &output);
+    check(output.connected == 0 && output.buttons == 0, "the virtual pad is released with the connection");
+    release_all();
+    fake.buttons[SDL_GAMEPAD_BUTTON_NORTH] = true;
+    fake.buttons[SDL_GAMEPAD_BUTTON_SOUTH] = true;
+    runtime_pad_suppress(BTN_TRIANGLE, 250);
+    const PadData data = read_pad("invite shortcut suppressed");
+    check(data.buttons == BTN_CROSS, "consumed invite input never reaches the native menu");
+    runtime_pad_suppress(0, 0);
+    release_all();
+
+    fake.buttons[SDL_GAMEPAD_BUTTON_WEST] = true;
+    fake.buttons[SDL_GAMEPAD_BUTTON_START] = true;
+    fake.axes[SDL_GAMEPAD_AXIS_LEFTX] = 32767;
+    PadData own;
+    pad_read_state(handle, &own);
+    check(own.buttons & BTN_SQUARE && own.left_x == 255, "without a viewer the game reads the physical pad");
+    runtime_pad_set_viewer(1);
+    pad_read_state(handle, &own);
+    check(own.buttons == 0 && own.left_x == 128 && own.left_y == 128 && own.l2 == 0 && own.touch_count == 0 && own.connected,
+          "a viewer's own game reads a neutral, connected pad");
+    RuntimePadState sent;
+    runtime_pad_sample(1, &sent);
+    check((sent.buttons & BTN_SQUARE) && (sent.buttons & BTN_OPTIONS) && sent.left_x == 255,
+          "the physical pad still reaches the online input channel");
+    focus = 2;
+    runtime_pad_sample(1, &sent);
+    check(sent.buttons == 0 && sent.left_x == 128 && sent.connected, "an unfocused instance sends nothing to the host");
+    focus = 1;
+    runtime_pad_set_viewer(0);
+    pad_read_state(handle, &own);
+    check(own.buttons & BTN_SQUARE, "leaving the stream gives the pad back to the local game");
+    release_all();
+}
+#endif
+
 #ifdef PAD_BACK_TEST
 
 /* The same sample through both exported reads; they must agree. */
@@ -409,6 +468,16 @@ int main(int argc, char **argv) {
     check(handle == 1, "scePadOpen gives pad handle 1");
     if (argc > 1) map_test(argv[1]);
     else for (size_t pad = 0; pad < PAD_COUNT; ++pad) back_test(pad);
+    printf("%u checks, %u failures\n", checks, failures);
+    return failures ? 1 : 0;
+}
+#elif defined(PAD_REMOTE_TEST)
+int main(void) {
+    fake.present = true;
+    check(pad_init() == 0, "scePadInit");
+    handle = pad_open(1, 0, 0, NULL);
+    check(handle == 1, "scePadOpen gives pad handle 1");
+    remote_test();
     printf("%u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

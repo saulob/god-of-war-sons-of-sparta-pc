@@ -15,6 +15,11 @@ extern "C" {
 /* Row states the menu shows (sos::cheats::RowState). */
 enum { SOS_CHEAT_UNAVAILABLE, SOS_CHEAT_OFF, SOS_CHEAT_ON, SOS_CHEAT_PENDING, SOS_CHEAT_FAILED };
 
+/* The effective Online Play setting: on locks every cheat Off for the whole process. Called before
+ * runtime_cheats_start and before the native hooks are prepared. */
+void runtime_cheats_set_online(int online);
+int runtime_cheats_online_locked(void);
+
 typedef struct {
     uint8_t has_value, value;
 } SosNullableBool;

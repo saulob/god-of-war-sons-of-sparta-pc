@@ -56,6 +56,11 @@ Build-Pad (Join-Path $root 'src\runtime_pad.c') $backExe @('-DPAD_BACK_TEST')
 $backLines = & $backExe
 if ($LASTEXITCODE -ne 0) { $result = 1; $backLines | Where-Object { $_ -match 'FAIL' } | Select-Object -First 8 | ForEach-Object { Write-Host $_ } }
 Write-Host "  [back] Xbox/generic Back is the Touchpad, DualShock 4/DualSense Share/Create is not; scePadRead and scePadReadState: $($backLines | Select-Object -Last 1)"
+$remoteExe = Join-Path $temp 'pad_remote.exe'
+Build-Pad (Join-Path $root 'src\runtime_pad.c') $remoteExe @('-DPAD_REMOTE_TEST', '-Wno-unused-function')
+$remoteLines = & $remoteExe
+if ($LASTEXITCODE -ne 0) { $result = 1; $remoteLines | Where-Object { $_ -match 'FAIL' } | ForEach-Object { Write-Host $_ } }
+Write-Host "  [remote] the verified friend is one virtual pad: $($remoteLines | Select-Object -Last 1)"
 foreach ($map in 'touchpad=back', 'cross=back', 'touchpad=start') {
     $env:SOS_PAD_MAP = $map
     $mapLines = & $backExe $map
@@ -75,14 +80,14 @@ if ($haveBaseline) {
 Pop-Location
 if ($haveBaseline) {
     $baselineExe = Join-Path $temp 'pad_baseline.exe'
-    Build-Pad $reference $baselineExe
+    Build-Pad $reference $baselineExe @('-DPAD_BASELINE')
     $baselineLines = & $baselineExe
     if ($LASTEXITCODE -ne 0) { $result = 1 }
     $difference = Compare-Object @($headLines) @($baselineLines)
     if ($difference) { $result = 1; Write-Host '  [fail] the pad differs from the baseline commit:'; $difference | Select-Object -First 8 | ForEach-Object { Write-Host "         $($_.SideIndicator) $($_.InputObject)" } }
     else { Write-Host "  [ok]   the pad reads match commit $baseline on $($headLines.Count) lines" }
     $baselineBackExe = Join-Path $temp 'pad_baseline_back.exe'
-    Build-Pad $reference $baselineBackExe @('-DPAD_BACK_TEST')
+    Build-Pad $reference $baselineBackExe @('-DPAD_BACK_TEST', '-DPAD_BASELINE')
     $baselineBack = @(& $baselineBackExe | Where-Object { $_ -like 'read *' })
     $headBack = @($backLines | Where-Object { $_ -like 'read *' })
     $unexpected = @()

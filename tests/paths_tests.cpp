@@ -18,8 +18,15 @@
 
 #include "sos_launcher.h"
 #include "paths.h"
+#include "recomplauncher.h"
 
 namespace fs = std::filesystem;
+
+// The paths test links paths.cpp only: the managed launcher handoff is not part of it.
+namespace sos {
+bool RecompLauncherManaged() { return false; }
+RecompData RecompDataFromEnvironment(const fs::path&) { return {}; }
+}
 
 namespace {
 
@@ -35,9 +42,13 @@ int g_failures = 0;
     }                                                               \
   } while (0)
 
-#ifndef _WIN32
-void SetEnv(const char* name, const std::string& value) { setenv(name, value.c_str(), 1); }
+void SetEnv(const char* name, const std::string& value) {
+#ifdef _WIN32
+  _putenv_s(name, value.c_str());
+#else
+  setenv(name, value.c_str(), 1);
 #endif
+}
 
 void UnsetEnv(const char* name) {
 #ifdef _WIN32
@@ -76,6 +87,19 @@ void TestPortableDefaults(const fs::path& temp) {
   const sos::Paths chosen = sos::ResolvePaths(request, program);
   CHECK(chosen.user_dir == temp / "elsewhere" / "user");
   CHECK(chosen.logs_dir == temp / "elsewhere" / "logs");
+}
+
+void TestInstanceControllerIconCache(const fs::path& temp) {
+  const fs::path image = temp / "image" / "CUSA57767-1.01";
+  const fs::path a = temp / "test-client-a", b = temp / "test-client-b";
+  UnsetEnv("SOS_INSTANCE");
+  CHECK(sos::ControllerIconCachePath(image, a) == image / "controller_icons");
+  SetEnv("SOS_INSTANCE", "a");
+  CHECK(sos::ControllerIconCachePath(image, a) == a / "controller_icons" / "CUSA57767-1.01");
+  SetEnv("SOS_INSTANCE", "b");
+  CHECK(sos::ControllerIconCachePath(image, b) == b / "controller_icons" / "CUSA57767-1.01");
+  CHECK(sos::ControllerIconCachePath(image.parent_path() / "CUSA57767-1.00", b) != sos::ControllerIconCachePath(image, b));
+  UnsetEnv("SOS_INSTANCE");
 }
 
 #ifndef _WIN32
@@ -168,6 +192,7 @@ int main() {
   UnsetEnv("SOS_GAME_BUILD");
   const fs::path temp = MakeTemp("sos-paths-tests");
   TestPortableDefaults(temp);
+  TestInstanceControllerIconCache(temp);
 #ifndef _WIN32
   TestAppImageDataFolder(temp);
   TestReadOnlyFolder();

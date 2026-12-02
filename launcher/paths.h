@@ -33,5 +33,7 @@ struct Paths {
 // for an executable in build\cmake\<toolchain>\bin, the repository's game\prepared\<build>, build\image\<build>, user
 // and build\logs. <build> is the active build's folder (ActiveBuildPaths).
 Paths ResolvePaths(const PathRequest& request, const std::filesystem::path& exe_dir);
+std::filesystem::path ControllerIconCachePath(const std::filesystem::path& image_dir,
+                                              const std::filesystem::path& user_dir);
 
 } // namespace sos

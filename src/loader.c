@@ -29,6 +29,7 @@
 #include "sos_reveal_map_points.h"
 #include "sos_exit_game.h"
 #include "runtime_cheats.h"
+#include "sos_pit_online.h"
 #include "controller_prompts.h"
 #include "prompt_dialog.h"
 #include "image_glyphs.h"
@@ -941,8 +942,8 @@ int main(int argc, char **argv) {
         if (!check_imports && !cpu_only) {
             /* A first run rewrites the icon bundle (long, legitimate): its own phase, which the watchdog never reports. */
             sos_startup_phase("controller icon preparation");
-            sos_prepare_controller_icons(app0, paths.image_dir, sos_controller_prompts_from_file(settings_file), icons_supported,
-                                         &controller_icons);
+            sos_prepare_controller_icons(app0, paths.image_dir, user_dir, sos_controller_prompts_from_file(settings_file),
+                                         icons_supported, &controller_icons);
             sos_startup_stage_result("controller icon preparation", 1, "%s",
                                      controller_icons.assets[0] ? "prepared copies in use" : "game files in use");
         }
@@ -1065,7 +1066,7 @@ int main(int argc, char **argv) {
     const size_t point_stub_bytes = reveal_full_map_wanted ? SOS_REVEAL_MAP_POINT_STUB_BYTES : 0;
     const size_t dialogue_stub_offset = SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES + SOS_PROMPT_DIALOG_STUB_BYTES +
         SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES + SOS_EXIT_GAME_STUB_BYTES + SOS_IMAGE_GLYPHS_STUB_BYTES +
-        SOS_CHEAT_STUB_BYTES + point_stub_bytes;
+        SOS_CHEAT_STUB_BYTES + point_stub_bytes + SOS_PIT_ONLINE_STUB_BYTES;
     const size_t dialogue_stub_bytes = skip_dialogue_wanted ? SOS_SKIP_DIALOGUE_STUB_BYTES : 0;
     const size_t stub_area = round_page(dialogue_stub_offset + dialogue_stub_bytes);
     char compat_key[64] = "";
@@ -1074,6 +1075,7 @@ int main(int argc, char **argv) {
         if (sos_game_build(paths.image_dir, &compat_build))
             snprintf(compat_key, sizeof(compat_key), "%s-%s", compat_build.title_id, compat_build.version);
     }
+    runtime_online_configure(settings_file, user_dir, compat_key[0] ? compat_key : NULL);
     const CpuCompatPlan compat = cpu_compat_plan(CPU_COMPAT_BOOT_IMAGE, compat_key, isa_host_features(), cpu_compat_forced());
     const size_t compat_area = round_page(compat.stub_bytes);
     image = allocate(round_page(size) + stub_area + compat_area);
@@ -1394,9 +1396,20 @@ int main(int argc, char **argv) {
         uint8_t *cheat_stubs = image + round_page(size) + SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES +
                                SOS_PROMPT_DIALOG_STUB_BYTES + SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES +
                                SOS_EXIT_GAME_STUB_BYTES + SOS_IMAGE_GLYPHS_STUB_BYTES;
+        runtime_cheats_set_online(runtime_online_play_enabled());
         runtime_cheats_install(image, size, prompt_key[0] ? prompt_key : NULL, cheat_stubs, SOS_CHEAT_STUB_BYTES, cheat_message,
                                sizeof(cheat_message));
         printf("Cheats: hooks %s\n", cheat_message);
+    }
+    {
+        char online_message[200] = "unavailable";
+        uint8_t *online_stubs = image + round_page(size) + SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES +
+                                SOS_PROMPT_DIALOG_STUB_BYTES + SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES +
+                                SOS_EXIT_GAME_STUB_BYTES + SOS_IMAGE_GLYPHS_STUB_BYTES + SOS_CHEAT_STUB_BYTES + point_stub_bytes;
+        const int online_hooks = sos_pit_online_install(image, size, compat_key[0] ? compat_key : prompt_key, online_stubs,
+                                                        SOS_PIT_ONLINE_STUB_BYTES, online_message, sizeof(online_message));
+        if (online_hooks < 0) fail(online_message);
+        printf("Pit Online: %s (%d hooks)\n", online_message, online_hooks);
     }
     const char *map_status = sos_reveal_full_map_apply(image, size, prompt_key, reveal_full_map_wanted);
     printf("Reveal Full Map: %s\n", map_status);

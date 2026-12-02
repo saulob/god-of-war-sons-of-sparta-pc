@@ -38,6 +38,10 @@
 - **Self-updater**: the launcher can install a newer release of the port; the installed game files and the `user` and `logs` folders are kept
 - **Native builds**: Windows x64, and an experimental native Linux x86-64 AppImage that needs no Proton or Wine
 
+## Online play
+
+The Pit's local co-op can be played with one invited friend over the internet, as remote local co-op: the host runs the game and streams its picture and sound, and the friend's controller plays the second character. The launcher's **Online** page holds the identity, friend code, friends, public Lobby and measured Connection test; in the Pit, `Y` / `Triangle` opens **Invite Friend**. Sessions are private, two seats, and never use public matchmaking. See [docs/ONLINE.md](docs/ONLINE.md) for the flow, the stream, the current limitations and the two-instance test commands against the production service.
+
 ## The Pit of Agonies
 
 The Pit of Agonies is the game's original challenge mode and is part of both supported builds. The **Unlock The Pit Early**
@@ -163,7 +167,7 @@ game build (`1.00` or `1.01`) identifies the original game content installed fro
 
 ### RecompLauncher
 
-Starting with 0.1.3, add the port in RecompLauncher and select your own PS4 `.pkg` for USA `CUSA57767` 1.00 or a
+Starting with the next release, add the port in RecompLauncher and select your own PS4 `.pkg` for USA `CUSA57767` 1.00 or a
 consolidated 1.01. If you choose 1.00 you can also supply the official USA 1.01 update PKG. The badge's game page
 address is pending confirmation after submission.
 
@@ -174,7 +178,7 @@ and boot images under `game/`, settings at `user/sons_of_sparta.ini`, saves unde
 `user/savedata/`, and logs under `logs/`. RecompLauncher manages program updates. Standalone installs keep their
 own launcher, updater and data folders.
 
-Windows users on v0.1.0 through v0.1.2 must install 0.1.3 once by extracting the Windows ZIP over the existing
+Windows users of earlier releases must install the new version once by extracting the Windows ZIP over the existing
 installation. Keep the existing `game`, `user` and `logs` folders.
 
 ### Standalone
@@ -312,7 +316,7 @@ See [docs/LINUX.md](docs/LINUX.md) for the full Linux build and AppImage details
 | `tools/` | Build, headless test and local release packaging scripts (Windows and Linux) |
 | `scripts/` | Build parity, import preflight, lifecycle and patch verification gates |
 | `tests/` | Headless unit and mutation test suites |
-| `server/bug-report/` | Standalone Cloudflare Worker for Bug Reports, with its admin dashboard and tests |
+| `server/lobby/` | The Cloudflare Worker for Bug Reports and the invitation-only Pit lobby, with its dashboards and tests |
 | `packaging/` | Application icons, Linux desktop and AppStream metadata, packaged README and licenses |
 | `assets/launcher/` | Launcher art and icons |
 | `docs/` | Platform, import and engineering documentation |

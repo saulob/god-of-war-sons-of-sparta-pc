@@ -91,6 +91,7 @@ inline constexpr char kBusy[] = "Busy";
 inline constexpr char kFailed[] = "Failed";
 inline constexpr char kPending[] = "Pending";
 
+inline constexpr char kOnlineLockoutText[] = "Cheats are disabled while Online Play is enabled";
 inline constexpr char kLauncherHelp[] =
     "Defaults for the next game. Press F10 while playing to change them for that session only; those changes are not saved.";
 inline constexpr char kActionsHelp[] = "Add 1000 Blood Orbs and Add 10 Upgrade Materials are in the F10 menu, while playing.";

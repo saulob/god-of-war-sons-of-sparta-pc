@@ -119,6 +119,7 @@ set(SOS_RUNTIME_SOURCES
     src/dcp_keys.c
     src/dcp_mouse.c
     src/runtime_online.cpp
+    src/sos_pit_online.cpp
     src/runtime_json.cpp
     src/isa_emulate.c
     src/cpu_compat.c)
@@ -142,13 +143,14 @@ endif()
 add_executable(sons_of_sparta WIN32 src/loader.c ${SOS_RUNTIME_SOURCES} ${SOS_PLATFORM_SOURCES})
 target_include_directories(sons_of_sparta PRIVATE src launcher ${CMAKE_BINARY_DIR}/generated)
 target_compile_options(sons_of_sparta PRIVATE $<$<COMPILE_LANGUAGE:C>:-Wall -Wextra -Werror>)
+target_compile_definitions(sons_of_sparta PRIVATE SOS_PORT_VERSION="${PROJECT_VERSION}")
 if (WIN32)
     target_compile_definitions(sons_of_sparta PRIVATE _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000007)
     target_link_options(sons_of_sparta PRIVATE -Wl,--disable-high-entropy-va "SHELL:-Xlinker --stack -Xlinker 16777216,16777216")
-    target_link_libraries(sons_of_sparta PRIVATE sos_launcher dcpgpu sos_atrac9 SDL3::SDL3 Freetype::Freetype onecore bcrypt ws2_32 -pthread)
+    target_link_libraries(sons_of_sparta PRIVATE sos_launcher sos_online dcpgpu sos_atrac9 SDL3::SDL3 Freetype::Freetype onecore bcrypt ws2_32 -pthread)
 else()
     target_link_options(sons_of_sparta PRIVATE -rdynamic)
-    target_link_libraries(sons_of_sparta PRIVATE sos_launcher dcpgpu sos_atrac9 SDL3::SDL3 Freetype::Freetype Threads::Threads ${CMAKE_DL_LIBS} m)
+    target_link_libraries(sons_of_sparta PRIVATE sos_launcher sos_online dcpgpu sos_atrac9 SDL3::SDL3 Freetype::Freetype Threads::Threads ${CMAKE_DL_LIBS} m)
 endif()
 
 # Links every object of dcpgpu with the loader's runtime, so undefined and duplicate symbols show although a static library

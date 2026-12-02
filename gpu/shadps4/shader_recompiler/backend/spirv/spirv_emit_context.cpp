@@ -346,13 +346,6 @@ void EmitContext::DefineInputs() {
             const auto sharp = attrib.GetSharp(info);
             const bool packed = profile.unpack_packed_float_vertex_input &&
                                 sharp.IsPackedFloat101111();
-            if (packed) {
-                static std::atomic_flag reported{};
-                if (!reported.test_and_set(std::memory_order_relaxed)) {
-                    fmt::print("DEBUG_SAULO: packed vertex shader {:#018x}, location {}\n",
-                               info.pgm_hash, attrib.semantic);
-                }
-            }
             const auto format = packed ? AmdGpu::NumberFormat::Uint : sharp.GetNumberFmt();
             const u32 components = packed ? 1u : 4u;
             const Id type{GetAttributeType(*this, format)[components]};

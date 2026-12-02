@@ -23,7 +23,7 @@ constexpr size_t kReceiptHexDigits = 64;
 constexpr char kDefaultBugReportUrl[] = "wss://sons-of-sparta-bug-report.saulobenigno.workers.dev/ws";
 static_assert(sizeof(kDefaultBugReportUrl) > 1, "the production report endpoint must be configured");
 static_assert(std::string_view(kDefaultBugReportUrl).ends_with("/ws"), "the report endpoint must be the Worker /ws route");
-// "DI", version 1, chunk: server/bug-report/src/incidents.js DUMP_FRAME.
+// "DI", version 1, chunk: server/lobby/src/incidents.js DUMP_FRAME.
 constexpr uint8_t kDumpFrameHeader[] = {0x44, 0x49, 1, 1};
 
 std::string Trim(std::string text) {

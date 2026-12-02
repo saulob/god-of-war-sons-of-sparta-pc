@@ -10,7 +10,7 @@
 
 namespace sos {
 
-// statusBatch in server/bug-report/src/incidents.js.
+// statusBatch in server/lobby/src/incidents.js.
 inline constexpr size_t kMostTrackedReports = 50;
 inline constexpr char kReportHistoryFile[] = "bug_reports.json";
 

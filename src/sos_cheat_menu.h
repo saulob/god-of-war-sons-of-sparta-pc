@@ -180,8 +180,24 @@ using menu::CloseGate;
 using menu::NavStep;
 using menu::PadNav;
 
+// The F10 menu, and the Options page that mirrors it, ask the same lockout question.
+inline bool RowsUsable(bool available, bool online_locked) { return available && !online_locked; }
+
+// A row that cannot act shows no value when Online Play locked it; the page says why once.
+constexpr const char* UnusableRowState(bool online_locked) { return online_locked ? nullptr : kUnavailable; }
+
+enum class MenuKeyAction { None, Open, Close, OnlineHint };
+
+constexpr MenuKeyAction MenuKeyPress(bool repeat, bool online_locked, bool open, bool busy) {
+    if (repeat) return MenuKeyAction::None;
+    if (open) return MenuKeyAction::Close;
+    if (online_locked) return MenuKeyAction::OnlineHint;
+    return busy ? MenuKeyAction::None : MenuKeyAction::Open;
+}
+
 // A toggle flips, a multiplier moves to its next value and an action runs once, for this session only.
 inline void ActivateRow(const MenuRow& row) {
+    if (runtime_cheats_online_locked()) return;
     switch (row.kind) {
     case RowKind::Toggle: runtime_cheat_toggle(int(row.toggle)); break;
     case RowKind::Multiplier: runtime_cheat_cycle(int(row.multiplier)); break;

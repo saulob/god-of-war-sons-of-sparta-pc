@@ -1,5 +1,5 @@
 # Session outcome cases shared by launcher/session_outcome.h (tests/session_diagnostics_tests.cpp) and
-# server/bug-report/src/session_outcome.js (server/bug-report/test/session_outcome.test.js). Each case is
+# server/lobby/src/session_outcome.js (server/lobby/test/session_outcome.test.js). Each case is
 # "=== <name>", "expect: <key>", optionally "detail: <text the detail must contain>", then the log until the next case.
 === SOS-VLHSWP (v0.1.0 Steam Deck log: launcher ran, no PLAY line, no closing record)
 expect: launcher_no_play

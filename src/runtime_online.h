@@ -1,81 +1,84 @@
-// Online play inside the game process (docs/ONLINE.md): the settings, the classic NP Matching2 rooms over the lobby and the
-// game's peer-to-peer socket over net::PeerSocket. The C entry points are in runtime.h.
+// The game process's online play: the SOS lobby identity, friends, invitations and the two-player Pit session.
 #pragma once
 
 #include <cstdint>
-#include <memory>
-#include <string>
-#include <vector>
-
-#include "net/addr.h"
-#include "net/identity.h"
-#include "net/json.h"
-#include "net/online_config.h"
-#include "net/peer_socket.h"
 
 namespace sos::online {
+struct Snapshot;
+}
 
-struct Settings {
-    bool enabled = false;
-    net::OnlineConfig config;
-    net::Identity identity;
-    std::string online_id; // the SceNpId online id the game and other players see
-    std::string game;
-    std::string build; // "CUSA00062-1.00": only rooms of the same build ever meet
-};
+extern "C" {
 
-const Settings& settings();
+// The C entry points called by the loader, the game runtime and the overlay (runtime.h declares the first five).
+void runtime_online_configure(const char *settings_file, const char *user_dir, const char *build);
+int runtime_online_active(void);
+// The effective Online play setting, even while the service is still connecting or unreachable.
+int runtime_online_play_enabled(void);
+void runtime_online_leave(void);
+int runtime_online_status(void);
+uintptr_t runtime_online_resolve(const char *name);
+// Once per presented frame: lobby link, presence, invitations and the peer path.
+void runtime_online_pump(void);
 
-// The game addresses room member m as kPeerAddress:m. The pair is the same on every PC of the room, never a real endpoint,
-// so the game's exact address match on received datagrams holds whatever path (LAN, public, relay) a link takes.
-inline constexpr uint32_t kPeerAddress = 0x7F414C4E; // 127.65.76.78
-inline net::Endpoint peer_endpoint(uint16_t member) { return {kPeerAddress, member}; }
-inline uint16_t peer_member(const net::Endpoint& e) { return e.ip == kPeerAddress ? e.port : 0; }
+// The host may invite only from an eligible Pit preparation screen.
+int runtime_online_can_invite(void);
+int runtime_online_remote_connected(void);
+int runtime_online_host(void);
+int runtime_online_seat(void);
+int runtime_online_session_generation(void);
+int runtime_online_peer_ping_ms(void);
 
-// Per-frame work on the thread that calls sceNpCheckCallback: lobby messages, the endpoint exchange and every Matching2
-// callback.
-void pump();
-// Reads the developer overrides of the rooms (SOS_JOIN_CODE).
-void matching2_configure();
-// Keeps the lobby link up from now on (friends see the player online, invitations arrive), started again when it drops.
-void start_presence();
-// One lobby request answered on the calling thread (a WebApi request), up to `timeout_ms`; false with `code` otherwise.
-// Game callbacks still run only from pump().
-bool lobby_call(const std::string& op, net::Json body, net::Json* reply, std::string* code, int timeout_ms = 8000);
-// A request whose answer nobody waits for.
-void lobby_send(const std::string& op, net::Json body);
-// The game is ending: leaves the room and closes the lobby link so the seat and the presence go at once; waits for the
-// lobby's answer for at most a second.
-void leave_for_exit();
-std::string own_build();
+// One invitation at a time, as the service's transaction requires.
+int runtime_online_invite(const char *player);
+int runtime_online_cancel_invite(void);
+int runtime_online_accept_invite(const char *invite);
+int runtime_online_decline_invite(const char *invite);
+int runtime_online_leave_session(void);
+int runtime_online_reopen_session(void);
 
-// NP sessions, invitations and the Invitation dialog (runtime_webapi.cpp).
-uintptr_t webapi_export(const std::string& symbol);
-// A lobby "invite.*" or "friend.*" event, on the pump thread.
-void sessions_event(const std::string& event, const net::Json& body);
-// Per pump: invitation prompts and the launcher's pending join.
-void sessions_pump();
-// A Join or an accepted invitation the launcher left for this game process (online_join.ini in the profile).
-void load_pending_join(const std::string& user_dir);
-uintptr_t matching2_export(const std::string& symbol);
-uintptr_t p2p_export(const std::string& symbol);
+// The last short notice for the overlay, then cleared; false when there is none.
+int runtime_online_take_notice(char *out, unsigned size);
+typedef enum {
+    SOS_ONLINE_GUEST_NONE,
+    SOS_ONLINE_GUEST_JOINING,
+    SOS_ONLINE_GUEST_CONNECTING,
+    SOS_ONLINE_GUEST_VIEWING,
+} SosOnlineGuestPhase;
 
-// The game's P2P socket once it is bound.
-std::shared_ptr<net::PeerSocket> peer_socket();
-struct UpnpView {
-    bool working = false;
-    bool mapped = false;
-    net::Endpoint external;
-};
-UpnpView upnp_view();
+SosOnlineGuestPhase runtime_online_guest_phase(void);
+// 1 while this PC shows the host's game instead of its own.
+int runtime_online_viewing(void);
+typedef enum {
+    SOS_ONLINE_CHALLENGERS_NATIVE,
+    SOS_ONLINE_CHALLENGERS_REMOTE_PENDING,
+    SOS_ONLINE_CHALLENGERS_REMOTE_READY,
+} SosOnlineChallengers;
 
-// The room members the P2P socket may reach: Matching2 adds one when it tells the game the member is connected and
-// removes it when the member leaves. The link to the member's account starts at once.
-void p2p_set_member(uint16_t member, uint64_t account);
-void p2p_forget_member(uint16_t member);
-void p2p_forget_members();
-bool p2p_member_connected(uint16_t member);
-// The member's smoothed round trip on its link, -1 while unknown.
-int p2p_rtt_ms(uint16_t member);
+SosOnlineChallengers runtime_online_challengers(void);
 
-} // namespace sos::online
+// Guest side, from the host's own state messages: -1 unknown, 0 elsewhere, 1 choosing challengers, 2 fighting.
+int runtime_online_host_state(void);
+// 1 while this guest watches the host's Select Challengers menu.
+int runtime_online_guest_waiting(void);
+// Host side: the authenticated guest's name, once, when its controller is ready.
+int runtime_online_take_guest_ready(char *name, unsigned size);
+
+// Why a guest's session ended without the guest choosing it. The record stays until it is acknowledged.
+typedef enum {
+    SOS_ONLINE_DEPARTURE_NONE,
+    SOS_ONLINE_DEPARTURE_LEFT,
+    SOS_ONLINE_DEPARTURE_LOST,
+    SOS_ONLINE_DEPARTURE_ENDED,
+} SosOnlineDeparture;
+
+SosOnlineDeparture runtime_online_departure(char *host, unsigned size, unsigned *id);
+void runtime_online_acknowledge_departure(unsigned id);
+
+// 1 while a guest is connected to the host's game stream (either side).
+void runtime_online_set_gameplay_enabled(int enabled);
+int runtime_online_gameplay_active(void);
+
+}  // extern "C"
+
+bool runtime_online_has_invites();
+sos::online::Snapshot runtime_online_overlay_snapshot();

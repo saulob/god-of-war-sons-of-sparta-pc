@@ -1321,6 +1321,46 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
     Check(s.Pristine(), "every cheat Off: no residual patch");
 }
 
+void TestOnlineLockout() {
+    Synthetic s;
+    Install(s, &s.build);
+    runtime_cheats_set_online(0);
+    runtime_cheats_start_text("cheat_god_mode=1\ncheat_damage_multiplier=10\n");
+    Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_ON, "online lockout starts from an active cheat");
+    Check(runtime_cheat_multiplier_value(int(cheats::Multiplier::Damage)) == 10, "online lockout starts from a multiplier");
+    runtime_cheat_action(int(cheats::Action::AddBloodOrbs));
+    Check(runtime_cheat_action_state(int(cheats::Action::AddBloodOrbs)) == SOS_CHEAT_PENDING,
+          "the action is pending before Online Play");
+    runtime_cheats_set_online(1);
+    Check(runtime_cheats_online_locked() == 1, "Online Play locks cheats");
+    Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_OFF, "Online Play turns every toggle Off");
+    Check(runtime_cheat_multiplier_value(int(cheats::Multiplier::Damage)) == cheats::kOff,
+          "Online Play resets every multiplier");
+    Check(runtime_cheat_action_state(int(cheats::Action::AddBloodOrbs)) == SOS_CHEAT_OFF,
+          "Online Play drops a pending one-shot action");
+    Check(s.Pristine(), "Online Play removes the native cheat hooks");
+    runtime_cheats_start_text("cheat_god_mode=1\ncheat_damage_multiplier=10\n");
+    Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_OFF && runtime_cheat_saved_toggle(int(cheats::Toggle::GodMode)) == 0,
+          "the saved cheats do not re-enable under Online Play");
+    Check(runtime_cheat_multiplier_value(int(cheats::Multiplier::Damage)) == cheats::kOff &&
+              runtime_cheat_saved_multiplier(int(cheats::Multiplier::Damage)) == cheats::kOff,
+          "the saved multipliers do not re-enable under Online Play");
+    runtime_cheat_toggle(int(cheats::Toggle::GodMode));
+    runtime_cheat_cycle(int(cheats::Multiplier::Damage));
+    runtime_cheat_action(int(cheats::Action::AddBloodOrbs));
+    Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_OFF &&
+              runtime_cheat_multiplier_value(int(cheats::Multiplier::Damage)) == cheats::kOff &&
+              runtime_cheat_action_state(int(cheats::Action::AddBloodOrbs)) == SOS_CHEAT_OFF,
+          "menu hotkeys and actions are refused under Online Play");
+    runtime_cheats_set_online(0);
+    Check(!runtime_cheats_online_locked() && Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_OFF &&
+              runtime_cheat_multiplier_value(int(cheats::Multiplier::Damage)) == cheats::kOff,
+          "turning Online Play off does not re-enable cheats by itself");
+    runtime_cheats_start_text("cheat_god_mode=1\n");
+    Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_ON, "cheats are available again after Online Play is turned off");
+    runtime_cheats_start_text("");
+}
+
 void TestGateRuntime() {
     Synthetic s;
     Install(s, &s.build);
@@ -1837,6 +1877,7 @@ int main(int argc, char** argv) {
     TestPlacement();
     TestController();
     TestSyntheticRuntime(sandbox);
+    TestOnlineLockout();
     TestGateRuntime();
     TestControllerOnRuntime();
     TestRegisters();

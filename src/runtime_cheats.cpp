@@ -94,7 +94,7 @@ std::recursive_mutex lock;
 std::mutex gate_lifecycle;  // a crossing cannot start between Off deciding it is idle and removing the hooks
 std::atomic<bool> used{false};
 std::atomic<bool> any_available{false};
-std::atomic<unsigned> magic_reported{0};
+std::atomic<bool> online_locked{false};
 
 constexpr UnitId UnitOf(Toggle toggle) {
     switch (toggle) {
@@ -172,6 +172,7 @@ const char* WriteFailure(SosCheatWrite result) {
 // The cheat stops taking effect before its code is removed, so a call already in flight behaves as Off. A restore that
 // fails leaves the cheat Failed, never Off.
 bool Enable(UnitId id) {
+    if (online_locked.load(std::memory_order_relaxed)) return false;
     Unit& unit = units[id];
     if (unit.active.load()) {
         return true;
@@ -249,6 +250,11 @@ bool SetToggleUnit(UnitId id, bool on) {
 
 bool SetFactorUnit(UnitId id, int value) {
     Unit& unit = units[id];
+    if (online_locked.load(std::memory_order_relaxed)) {
+        unit.factor.store(kOff);
+        Disable(id);
+        return false;
+    }
     if (value <= kOff) {
         unit.factor.store(kOff);
         Disable(id);
@@ -262,6 +268,7 @@ bool SetFactorUnit(UnitId id, int value) {
 }
 
 int StateOf(UnitId id) {
+    if (online_locked.load(std::memory_order_relaxed)) return SOS_CHEAT_OFF;
     const Unit& unit = units[id];
     if (unit.failed) {
         return SOS_CHEAT_FAILED;
@@ -352,13 +359,6 @@ int HoldMana(ManaPath path, void* mana, void* source, float& value) {
     const bool prevent = PlayerObject(target) && units[kMagic].active.load();
     if (prevent) {
         value = delta ? 0.0f : current;
-    }
-    const unsigned bit = 1u << (2 * static_cast<unsigned>(path) + (prevent ? 1u : 0u));
-    if (!(magic_reported.load(std::memory_order_relaxed) & bit) &&
-        !(magic_reported.fetch_or(bit, std::memory_order_relaxed) & bit)) {
-        constexpr const char* names[] = {"OffsetMana", "AffectMana", "OffsetManaPerSec"};
-        std::printf("DEBUG_SAULO Infinite Magic: %s consumption %s\n", names[static_cast<unsigned>(path)],
-                    prevent ? "prevented for player" : "unchanged (owner rejected or disabled)");
     }
     return 0;
 }
@@ -1145,10 +1145,34 @@ SosCheatBindings ResolveBindings(uint8_t* image, const SosCheatBuild* build) {
 
 extern "C" {
 
+void runtime_cheats_set_online(int online) {
+    const std::lock_guard guard(lock);
+    online_locked.store(online != 0, std::memory_order_relaxed);
+    if (!online) return;
+    if (GateCrossingOpen()) EndCrossing("Online Play");
+    for (int id = 0; id < kUnitCount; ++id) {
+        units[id].factor.store(kOff);
+        units[id].pending = false;
+        Disable(UnitId(id));
+    }
+    saved = Saved{};
+    session.Reset();
+    wallet_state.store(kIdle);
+    for (size_t action = 0; action < kActionCount; ++action) {
+        notices[action].store(nullptr);
+        notice_until[action].store(0);
+    }
+}
+
+int runtime_cheats_online_locked(void) { return online_locked.load(std::memory_order_relaxed) ? 1 : 0; }
+
 void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatBuild* build, uint8_t* stubs,
                                   size_t stubs_size, const SosCheatBindings* bindings, char* message, size_t message_size) {
     const std::lock_guard guard(lock);
-    magic_reported.store(0, std::memory_order_relaxed);
+    if (online_locked.load(std::memory_order_relaxed)) {
+        if (message && message_size) std::snprintf(message, message_size, "skipped for Online Play");
+        return;
+    }
     int ready = 0;
     std::string unavailable;
     for (int id = 0; id < kUnitCount; ++id) {
@@ -1189,9 +1213,6 @@ void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatB
     if (build) {
         game = bindings ? *bindings : ResolveBindings(image, build);
     }
-    if (units[kMagic].available) {
-        std::printf("DEBUG_SAULO Infinite Magic: three detours ready\n");
-    }
     if (units[kSuperArmor].available) {
         std::printf("Cheats: Super Armor ready\n");
     }
@@ -1217,6 +1238,12 @@ void runtime_cheats_start_text(const char* settings_text) {
     }
     for (Unit& unit : units) {
         unit.pending = false;
+    }
+    if (online_locked.load(std::memory_order_relaxed)) {
+        saved = Saved{};
+        session.Reset();
+        std::printf("Cheats: disabled for Online Play\n");
+        return;
     }
     saved = ParseSaved(settings_text ? settings_text : "");
     session.Reset();
@@ -1258,7 +1285,8 @@ int runtime_cheat_multiplier_state(int multiplier) {
 }
 
 int runtime_cheat_multiplier_value(int multiplier) {
-    if (multiplier < 0 || size_t(multiplier) >= kMultiplierCount) {
+    if (multiplier < 0 || size_t(multiplier) >= kMultiplierCount ||
+        online_locked.load(std::memory_order_relaxed)) {
         return kOff;
     }
     const Unit& unit = units[UnitOf(static_cast<Multiplier>(multiplier))];
@@ -1266,6 +1294,7 @@ int runtime_cheat_multiplier_value(int multiplier) {
 }
 
 int runtime_cheat_action_state(int action) {
+    if (online_locked.load(std::memory_order_relaxed)) return SOS_CHEAT_OFF;
     if (action < 0 || size_t(action) >= kActionCount || !units[kWallet].available) {
         return SOS_CHEAT_UNAVAILABLE;
     }
@@ -1280,7 +1309,7 @@ const char* runtime_cheat_action_notice(int action) {
 }
 
 void runtime_cheat_toggle(int toggle) {
-    if (toggle < 0 || size_t(toggle) >= kToggleCount) {
+    if (online_locked.load(std::memory_order_relaxed) || toggle < 0 || size_t(toggle) >= kToggleCount) {
         return;
     }
     const std::lock_guard guard(lock);
@@ -1297,7 +1326,7 @@ void runtime_cheat_toggle(int toggle) {
 }
 
 void runtime_cheat_cycle(int multiplier) {
-    if (multiplier < 0 || size_t(multiplier) >= kMultiplierCount) {
+    if (online_locked.load(std::memory_order_relaxed) || multiplier < 0 || size_t(multiplier) >= kMultiplierCount) {
         return;
     }
     const std::lock_guard guard(lock);
@@ -1315,7 +1344,7 @@ void runtime_cheat_cycle(int multiplier) {
 }
 
 void runtime_cheat_action(int action) {
-    if (action < 0 || size_t(action) >= kActionCount) {
+    if (online_locked.load(std::memory_order_relaxed) || action < 0 || size_t(action) >= kActionCount) {
         return;
     }
     const Action which = static_cast<Action>(action);

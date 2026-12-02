@@ -35,6 +35,10 @@ CC0 asks for no attribution; the sources are kept for provenance.
 | `controls.svg` | Keyboard | https://www.svgrepo.com/svg/524665/keyboard | CC0 |
 | `trophies.svg` | Achievements | https://www.svgrepo.com/svg/304482/achievements | CC0 |
 | `about.svg` | About | https://www.svgrepo.com/svg/486929/about | CC0 |
+| `online.svg` | Globe | https://www.svgrepo.com/svg/522410/globe | CC0 |
+
+`online.svg` is the Globe icon from Dragon's Crown Pro (SVG Repo 522410, CC0). It lost its white
+background rectangle and the drop-shadow filter on its lower line, because neither can be tinted; no path was changed.
 
 ## Changes from the downloaded files
 

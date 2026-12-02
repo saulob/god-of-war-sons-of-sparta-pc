@@ -11,26 +11,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).Path
-$temp = Join-Path $parent ('sos_cheats_' + [guid]::NewGuid().ToString('N').Substring(0, 12))
-
-# Removes only the folder this run made: never an empty path, the repository, an ancestor of it, .git or .claude.
-function Remove-RunFolder([string]$Path) {
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathRooted($Path)) { throw 'Invalid test path' }
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    $full = (Resolve-Path -LiteralPath $Path).Path.TrimEnd('\')
-    $repo = [IO.Path]::GetFullPath($root).TrimEnd('\')
-    $leaf = Split-Path $full -Leaf
-    $inside = $full.StartsWith($parent.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
-    $related = $full.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase) -or $repo.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)
-    if ($full -ne $temp -or -not $inside -or $related -or -not $leaf.StartsWith('sos_cheats_') -or
-        ((Get-Item -LiteralPath $full -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        throw "refusing to remove '$Path'"
-    }
-    Remove-Item -LiteralPath $full -Recurse -Force
-}
-
-New-Item -ItemType Directory -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'cheats'
 $sandbox = Join-Path $temp 'sos_cheats_data'
 New-Item -ItemType Directory -Path $sandbox | Out-Null
 
@@ -45,7 +26,7 @@ function Read-Source([string]$Relative) { [IO.File]::ReadAllText((Join-Path $roo
 function Get-ContractFailures([hashtable]$Text) {
     $failures = New-Object System.Collections.Generic.List[string]
     $overlay = $Text['overlay']
-    if ($overlay -notmatch 'bool CapturesInput\(\) \{ return cheat_open; \}') { $failures.Add('the open F10 menu (and its release wait) holds the game input neutral') }
+    if ($overlay -notmatch 'bool CapturesInput\(\) \{ return cheat_open \|\| online_open \|\| GuestPopupActive\(\); \}') { $failures.Add('the open F10 menu (and its release wait) holds the game input neutral') }
     if ($overlay -notmatch 'menu_key\) \{\s*if \(down\) \{\s*PressCheatMenuKey\(event\.key\.repeat\);\s*\}\s*return true;') { $failures.Add('F10 is consumed by the overlay, never passed to the game') }
     if ($overlay -notmatch 'if \(!cheat_open \|\| event\.key\.scancode == DcpSettings::Get\(\)\.window_mode_key\) \{\s*return false;') { $failures.Add('F11 still reaches the window while the menu is open') }
     if ($overlay -notmatch 'event\.key\.key == SDLK_ESCAPE && down && !event\.key\.repeat\) \{\s*menu_close\.Request\(\);') { $failures.Add('Escape closes the menu') }
@@ -54,7 +35,7 @@ function Get-ContractFailures([hashtable]$Text) {
     if ($overlay -notmatch 'runtime_cheats_frame\(\);\s*return Visible\(\);') { $failures.Add('an item action no player takes is given up on every presented frame') }
     if ($overlay -match 'ActivateCheatRow[\s\S]*?(get_game_object|is_player|wallet_add)') { $failures.Add('the window thread calls no game function') }
     $pad = $Text['pad']
-    if ($pad -notmatch 'if \(dcpgpu_overlay_captures_input\(\)\) return;' -or $pad -notmatch 's->hold_after_capture=1') { $failures.Add('the pad reads neutral input while captured and hides buttons held after it') }
+    if ($pad -notmatch 'if \(dcpgpu_overlay_captures_input\(\)\)' -or $pad -notmatch 's->hold_after_capture=1') { $failures.Add('the pad reads neutral input while captured and hides buttons held after it') }
     $loader = $Text['loader']
     $install = $loader.IndexOf('runtime_cheats_install(')
     $protect = $loader.IndexOf('protect(image, round_page(size), 0);')
@@ -75,7 +56,7 @@ function Get-ContractFailures([hashtable]$Text) {
     }
     if ($page -match 'ui\.(Toggle|Combo)\(|Blood Orbs|Upgrade Materials') { $failures.Add('the item actions are not saved launcher settings') }
     if ($launcher -notmatch 'CheatsMenuHelp\(Tr\(cheats::kLauncherHelp\), menu_key\)') { $failures.Add('the Cheats page names the saved Cheats menu key') }
-    if ($Text['options'] -notmatch 'PageId::kGameplay, PageId::kCheats,') { $failures.Add('the Cheats page follows Gameplay in the sidebar') }
+    if ($Text['options'] -notmatch 'PageId::kGameplay,\s*PageId::kOnline,\s*PageId::kCheats,') { $failures.Add('the Cheats page follows Gameplay in the sidebar') }
     if ($Text['icons'] -notmatch '\{PageId::kCheats, "cheats\.svg"') { $failures.Add('the Cheats page has its sidebar icon') }
     $settings = $Text['settings']
     foreach ($i in 0..4) { if ($settings -notmatch "\{cheats::kToggles\[$i\]\.key, `"0`"\}") { $failures.Add("saved toggle $i defaults to Off") } }
@@ -101,8 +82,8 @@ function Get-ContractFailures([hashtable]$Text) {
     }
     if ($overlay -notmatch 'case SDL_GAMEPAD_BUTTON_DPAD_UP: return sos::menu::kPadUp;' -or $overlay -notmatch 'case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return sos::menu::kPadDown;' -or
         $overlay -notmatch 'case SDL_GAMEPAD_BUTTON_SOUTH: return sos::menu::kPadActivate;' -or $overlay -notmatch 'case SDL_GAMEPAD_BUTTON_EAST: return sos::menu::kPadClose;') { $failures.Add('D-pad, A/Cross and B/Circle drive the menu') }
-    if ($overlay -notmatch 'pad_state\.Button\(event\.gbutton\.which, bit, event\.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN\);\s*\}\s*return cheat_open;') { $failures.Add('controller buttons used by the open menu never reach the game') }
-    if ($overlay -notmatch 'pad_state\.StickY\(event\.gaxis\.which, event\.gaxis\.value\);\s*\}\s*return cheat_open;') { $failures.Add('the left stick moves the menu and never reaches the game while it is open') }
+    if ($overlay -notmatch 'if \(online_open\) online_pad_state\.Button\(event\.gbutton\.which, bit, down\);\s*\}\s*return cheat_open \|\| online_open;') { $failures.Add('controller buttons used by the open menu never reach the game') }
+    if ($overlay -notmatch 'if \(online_open\) online_pad_state\.StickY\(event\.gaxis\.which, event\.gaxis\.value\);\s*\}\s*return cheat_open \|\| online_open;') { $failures.Add('the left stick moves the menu and never reaches the game while it is open') }
     if ($overlay -notmatch 'SDL_EVENT_GAMEPAD_REMOVED:\s*pad_state\.Remove\(event\.gdevice\.which\);') { $failures.Add('an unplugged controller does not hold the close gate') }
     if ($overlay -notmatch 'cheat_pad\.Poll\(pad_state\.Take\(\), ImGui::GetTime\(\)\)' -or $overlay -notmatch 'menu_close\.Step\(menu_pressed\.any\(\) \|\| cheat_pad\.Held\(\) != 0' -or
         $overlay -notmatch 'sos::cheats::ApplyPadStep\(step, cheat_list, menu_close\);') { $failures.Add('the controller steps the shared selection and holds the close gate') }
@@ -171,10 +152,10 @@ try {
     Report 'the Cheats sidebar icon exists' (Test-Path -LiteralPath (Join-Path $root 'assets\launcher\icons\cheats.svg'))
 
     $contractMutations = @(
-        @{ Key = 'overlay'; Old = 'bool CapturesInput() { return cheat_open; }'; New = 'bool CapturesInput() { return false; }'; What = 'F10 menu lets the game input through' }
-        @{ Key = 'overlay'; Old = "                PressCheatMenuKey(event.key.repeat);`n            }`n            return true;"; New = "                PressCheatMenuKey(event.key.repeat);`n            }`n            return false;"; What = 'F10 key reaches the game' }
+        @{ Key = 'overlay'; Old = 'bool CapturesInput() { return cheat_open || online_open || GuestPopupActive(); }'; New = 'bool CapturesInput() { return false; }'; What = 'F10 menu lets the game input through' }
+        @{ Key = 'overlay'; Old = "PressCheatMenuKey(event.key.repeat);`n            }`n            return true;"; New = "PressCheatMenuKey(event.key.repeat);`n            }`n            return false;"; What = 'F10 key reaches the game' }
         @{ Key = 'settings'; Old = '{cheats::kToggles[0].key, "0"}'; New = '{cheats::kToggles[0].key, "1"}'; What = 'God Mode saved On by default' }
-        @{ Key = 'overlay'; Old = '            pad_state.Button(event.gbutton.which, bit, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);'+"`n        }`n        return cheat_open;"; New = '            pad_state.Button(event.gbutton.which, bit, event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);'+"`n        }`n        return false;"; What = 'controller input leaks to the game while the menu is open' }
+        @{ Key = 'overlay'; Old = 'if (online_open) online_pad_state.Button(event.gbutton.which, bit, down);'+"`n        }`n        return cheat_open || online_open;"; New = 'if (online_open) online_pad_state.Button(event.gbutton.which, bit, down);'+"`n        }`n        return false;"; What = 'controller input leaks to the game while the menu is open' }
         @{ Key = 'overlay'; Old = 'MenuTop(margin, fps_shown, fps_shown ? FpsBox() : sos::cheats::Box{}'; New = 'MenuTop(margin, false, sos::cheats::Box{}'; What = 'the overlay ignores a shown frame counter' }
         @{ Key = 'overlay'; Old = 'sos::cheats::MenuCloseHint(KeyLabel(DcpSettings::Get().menu_key))'; New = '"F10, Esc or B Close"'; What = 'the close hint names a fixed key' }
         @{ Key = 'model'; Old = '{Toggle::SuperArmor, "cheat_super_armor"'; New = '{Toggle::SuperArmor, "cheat_god_mode"'; What = 'Super Armor shares God Mode''s saved key' }
@@ -214,7 +195,7 @@ try {
         @{ File = 'sos_menu_input.h'; Old = 'uint32_t Held() const { return previous_; }'; New = 'uint32_t Held() const { return 0; }'; What = 'a button held at close leaks to the game' }
         @{ File = 'sos_cheat_menu.h'; Old = 'void Remove(uint32_t pad) { pads_.erase(pad); }'; New = 'void Remove(uint32_t pad) { (void)pad; }'; What = 'an unplugged controller keeps the close gate shut' }
         @{ File = 'runtime_cheats.cpp'; Old = "    session.Set(which, saved, on);"; New = "    saved.toggles[Index(which)] = on;`n    session.Set(which, saved, on);"; What = 'an F10 override saved as the launcher value' }
-        @{ File = 'runtime_cheats.cpp'; Old = "    session.Reset();`n"; New = "`n"; What = 'a new session keeps the F10 overrides' }
+        @{ File = 'runtime_cheats.cpp'; Old = "    saved = ParseSaved(settings_text ? settings_text : `"`");`n    session.Reset();`n"; New = "    saved = ParseSaved(settings_text ? settings_text : `"`");`n"; What = 'a new session keeps the F10 overrides' }
         @{ File = 'runtime_cheats.cpp'; Old = '    const SosCheatWrite result = Transition(unit, false);'; New = '    const SosCheatWrite result = SOS_CHEAT_WRITE_DONE;'; What = 'restore removed' }
         @{ File = 'runtime_cheats.cpp'; Old = 'ManaPath::Event, reinterpret_cast<void*>(context->r15)'; New = 'ManaPath::Event, reinterpret_cast<void*>(context->r14)'; What = 'inline Magic event reads the target instead of the mana component' }
         @{ File = 'runtime_cheats.cpp'; Old = 'target = source ? Field<void*>(source, kManaTickTarget) : nullptr;'; New = 'target = source && Field<void*>(source, kManaTickTarget) ? game.get_game_object(mana, nullptr) : nullptr;'; What = 'inline Magic tick rejects player mana on a child object' }
@@ -266,6 +247,6 @@ try {
     Write-Host "Cheats mutations: $($detected + $contractDetected) of $total rejected (CUSA57767 1.00 and CUSA57767 1.01)"
     if ($detected -ne $mutations.Count -or $contractDetected -ne $contractMutations.Count) { $result = 1 }
 } finally {
-    Remove-RunFolder $temp
+    Remove-SosTestDirectory $temp -AllowSubdirectories
 }
 exit $result

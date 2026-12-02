@@ -7,10 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_log_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'runtime_log'
 $source = Join-Path $temp 'test.c'
 $logs = Join-Path $temp 'logs'
 @'
@@ -79,8 +76,35 @@ $exe = Join-Path $temp 'test.exe'
     (Join-Path $root 'src\compat_win.c') '-pthread' '-lbcrypt' '-o' $exe
 if ($LASTEXITCODE -ne 0) { throw 'could not compile the logging test' }
 $env:PATH = "$($tc.Bin);$env:PATH"
-# The runtime creates the log folder; the test receives it as its only argument. Its echo is discarded.
-& $exe $logs > $null 2>&1
-$result = $LASTEXITCODE
-Remove-Item -LiteralPath $temp -Recurse -Force
+New-Item -ItemType Directory -Path $logs | Out-Null
+$dump = Join-Path $logs 'sons_of_sparta_099.dmp'
+[IO.File]::WriteAllText($dump, 'existing dump')
+$processes = @(1, 2 | ForEach-Object {
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $exe
+    $info.Arguments = "`"$logs`""
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    @{ Process = $process; Stdout = $process.StandardOutput.ReadToEndAsync(); Stderr = $process.StandardError.ReadToEndAsync() }
+})
+$result = 0
+foreach ($run in $processes) {
+    $process = $run.Process
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+        Write-Host "FAIL: runtime log process $($process.Id) exited $($process.ExitCode): $($run.Stderr.Result)"
+        $result = 1
+    }
+    $process.Dispose()
+}
+$names = @(Get-ChildItem -LiteralPath $logs -File -Filter '*.log' | Sort-Object Name | Select-Object -ExpandProperty Name)
+if (($names -join ',') -ne 'sons_of_sparta_100.log,sons_of_sparta_101.log' -or [IO.File]::ReadAllText($dump) -ne 'existing dump') {
+    Write-Host 'FAIL: concurrent sessions did not reserve separate logs after the existing dump'
+    $result = 1
+}
+if ($result -eq 0) { Write-Host 'runtime log concurrency: two sessions kept 2400 intact lines each and reserved distinct names' }
+Remove-SosTestDirectory $temp -AllowSubdirectories
 exit $result

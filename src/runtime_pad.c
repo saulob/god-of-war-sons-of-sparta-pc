@@ -74,6 +74,10 @@ typedef struct {
     int hold_after_capture;
 } PadSlot;
 static PadSlot slots[MAX_PADS]; /* slots[N-1]: player N, pad handle N */
+static RuntimePadState remote_pad; /* player 2, from the online friend */
+static int remote_connected, raw_sample, viewer;
+static uint32_t suppressed_buttons;
+static uint64_t suppressed_until;
 
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u; }
 #define STICK_DEADZONE 0.10f
@@ -286,8 +290,11 @@ static void load_button_maps(void) {
 static void key_axis(uint8_t *axis, bool negative, bool positive) {
     if (negative || positive) *axis=(uint8_t)(128-(negative ? 128 : 0)+(positive ? 127 : 0));
 }
-/* Player 1 is always connected: the keyboard stands in for a missing gamepad. */
-static bool slot_connected(int slot) { return slot==0 || slots[slot].gamepad; }
+/* Player 1 is always connected: the keyboard stands in for a missing gamepad. Player 2 may be the online friend. */
+static bool slot_connected(int slot) {
+    if (slot==0) return 1;
+    return slot>0 && slot<MAX_PADS && (slots[slot].gamepad || (slot==1 && remote_connected));
+}
 
 int runtime_pad_slot_human(int slot) {
     if (slot==0) return 1;
@@ -302,7 +309,15 @@ static void sample_host(int slot, PadData *d) {
     SDL_Gamepad *g=slots[slot].gamepad;
     d->connected=slot_connected(slot);
     d->connected_count=slots[slot].connected_count ? slots[slot].connected_count : d->connected;
+    if (slot==1 && !g && remote_connected) {
+        d->buttons=remote_pad.buttons;
+        d->left_x=remote_pad.left_x; d->left_y=remote_pad.left_y;
+        d->right_x=remote_pad.right_x; d->right_y=remote_pad.right_y;
+        d->l2=remote_pad.l2; d->r2=remote_pad.r2;
+        return;
+    }
     if (dcpgpu_overlay_captures_input()) return; /* settings menu open: neutral input */
+
     const bool *k=slot==0 && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
     load_button_maps();
     /* A touchscreen under Gamescope (SteamOS) is player 1's touchpad: its contacts come first, a controller touchpad
@@ -534,11 +549,25 @@ static void sample(int slot, PadData *d) {
     sample_host(slot,d);
     /* After the menu or the text dialog closes, buttons still held (the Cross that accepted a
      * name) stay hidden until released: the game would take them as a new press. */
-    if (dcpgpu_overlay_captures_input()) { s->hold_after_capture=1; return; }
+    if (dcpgpu_overlay_captures_input()) {
+        s->hold_after_capture=1;
+        d->buttons=0;
+        d->left_x=d->left_y=d->right_x=d->right_y=128;
+        d->l2=d->r2=0;
+        d->touch_count=0;
+        return;
+    }
     if (slot==0) sample_player1_scripts(d);
     if (s->hold_after_capture) {
         if (d->buttons || (slot==0 && skip_dialogue_held())) d->buttons=0;
         else s->hold_after_capture=0;
+    }
+    if (slot==0 && suppressed_buttons && d->timestamp<suppressed_until) d->buttons&=~suppressed_buttons;
+    if (viewer) { /* the host's game is on screen: this PC's own game gets nothing, the pad goes to the host */
+        d->buttons=0;
+        d->left_x=d->left_y=d->right_x=d->right_y=128;
+        d->l2=d->r2=0;
+        d->touch_count=0;
     }
 }
 
@@ -705,6 +734,71 @@ static ABI int32_t pad_get_handle(int32_t user, int32_t type, int32_t index) {
     pthread_mutex_unlock(&lock);
     return handle;
 }
+void runtime_pad_sample(int player, RuntimePadState *out) {
+    if (!out) return;
+    memset(out,0,sizeof(*out));
+    if (player<1 || player>MAX_PADS) return;
+    /* Two instances on one PC share the physical pads: only the focused window may send them anywhere. */
+    if (dcpgpu_overlay_captures_input() || !(dcpgpu_input_focus() & 1u)) {
+        out->left_x=out->left_y=out->right_x=out->right_y=128;
+        out->connected=1;
+        return;
+    }
+    PadData data;
+    pthread_mutex_lock(&lock);
+    raw_sample=1;
+    sample_host(player-1,&data);
+    raw_sample=0;
+    pthread_mutex_unlock(&lock);
+    out->buttons=data.buttons;
+    out->left_x=data.left_x; out->left_y=data.left_y;
+    out->right_x=data.right_x; out->right_y=data.right_y;
+    out->l2=data.l2; out->r2=data.r2;
+    out->connected=data.connected;
+}
+void runtime_pad_set_remote(int player, const RuntimePadState *state, int connected) {
+    if (player!=2) return;
+    pthread_mutex_lock(&lock);
+    const int wanted=connected && !slots[1].gamepad;
+    if (wanted && state) {
+        remote_pad.buttons=state->buttons;
+        remote_pad.left_x=state->left_x; remote_pad.left_y=state->left_y;
+        remote_pad.right_x=state->right_x; remote_pad.right_y=state->right_y;
+        remote_pad.l2=state->l2; remote_pad.r2=state->r2;
+    } else {
+        remote_pad=(RuntimePadState){.left_x=128,.left_y=128,.right_x=128,.right_y=128};
+    }
+    const int was=remote_connected;
+    remote_connected=wanted;
+    if (!was && wanted) ++slots[1].connected_count;
+    pthread_mutex_unlock(&lock);
+    if (was!=wanted) printf("Runtime: remote pad 2 %s\n", wanted ? "connected" : "released");
+}
+int runtime_pad_remote_ready(void) {
+    pthread_mutex_lock(&lock);
+    const int ready=remote_connected && slots[1].opened && !slots[1].gamepad;
+    pthread_mutex_unlock(&lock);
+    return ready;
+}
+
+void runtime_pad_set_viewer(int on) {
+    pthread_mutex_lock(&lock);
+    viewer=on ? 1 : 0;
+    pthread_mutex_unlock(&lock);
+}
+void runtime_pad_suppress(uint32_t buttons, unsigned milliseconds) {
+    pthread_mutex_lock(&lock);
+    suppressed_buttons=buttons;
+    suppressed_until=now_us()+(uint64_t)milliseconds*1000u;
+    pthread_mutex_unlock(&lock);
+}
+int runtime_pad_physical_second(void) {
+    pthread_mutex_lock(&lock);
+    const int found=slots[1].gamepad!=NULL;
+    pthread_mutex_unlock(&lock);
+    return found;
+}
+
 static const RuntimeExport exports[]={
     {"scePadGetHandle",pad_get_handle},
     {"scePadSetLightBar",pad_light_bar}, {"scePadResetLightBar",pad_reset_light_bar},

@@ -188,6 +188,10 @@ void TestSystemReport() {
     Check(!Has(deck, "/home/deck") && Has(deck, "sdl_videodriver=(withheld)"),
           "values that could hold a path or user name are never logged");
     Check(Has(deck, "System: memory total 15.2 GiB, available 11.4 GiB, swap 8.0 GiB\n"), "memory from /proc/meminfo");
+    const std::string windows_memory = Report({}, nullptr, "MemTotal: 50331648 kB\nMemAvailable: 10485760 kB\n"
+                                             "WindowsCommitLimit: 67108864 kB\nWindowsCommitAvailable: 6291456 kB\n");
+    Check(Has(windows_memory, "System: memory total 48.0 GiB, available 10.0 GiB, Windows commit headroom 6.0 of 64.0 GiB\n"),
+          "Windows startup reports physical memory and commit headroom");
 
     const std::string desktop = Report({{{"XDG_CURRENT_DESKTOP", "KDE"}, {"WAYLAND_DISPLAY", "wayland-0"},
                                          {"SteamAppId", "1"}, {"XDG_SESSION_TYPE", "wayland"},

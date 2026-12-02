@@ -81,10 +81,7 @@ Report 'the console copy of the log never blocks the log file (private non-block
     -not ($logPosix -match 'fcntl\(echo_target, F_SETFL'))
 
 # --- 2. Behaviour: the headless test on workspace copies, then mutations -------------------------------------------
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_session_diag_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'session_diagnostics'
 try {
     $tc = Resolve-Toolchain 'auto'
     $env:PATH = "$($tc.Bin);$env:PATH"
@@ -179,6 +176,6 @@ try {
     }
     Write-Host "session-diagnostics mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories
 }
 exit $failures

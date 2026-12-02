@@ -19,6 +19,7 @@
 #include "sos_launcher.h"
 #include "game_files.h"
 #include "recomplauncher.h"
+#include "sos_instance.h"
 #include "utf8.h"
 
 namespace fs = std::filesystem;
@@ -59,6 +60,11 @@ bool Copy(char (&out)[4096], const fs::path& path) {
 } // namespace
 
 GameRoots RecompGameRoots(const fs::path& root) { return {root / "game" / "prepared", root / "game" / "image"}; }
+
+fs::path ControllerIconCachePath(const fs::path& image_dir, const fs::path& user_dir) {
+    if (InstanceSuffix().empty()) return image_dir / "controller_icons";
+    return user_dir / "controller_icons" / image_dir.filename();
+}
 
 Paths ResolvePaths(const PathRequest& request, const fs::path& exe_dir) {
     const bool managed = RecompLauncherManaged();

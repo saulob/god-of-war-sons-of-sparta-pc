@@ -39,7 +39,7 @@ The player writes a description (10 to 500 characters) and chooses one recent lo
 | `log_text` | At most 64 KiB of the selected log, after privacy filtering |
 
 The **session outcome** is not a field: the launcher preview and the dashboard both derive it from `log_text`
-(`launcher/session_outcome.h`, `server/bug-report/src/session_outcome.js`, the same cases in
+(`launcher/session_outcome.h`, `server/lobby/src/session_outcome.js`, the same cases in
 `tests/fixtures/session_outcome_cases.txt`). It tells apart a launcher left without PLAY, a refused PLAY, a failed
 graphics check or settings save, a hang while the launcher closes, a failed handoff, a startup hang or crash, a black
 screen, a device loss, a memory failure, a crash during play and a normal exit. A log that just stops is "ended
@@ -116,7 +116,7 @@ to a request is final.
 
 ## Worker architecture
 
-`server/bug-report` is a standalone Worker:
+`server/lobby` is a standalone Worker:
 
 - `src/worker.js`: the public fetch and WebSocket upgrade, plus the SQLite Durable Object (`ReportObject`,
   binding `REPORTS`).
@@ -148,7 +148,7 @@ address per day and 300 per day for the whole service, with additional in-memory
 ## Local tests
 
 ```sh
-cd server/bug-report
+cd server/lobby
 node --test "test/*.test.js"
 node local/server.js
 ```
@@ -176,7 +176,7 @@ Prerequisites: a Cloudflare account, Node.js 22.13 or newer, and Wrangler instal
 2. The first time, create the Worker and its Durable Object migration:
 
    ```powershell
-   cd server\bug-report
+   cd server\lobby
    npx wrangler login
    npx wrangler deploy
    ```
@@ -225,8 +225,8 @@ status and player feedback, and can:
 - see the player's test answer and when it arrived;
 - delete a report, its log, its dump and its status after a confirmation.
 
-It has no multiplayer statistics, online dashboards or player accounts. Every administrative API call needs the
-Bearer token, and an invalid or missing token is `401` (or `503` when the Worker has no secret configured).
+The Bugs and Dashboard tabs share the same sign-in. Every administrative API call needs the Bearer token. The Worker
+returns `401` for a missing or invalid token and `503` when the secret is missing.
 
 ## Diagnosing connection failures
 

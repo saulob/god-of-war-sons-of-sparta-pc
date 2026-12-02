@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -42,18 +43,42 @@ int g_checks = 0;
   } while (0)
 
 class TempDir {
+  const std::filesystem::path base_ = std::filesystem::canonical(std::filesystem::temp_directory_path());
+
  public:
-  TempDir() {
-    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-    path = std::filesystem::temp_directory_path() / ("sos-update-tests-" + std::to_string(now));
-    std::error_code ec;
-    std::filesystem::create_directories(path, ec);
+  TempDir() : path(base_ / ("sos-update-tests-" +
+                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
+    const auto repo = std::filesystem::canonical(SOS_SOURCE_DIR);
+    if (!base_.is_absolute() || base_ == base_.root_path()) throw std::runtime_error("invalid updater test root");
+    for (auto dir = base_; dir != dir.root_path(); dir = dir.parent_path()) {
+      if (dir == repo || dir.filename() == ".git" || dir.filename() == ".claude") {
+        throw std::runtime_error("invalid updater test root");
+      }
+    }
+    if (!std::filesystem::create_directory(path)) throw std::runtime_error("could not create updater test directory");
   }
   ~TempDir() {
     std::error_code ec;
-    std::filesystem::remove_all(path, ec);
+    const auto resolved = std::filesystem::canonical(path, ec);
+    if (ec || resolved != path || resolved.parent_path() != base_) {
+      std::printf("  FAIL unsafe updater test directory: %s\n", path.string().c_str());
+      ++g_failures;
+      return;
+    }
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(resolved)) {
+      if (entry.is_symlink() || entry.path().filename() == ".git" || entry.path().filename() == ".claude") {
+        std::printf("  FAIL unexpected updater test entry: %s\n", entry.path().string().c_str());
+        ++g_failures;
+        return;
+      }
+    }
+    std::filesystem::remove_all(resolved, ec);
+    if (ec) {
+      std::printf("  FAIL could not remove updater test directory: %s\n", resolved.string().c_str());
+      ++g_failures;
+    }
   }
-  std::filesystem::path path;
+  const std::filesystem::path path;
 };
 
 void WriteFile(const std::filesystem::path& path, const std::string& content) {

@@ -42,10 +42,13 @@
 #include "launcher_escape.h"
 #include "launcher_theme.h"
 #include "localization/ui_text.h"
+#include "online_page.h"
+#include "online_settings.h"
 #include "options.h"
 #include "package_browser.h"
 #include "pad_capture.h"
 #include "page_icons.h"
+#include "paths.h"
 #include "placement.h"
 #include "play_gate.h"
 #include "problem_dialog.h"
@@ -54,6 +57,7 @@
 #include "sos_cheat_patch.h"
 #include "sos_cheats.h"
 #include "sos_displays.h"
+#include "sos_instance.h"
 #include "sos_keys.h"
 #include "trophy_page.h"
 #include "update_config.h"
@@ -383,7 +387,8 @@ public:
     // Runs the launcher window until Play or Quit. False when no window could be opened.
     bool Run(Outcome& outcome) {
         HostOptions options;
-        options.title = kGameTitle;
+        const std::string instance = sos::InstanceSuffix();
+        options.title = instance.empty() ? std::string(kGameTitle) : std::string(kPortTitle) + instance;
         const WindowPlacement saved = ReadPlacement(settings_);
         if (PlacementIsSet(saved)) {
             options.restore = saved;
@@ -407,6 +412,7 @@ public:
         std::vector<std::filesystem::path> install_folders;
         if (!InstallDir().empty()) install_folders.push_back(InstallDir());
         if (!paths_.app0.empty()) install_folders.push_back(paths_.app0);
+        online_page_ = std::make_unique<OnlinePage>(UserDir());
         bug_report_page_ = std::make_unique<BugReportPage>(BugReportPage::Places{
             config_.logs_dir ? PathFromUtf8(config_.logs_dir) : std::filesystem::path(),
             config_.log_file ? PathFromUtf8(config_.log_file) : std::filesystem::path(),
@@ -465,6 +471,7 @@ public:
             }
         }
         launcher_.reset();
+        online_page_.reset();
         trophy_page_.reset();
         sos_startup_phase("launcher renderer teardown");
         host_.Close();
@@ -480,18 +487,35 @@ private:
         PollUpdate();
         NormalizeGraphicsCard();
         NormalizeGraphicsSettings();
+        if (online_page_) {
+            online_page_->Tick(settings_, OnlineBuildKey(), ImGui::GetTime());
+            KeepCheatsOffOnline();
+            std::string pending_join;
+            if (online_page_->TakePlayRequest(&pending_join) && !play_.starting()) {
+                if (online_page_->PlayNeedsTest(settings_)) {
+                    online_page_->PointToConnectionTest();
+                    launcher_->SetStatus(Tr("Run the Connection test, then press PLAY to join the invitation."), 10.0);
+                } else {
+                    launcher_->SetStatus(Tr("Starting the game to join the invitation..."), 6.0);
+                    RequestPlay();
+                }
+            }
+        }
         if (play_.starting() && ImGui::GetTime() - play_started_ >= kPlayFeedbackSeconds) {
             if (!SeparateGameProcess(config_, settings_)) {
+                ApplyOnlineEnvironment(EffectiveOnlineConfig(settings_));
                 return Outcome::kPlay;
             }
             SavePlacement(placement_.Flush());
             std::string error;
+            ApplyOnlineEnvironment(EffectiveOnlineConfig(settings_));
             if (StartGameProcess(config_, error)) {
                 skip_finish_save_ = true;
                 game_process_started_ = true;
                 sos_startup_event("Runtime handoff: separate game process created");
                 return Outcome::kPlay;
             }
+            ClearOnlineEnvironment();
             sos_startup_event("PLAY failed: the game process could not be started");
             sos_startup_phase("launcher running");
             play_.Cancel();
@@ -530,7 +554,14 @@ private:
         case trg::Result::kNone:
             break;
         }
+        if (online_page_ && online_page_->TakePlayRequest(nullptr) && !play_.starting()) {
+            RequestPlay();
+        }
         return Outcome::kRunning;
+    }
+
+    std::string OnlineBuildKey() const {
+        return build_ ? std::string(build_->title_id) + "-" + build_->version : std::string();
     }
 
     std::filesystem::path InstallDir() const {
@@ -760,6 +791,10 @@ private:
                 check = trg::PlayCheck{false, "Wait for the installation to finish.", 0};
             } else if (files_ != GameFileState::kValid) {
                 check = trg::PlayCheck{false, "The game files are not ready: see the Play page.", 0};
+            } else if (online_page_ && online_page_->PlayNeedsTest(settings_)) {
+                if (play_attempts_.Pressed(ImGui::GetFrameCount())) online_page_->PointToConnectionTest();
+                const auto online = std::find(std::begin(kPageOrder), std::end(kPageOrder), PageId::kOnline);
+                check = trg::PlayCheck{false, kConnectionTestRequired, static_cast<int>(online - std::begin(kPageOrder))};
             }
             NotePlayAvailability(check.ok ? std::string() : check.reason);
             return check;
@@ -808,6 +843,9 @@ private:
         case PageId::kGameplay:
             return {name, "Frame rate, readouts and startup options.", [this](trg::Ui& ui) { PageGameplay(ui); },
                     nullptr, nullptr};
+        case PageId::kOnline:
+            return {name, "Friends, invitations and the two-player Pit over the internet.",
+                    [this](trg::Ui& ui) { if (online_page_) online_page_->Draw(ui); }, nullptr, nullptr};
         case PageId::kCheats:
             return {name, "Optional gameplay modifiers, all Off by default.", [this](trg::Ui& ui) { PageCheats(ui); },
                     nullptr, nullptr};
@@ -1218,6 +1256,11 @@ private:
 
     // The saved values are the defaults of the next game; the Cheats menu hotkey changes them for one session only.
     void PageCheats(trg::Ui& ui) {
+        if (OnlinePlayRequested(settings_)) {
+            ui.Help(cheats::kOnlineLockoutText);
+            ui.EndRows();
+            return;
+        }
         const std::string menu_key = KeyDisplayName(SavedKey(settings_, SOS_KEY_HOTKEY_CHEATS_MENU));
         ui.Help(CheatsMenuHelp(Tr(cheats::kLauncherHelp), menu_key).c_str());
         const bool available = build_ && sos_cheat_build(BuildKey(*build_).c_str()) != nullptr;
@@ -1240,6 +1283,12 @@ private:
         ui.Heading("ITEMS");
         ui.Help(CheatsMenuHelp(Tr(cheats::kActionsHelp), menu_key).c_str());
         ui.EndRows();
+    }
+
+    void KeepCheatsOffOnline() {
+        if (OnlinePlayRequested(settings_) && TurnCheatsOff(settings_)) {
+            Log("cheats turned off for Online Play");
+        }
     }
 
     void PageControls(trg::Ui& ui) {
@@ -1431,9 +1480,11 @@ private:
     std::unique_ptr<trg::Launcher> launcher_;
     std::unique_ptr<trg::update::UpdateController> updater_;
     std::unique_ptr<TrophyPage> trophy_page_;
+    std::unique_ptr<OnlinePage> online_page_;
     std::unique_ptr<BugReportPage> bug_report_page_;
     std::string os_text_;
     PlayGate play_;
+    PlayAttemptDetector play_attempts_;
     ProblemDialog problem_;
     PlacementTracker placement_;
     PadCapture pad_capture_;
@@ -1557,6 +1608,7 @@ SosLauncherResult PlayOrExplain(const SosLauncherConfig& config, const LauncherS
     if (config.check_graphics && !config.check_graphics(cause, sizeof(cause), advice, sizeof(advice))) {
         return ExplainInWindow("System", cause, advice);
     }
+    ApplyOnlineEnvironment(EffectiveOnlineConfig(settings));
     if (!SeparateGameProcess(config, settings)) {
         return SOS_LAUNCHER_PLAY;
     }
@@ -1564,21 +1616,23 @@ SosLauncherResult PlayOrExplain(const SosLauncherConfig& config, const LauncherS
     if (StartGameProcess(config, error)) {
         return SOS_LAUNCHER_GAME_STARTED;
     }
+    ClearOnlineEnvironment();
     return ExplainInWindow("Launcher", "Could not start the game.", TrValue(error).c_str());
 }
 
 } // namespace
 } // namespace sos
 
-extern "C" void sos_prepare_controller_icons(const char* app0, const char* image_dir, int prompt_style, int build_supported,
-                                             SosControllerIcons* icons) {
+extern "C" void sos_prepare_controller_icons(const char* app0, const char* image_dir, const char* user_dir,
+                                             int prompt_style, int build_supported, SosControllerIcons* icons) {
     using namespace sos;
     icons->assets[0] = icons->streamed[0] = icons->bundle[0] = icons->report[0] = '\0';
-    if (prompt_style == SOS_PROMPTS_PLAYSTATION || !build_supported || !app0 || !image_dir) return;
+    if (prompt_style == SOS_PROMPTS_PLAYSTATION || !build_supported || !app0 || !image_dir || !user_dir) return;
     std::string report;
     IconPlan plan;
     try {
-        const std::filesystem::path media = PathFromUtf8(app0) / "Media", cache = PathFromUtf8(image_dir) / "controller_icons";
+        const std::filesystem::path media = PathFromUtf8(app0) / "Media";
+        const std::filesystem::path cache = ControllerIconCachePath(PathFromUtf8(image_dir), PathFromUtf8(user_dir));
         plan = PlanControllerIcons(media, cache);
         report = plan.note + "\n";
         if (plan.kind == IconPlanKind::kPrepare) {

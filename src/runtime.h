@@ -111,6 +111,11 @@ int32_t runtime_audio_out_init(void);
 int32_t runtime_audio_out_open(int32_t type, uint32_t frames, uint32_t param);
 int32_t runtime_audio_out_output(int32_t handle, const void *data);
 int32_t runtime_audio_out_close(int32_t handle);
+/* Online guest: the host's game audio replaces the local game's. The viewer plays 48 kHz stereo s16 chunks on its own device stream and
+ * mutes the game's ports (which keep their cadence, so the game's audio thread never stalls). */
+void runtime_audio_viewer_open(void);
+void runtime_audio_viewer_close(void);
+void runtime_audio_viewer_put(const int16_t *stereo, uint32_t frames);
 uintptr_t runtime_audio3d_resolve(const char *name);
 void runtime_audio3d_report(void);
 uintptr_t runtime_ajm_resolve(const char *name);
@@ -179,19 +184,39 @@ int runtime_user_events_polled(void);
 /* Queues one SceSystemServiceEvent (eventType @0, data @4; at most 0xc0 bytes) for sceSystemServiceReceiveEvent; 0 when
  * the queue is full. */
 int runtime_system_event_push(const void *event, size_t size);
+/* The pad state the online layer needs: the same ScePadData fields the game reads, without the private layout. */
+typedef struct {
+    uint32_t buttons;
+    uint8_t left_x, left_y, right_x, right_y, l2, r2, connected;
+} RuntimePadState;
+/* One player's current state, for the online service to send to the other PC. */
+void runtime_pad_sample(int player, RuntimePadState *out);
+/* The remote player's state, as decoded from the friend's datagrams; neutral while stale or disconnected. */
+void runtime_pad_set_remote(int player, const RuntimePadState *state, int connected);
+/* Online guest: the host's game is shown, so the game on this PC reads neutral pads. runtime_pad_sample still reads the
+ * physical pad, which goes to the host's second player. */
+void runtime_pad_set_viewer(int on);
+int runtime_pad_remote_ready(void);
+/* 1 when a physical gamepad occupies the second player's slot (local co-op), whatever online play says. */
+int runtime_pad_physical_second(void);
+/* Swallows the given PS4 buttons for `milliseconds` so the press that opened an overlay never reaches the game. */
+void runtime_pad_suppress(uint32_t buttons, unsigned milliseconds);
+
 /* Online play for this process (runtime_online.cpp): reads the settings, the profile's online identity and the game
- * build ("CUSA00062-1.00"; NULL for an unknown build, which stays offline), then configures the NP layer. Before the
- * imports are bound. */
+ * build ("CUSA57767-1.00"; NULL for an unknown build, which stays offline), then starts the lobby link and the
+ * gameplay socket. Before the imports are bound. */
 void runtime_online_configure(const char *settings_file, const char *user_dir, const char *build);
 int runtime_online_active(void);
-/* The process is ending: the room and the lobby link are left cleanly (a second at most), so the squad and the friends see
- * the player go at once instead of after the lobby's grace period. */
+/* The effective Online play setting, even while the service is connecting or unreachable. */
+int runtime_online_play_enabled(void);
+/* The process is ending: the session and the lobby link are left cleanly (a second at most), so the friend sees the
+ * player go at once instead of after the lobby's grace period. */
 void runtime_online_leave(void);
-/* What the network status box shows: ONLINE_STATUS_* (online_status.h); logs each change. */
+/* 1 while the lobby link is signed in. */
 int runtime_online_status(void);
-/* Matching2 and the game's P2P socket while online play is on; 0 otherwise or for another import. */
+/* The game's NP imports stay offline: the Pit co-op uses its own lobby and transport. */
 uintptr_t runtime_online_resolve(const char *name);
-/* Lobby messages, the endpoint exchange and the queued Matching2 callbacks, on the thread calling sceNpCheckCallback. */
+/* Once per presented frame: lobby messages, presence, invitations and the peer path. */
 void runtime_online_pump(void);
 /* The initial user signed in as `online_id` (16 characters at most), the network connected at `ip` (host byte
  * order). Off: runtime_np_resolve answers nothing and runtime_services.c keeps the offline behaviour. */

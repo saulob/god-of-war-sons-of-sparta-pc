@@ -225,6 +225,25 @@ def check_pit_unlock(gate, builds, sources):
     gate.check(len(set(rows.values())) <= 1, "src/sos_pit_unlock.c site rows differ in shape between builds")
 
 
+def check_pit_online(gate, builds, sources):
+    gate.start("Pit Online")
+    keys = {b["key"] for b in builds.values()}
+    source = sources["src/sos_pit_online_sites.h"]
+    profiles = re.findall(r'"(CUSA\d+-[\d.]+)", (0x[0-9a-f]+)ull,\s*\{(.*?)\n    \}', source, re.S)
+    gate.same_builds({key for key, _, _ in profiles}, keys, "Pit Online site tables")
+    dispatch = set(re.findall(r"&kPitOnlineBuild_(\d+)_(\d+)", source))
+    gate.same_builds({f"{TITLE}-{major}.{minor}" for major, minor in dispatch}, keys, "Pit Online build dispatch")
+    sizes = image_sizes(sources["src/sos_pit_unlock.c"])
+    for key, size, sites in profiles:
+        gate.check(int(size, 16) == sizes.get(key), f"{key}: Pit Online image size")
+        entries = re.findall(r"\{0x[0-9a-f]+u, (\d+), (\d+), -1, ([01]),", sites)
+        lifecycle = [("6", "6", "0")] * 4 + [("5", "5", "0"), ("5", "5", "1")]
+        selection = [("5", "5", "0"), ("5", "5", "0"), ("6", "6", "0"), ("6", "6", "0")]
+        gate.check(entries == lifecycle + selection, f"{key}: Pit Online is missing a complete lifecycle entry")
+    default = re.search(r'kImageId\[\] = "([^"]+)"', sources["src/online/constants.h"])
+    gate.check(default is not None and default.group(1) in keys, "the Online default build must be supported")
+
+
 def check_reveal_full_map(gate, builds, sources):
     gate.start("Reveal Full Map")
     keys = {b["key"] for b in builds.values()}
@@ -448,12 +467,12 @@ def check_cheats(gate, builds, sources):
     keys = {b["key"] for b in builds.values()}
     rows = cheat_site_rows(sources["src/sos_cheat_sites.h"])
     gate.same_builds(set(rows), keys, "src/sos_cheat_sites.h tables")
-    gate.check(all(len(r) == 15 for r in rows.values()), "src/sos_cheat_sites.h: every build needs its 15 cheat sites")
+    gate.check(all(len(r) == 17 for r in rows.values()), "src/sos_cheat_sites.h: every build needs its 17 cheat sites")
     gate.check(len({tuple(r) for r in rows.values()}) <= 1, "src/sos_cheat_sites.h: the site instructions differ in length between builds")
     dispatch = set(re.findall(r"&kCheatBuild_(\d+)_(\d+)", sources["src/sos_cheat_patch.c"]))
     gate.same_builds({f"{TITLE}-{a}.{b}" for a, b in dispatch}, keys, "src/sos_cheat_patch.c build table")
 
-FEATURES = [check_identity, check_contract, check_skip_intro, check_skip_dialogue, check_hermes_unlock, check_pit_unlock, check_reveal_full_map, check_prompts, check_dialog, check_image_glyphs, check_exit_game, check_resolution, check_cpu_compat, check_cheats]
+FEATURES = [check_identity, check_contract, check_skip_intro, check_skip_dialogue, check_hermes_unlock, check_pit_unlock, check_pit_online, check_reveal_full_map, check_prompts, check_dialog, check_image_glyphs, check_exit_game, check_resolution, check_cpu_compat, check_cheats]
 
 # Sources that carry build-keyed data, with the feature that owns them.
 OWNERS = {
@@ -461,6 +480,7 @@ OWNERS = {
     "scripts/il2cpp_index.py": "Build identity", "src/sos_skip_intro.c": "Skip Intro",
     "src/sos_hermes_unlock.c": "Hermes Mode early unlock",
     "src/sos_pit_unlock.c": "The Pit early unlock",
+    "src/sos_pit_online_sites.h": "Pit Online", "src/online/constants.h": "Pit Online",
     "src/sos_reveal_full_map.c": "Reveal Full Map",
     "src/sos_reveal_map_points_sites.h": "Reveal Full Map",
     "src/sos_skip_dialogue_sites.h": "Skip Dialogue",
@@ -478,7 +498,8 @@ SHARED_HOST = {"src/loader.c": "passes the title id, not a build, to the save an
 # Tests and checks that must name every supported build, or iterate the inventory.
 COVERAGE = [
     ("tests/skip_intro_tests.cpp", "names"), ("tests/hermes_unlock_tests.cpp", "names"),
-    ("tests/pit_unlock_tests.cpp", "names"), ("scripts/pit_unlock_check.py", "names"), ("tests/build_contract_tests.cpp", "inventory"),
+    ("tests/pit_unlock_tests.cpp", "names"), ("scripts/pit_unlock_check.py", "names"), ("scripts/pit_online_sites.py", "profiles"),
+    ("tests/build_contract_tests.cpp", "inventory"),
     ("tests/title_patch_matrix_tests.cpp", "names"), ("tests/controller_prompts_tests.cpp", "names"),
     ("tests/reveal_full_map_tests.cpp", "names"),
     ("scripts/skip_dialogue_check.py", "profiles"),
@@ -679,6 +700,7 @@ def read_sources():
         "launcher/image_glyphs.c", "launcher/image_glyphs_sites.h",
         "src/sos_exit_game.c", "src/sos_exit_game_sites.h", "launcher/sos_resolution_sites.h", "scripts/build_evidence.py", "scripts/il2cpp_index.py",
         "src/cpu_compat_sites.inc", "src/sos_cheat_sites.h", "src/sos_cheat_patch.c")}
+    sources.update({path: read(path) for path in ("src/sos_pit_online_sites.h", "src/online/constants.h")})
     for name in ("prompt_sites", "prompt_dialog", "exit_game_sites"):
         sources[name + ":BUILDS"] = ast_assignment(f"scripts/{name}.py", "BUILDS") or ()
     for path, _mode in COVERAGE:

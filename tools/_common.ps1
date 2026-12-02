@@ -6,35 +6,91 @@ $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $script:ProjectSlug = 'sons_of_sparta'
 $script:BuildLog = $null
 
-function Get-SosTestTempBase {
-    $base = Get-Item -LiteralPath ([IO.Path]::GetTempPath())
-    for ($dir = $base; $null -ne $dir; $dir = $dir.Parent) {
-        if (($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $dir.Name -in @('.git', '.claude')) {
-            throw "unsafe test temp directory: $($dir.FullName)"
+# 8.3 short names (TMP is often E:\CLAUDE~1) are not matched by .NET directory enumeration.
+function Get-SosLongPath([string]$Path) {
+    if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) { return $Path }
+    if (-not ('SosLongPath' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SosLongPath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, uint size);
+    public static string Expand(string path) {
+        var buffer = new StringBuilder(32768);
+        uint length = GetLongPathNameW(path, buffer, (uint)buffer.Capacity);
+        return length == 0 || length >= buffer.Capacity ? null : buffer.ToString();
+    }
+}
+'@
+    }
+    $long = [SosLongPath]::Expand($Path)
+    if (-not $long) { throw "cannot resolve the long form of $Path" }
+    return $long
+}
+
+# The canonical directory of an existing absolute path: every segment resolved from the drive root (long names, real
+# case), refusing ".", "..", .git, .claude, wildcards and reparse points anywhere on the way.
+function Get-SosCanonicalDirectory([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathRooted($Path) -or
+        $Path -match '(^|[\\/])(\.{1,2}|\.git|\.claude)([\\/]|$)') {
+        throw "unsafe test directory path: '$Path'"
+    }
+    $absolute = [IO.Path]::GetFullPath($Path)
+    if ($absolute.Contains('~')) { $absolute = Get-SosLongPath $absolute }
+    $anchor = [IO.Path]::GetPathRoot($absolute)
+    $item = Get-Item -Force -LiteralPath $anchor -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "reparse point in test directory path: $anchor" }
+    foreach ($part in ($absolute.Substring($anchor.Length).TrimEnd('\', '/') -split '[\\/]')) {
+        if (-not $part) { continue }
+        if ($part -match '[*?]|[. ]$') { throw "unsafe test directory path segment: $part" }
+        $children = @($item.GetDirectories($part))
+        if ($children.Count -ne 1) { throw "cannot resolve test directory: $Path" }
+        $item = $children[0]
+        if ($item.Name -in '.git', '.claude' -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "unsafe test directory entry: $($item.FullName)"
         }
     }
-    if ($base.FullName.TrimEnd('\').StartsWith($script:RepoRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or
-        $base.FullName.TrimEnd('\') -eq $script:RepoRoot.TrimEnd('\')) {
-        throw 'the test temp directory is inside the repository'
-    }
-    return $base.FullName
+    return $item
 }
+
+function Test-SosRepositoryOverlap([string]$Path) {
+    $repo = $script:RepoRoot.TrimEnd('\') + '\'
+    $dir = $Path.TrimEnd('\') + '\'
+    return $dir.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase) -or $repo.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-SosTestTempBase {
+    $base = (Get-SosCanonicalDirectory ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
+    if ((Test-SosRepositoryOverlap $base) -or $null -eq [IO.Path]::GetDirectoryName($base)) {
+        throw "unsafe test temp directory: $base"
+    }
+    return $base
+}
+
+# Each directory remembers the canonical base it was created in. Cleanup checks against that captured base, never
+# against TMP/TEMP at cleanup time, which a test may have redirected or restored in between.
+$script:SosTestDirectories = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
 
 function New-SosTestDirectory([string]$Name) {
     if ($Name -notmatch '^[a-z0-9_]+$') { throw 'invalid test directory name' }
     $base = Get-SosTestTempBase
     $path = Join-Path $base ("sos_${Name}_test_" + [guid]::NewGuid().ToString('N'))
-    return (New-Item -ItemType Directory -Path $path).FullName
+    $created = New-Item -ItemType Directory -Path $path -ErrorAction Stop
+    $canonical = (Get-SosCanonicalDirectory $created.FullName).FullName
+    $script:SosTestDirectories[$canonical] = $base
+    return $canonical
 }
 
 function Remove-SosTestDirectory([string]$Path, [switch]$AllowSubdirectories) {
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathRooted($Path)) { throw 'invalid test directory path' }
-    $base = Get-SosTestTempBase
-    $dir = Get-Item -LiteralPath (Resolve-Path -LiteralPath $Path).ProviderPath
-    if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $null -eq $dir.Parent -or $dir.Parent.FullName.TrimEnd('\') -ne $base.TrimEnd('\') -or
-        $dir.Name -notmatch '^sos_[a-z0-9_]+_test_[0-9a-f]{32}$' -or
-        ($script:RepoRoot.TrimEnd('\') + '\').StartsWith($dir.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    $dir = Get-SosCanonicalDirectory $Path
+    $base = $null
+    if (-not $script:SosTestDirectories.TryGetValue($dir.FullName, [ref]$base)) {
+        throw "refusing to remove a directory this run did not create: $Path"
+    }
+    if ($dir -isnot [IO.DirectoryInfo] -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $null -eq $dir.Parent -or $dir.Parent.FullName.TrimEnd('\') -ne $base -or
+        $dir.Name -notmatch '^sos_[a-z0-9_]+_test_[0-9a-f]{32}$' -or (Test-SosRepositoryOverlap $dir.FullName)) {
         throw "refusing to remove test directory: $Path"
     }
     $dirs = [Collections.Generic.List[string]]::new()
@@ -52,6 +108,26 @@ function Remove-SosTestDirectory([string]$Path, [switch]$AllowSubdirectories) {
     }
     foreach ($file in $files) { Remove-Item -LiteralPath $file }
     for ($i = $dirs.Count - 1; $i -ge 0; --$i) { [IO.Directory]::Delete($dirs[$i]) }
+    [void]$script:SosTestDirectories.Remove($dir.FullName)
+}
+
+# Runs $Body with TMP and TEMP pointing at a fresh owned directory. Both paths are captured before the redirection, the
+# variables are restored before cleanup, and anything a test left behind stops the run instead of being deleted.
+function Invoke-SosIsolatedTemp([string]$Name, [scriptblock]$Body) {
+    $owned = New-SosTestDirectory $Name
+    $savedTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+    $savedTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+    try {
+        [Environment]::SetEnvironmentVariable('TMP', $owned, 'Process')
+        [Environment]::SetEnvironmentVariable('TEMP', $owned, 'Process')
+        & $Body $owned
+    } finally {
+        [Environment]::SetEnvironmentVariable('TMP', $savedTmp, 'Process')
+        [Environment]::SetEnvironmentVariable('TEMP', $savedTemp, 'Process')
+        $residue = @(Get-ChildItem -LiteralPath $owned -Force | ForEach-Object FullName)
+        if ($residue.Count) { throw "test residue left in ${owned}: $($residue -join ', ')" }
+        Remove-SosTestDirectory $owned
+    }
 }
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan; Write-BuildLogLine "==> $Text" }
