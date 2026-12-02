@@ -25,13 +25,13 @@ try {
         Join-Path $root $path
     }
     $sources = @('tests/online_overlay_tests.cpp', 'src/runtime_cheats.cpp', 'src/online/protocol.cpp',
-        'src/online/json.cpp', 'launcher/localization/ui_text.cpp')
+        'src/online/json.cpp', 'launcher/localization/ui_text.cpp', 'gpu/shim/dcp_png.cpp')
     $sources += @('imgui', 'imgui_draw', 'imgui_tables', 'imgui_widgets' | ForEach-Object { "gpu/third_party/imgui/$_.cpp" })
     $sources = @($sources | ForEach-Object { Join-Path $root $_ })
     $exe = Join-Path $temp 'test.exe'
     $flags = @('-std=gnu++23', '-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN', '-DIMGUI_IMPL_VULKAN_NO_PROTOTYPES',
         '-Wno-deprecated-declarations', '-include', (Join-Path $root 'gpu/shim/dcp_win_compat.h'))
-    & $clangxx @common @flags @includes @sources @native '-Wl,--gc-sections' '-pthread' '-lSDL3' '-o' $exe
+    & $clangxx @common @flags @includes @sources @native '-Wl,--gc-sections' '-pthread' '-lSDL3' '-lpng' '-lz' '-o' $exe
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the Online overlay test' }
     $run = Invoke-TimedProgram $exe 15
     Write-Host $run.Text.TrimEnd()

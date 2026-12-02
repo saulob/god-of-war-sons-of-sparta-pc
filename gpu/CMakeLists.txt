@@ -97,6 +97,7 @@ set(SHIM_SOURCES
     shim/dcp_gpu_list.cpp
     shim/dcp_overlay_generic.cpp
     shim/dcp_png.cpp
+    shim/dcp_trophy_overlay.cpp
     shim/dcp_settings.cpp
     shim/dcp_startup_watch.cpp
     shim/dcp_stream.cpp

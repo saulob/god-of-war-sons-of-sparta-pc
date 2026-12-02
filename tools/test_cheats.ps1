@@ -26,7 +26,7 @@ function Read-Source([string]$Relative) { [IO.File]::ReadAllText((Join-Path $roo
 function Get-ContractFailures([hashtable]$Text) {
     $failures = New-Object System.Collections.Generic.List[string]
     $overlay = $Text['overlay']
-    if ($overlay -notmatch 'bool CapturesInput\(\) \{ return cheat_open \|\| online_open \|\| GuestPopupActive\(\); \}') { $failures.Add('the open F10 menu (and its release wait) holds the game input neutral') }
+    if ($overlay -notmatch 'bool CapturesInput\(\) \{ return cheat_open \|\| online_open; \}') { $failures.Add('the open F10 menu (and its release wait) holds the game input neutral') }
     if ($overlay -notmatch 'menu_key\) \{\s*if \(down\) \{\s*PressCheatMenuKey\(event\.key\.repeat\);\s*\}\s*return true;') { $failures.Add('F10 is consumed by the overlay, never passed to the game') }
     if ($overlay -notmatch 'if \(!cheat_open \|\| event\.key\.scancode == DcpSettings::Get\(\)\.window_mode_key\) \{\s*return false;') { $failures.Add('F11 still reaches the window while the menu is open') }
     if ($overlay -notmatch 'event\.key\.key == SDLK_ESCAPE && down && !event\.key\.repeat\) \{\s*menu_close\.Request\(\);') { $failures.Add('Escape closes the menu') }
@@ -152,7 +152,7 @@ try {
     Report 'the Cheats sidebar icon exists' (Test-Path -LiteralPath (Join-Path $root 'assets\launcher\icons\cheats.svg'))
 
     $contractMutations = @(
-        @{ Key = 'overlay'; Old = 'bool CapturesInput() { return cheat_open || online_open || GuestPopupActive(); }'; New = 'bool CapturesInput() { return false; }'; What = 'F10 menu lets the game input through' }
+        @{ Key = 'overlay'; Old = 'bool CapturesInput() { return cheat_open || online_open; }'; New = 'bool CapturesInput() { return false; }'; What = 'F10 menu lets the game input through' }
         @{ Key = 'overlay'; Old = "PressCheatMenuKey(event.key.repeat);`n            }`n            return true;"; New = "PressCheatMenuKey(event.key.repeat);`n            }`n            return false;"; What = 'F10 key reaches the game' }
         @{ Key = 'settings'; Old = '{cheats::kToggles[0].key, "0"}'; New = '{cheats::kToggles[0].key, "1"}'; What = 'God Mode saved On by default' }
         @{ Key = 'overlay'; Old = 'if (online_open) online_pad_state.Button(event.gbutton.which, bit, down);'+"`n        }`n        return cheat_open || online_open;"; New = 'if (online_open) online_pad_state.Button(event.gbutton.which, bit, down);'+"`n        }`n        return false;"; What = 'controller input leaks to the game while the menu is open' }

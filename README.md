@@ -32,7 +32,7 @@
 - **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection
 - **Display**: Windowed and Borderless Fullscreen (**F11** switches while playing), monitor selection, and the 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4 shapes
 - **Exit Game** in the title menu
-- **Local PS4 trophies** (`NPWR58134_00`, 36 trophies), offline on this PC, shown on the launcher's Trophies page
+- **Local PS4 trophies** (`NPWR58134_00`, 36 trophies), offline on this PC, shown on the launcher's Trophies page, with an in-game notification (icon, name and grade) and chime that the page's **Trophy Notifications** settings control: on or off, position, duration, size, and the sound and its volume separately
 - **SaveData** with atomic writes and backups
 - **Bug Report page** in the launcher, with a scrubbed log preview, an optional crash report and **My reports**. See [Reporting problems](#reporting-problems)
 - **Self-updater**: the launcher can install a newer release of the port; the installed game files and the `user` and `logs` folders are kept

@@ -6,6 +6,7 @@ namespace sos {
 namespace {
 
 std::atomic_bool brazilian_portuguese{false};
+std::atomic<ExtraTranslation> extra_translation{nullptr};
 
 const char* Translation(std::string_view text) {
     if (!brazilian_portuguese.load(std::memory_order_relaxed)) return nullptr;
@@ -28,13 +29,18 @@ const char* Translation(std::string_view text) {
     if (text == "Super Armor") return "Super Armadura";
     if (text == "Take damage normally without knockback, hit stun or knockdown")
         return "Receba dano normalmente sem recuo, atordoamento ou derrubada";
-    return nullptr;
+    const ExtraTranslation extra = extra_translation.load(std::memory_order_relaxed);
+    return extra ? extra(text) : nullptr;
 }
 
 } // namespace
 
 void SetUiLocale(std::string_view language, std::string_view country) {
     brazilian_portuguese.store(language == "pt" && country == "BR", std::memory_order_relaxed);
+}
+
+void SetExtraTranslation(ExtraTranslation translation) {
+    extra_translation.store(translation, std::memory_order_relaxed);
 }
 
 const char* Tr(const char* english) {

@@ -159,7 +159,7 @@ try {
     Write-Step 'Every gate that reads the game passes with no data at all and names both builds'
     $env:SOS_EVIDENCE_ROOT = $none
     $gates = 'build_parity_check', 'pit_unlock_check', 'image_glyphs', 'hermes_unlock_check', 'skip_intro_check', 'title_input_check', 'prompt_sites',
-             'prompt_dialog', 'map_input_check', 'ultrawide_check', 'graphics_import_check', 'frame_model_check', 'avplayer_check', 'np_toolkit2_check',
+             'prompt_dialog', 'map_input_check', 'ultrawide_check', 'graphics_import_check', 'frame_model_check', 'avplayer_check', 'np_toolkit2_check', 'np_toolkit_trophy_check',
              'prompt_assets_check', 'exit_game_sites'
     foreach ($gate in $gates) {
         $output = @(& $python.Exe @($python.Args) -I (Join-Path $root "scripts\$gate.py") 2>&1)

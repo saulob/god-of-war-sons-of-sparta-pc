@@ -137,44 +137,48 @@ try {
     $exe = Join-Path $base 'session_diagnostics_tests.exe'
     & $buildIn $base $exe @()
     if ($LASTEXITCODE -ne 0) { throw 'could not compile session_diagnostics_tests' }
-    $run = Invoke-TimedProgram $exe
-    Write-Host $run.Text.TrimEnd()
-    if ($run.Code -ne 0) { $failures++ }
+    # The test program makes its own folder in its temp folder; one that crashes or times out leaves it behind, so it
+    # runs where the owned directory removes whatever is left.
+    Invoke-SosScratchTemp $temp {
+        $run = Invoke-TimedProgram $exe
+        Write-Host $run.Text.TrimEnd()
+        if ($run.Code -ne 0) { $script:failures++ }
 
-    $mutations = @(
-        @{ Name = 'stage lines are no longer flushed'; File = 'src/startup_phase.c'; Old = "    if (flush) flush();`n    else fflush(stdout);"; New = '    (void)flush;' },
-        @{ Name = 'setting the same phase again logs a line'; File = 'src/startup_phase.c'; Old = 'if (seen == phase || (seen && !strcmp(seen, phase))) return;'; New = 'if (0) return;' },
-        @{ Name = 'the launcher has no line share of its own'; File = 'src/startup_phase.c'; Old = 'if (launcher_phase(phase) && __atomic_add_fetch(&launcher_stage_lines, 1, __ATOMIC_RELAXED) > MAX_LAUNCHER_STAGE_LINES)'; New = 'if (0)' },
-        @{ Name = 'the launcher result is named by position again (PLAY logged as quit)'; File = 'launcher/sos_launcher.h'; Old = 'case SOS_LAUNCHER_PLAY: return "play";'; New = 'case SOS_LAUNCHER_PLAY: return "quit";' },
-        @{ Name = 'play after the first game frame is timed by the watchdog'; File = 'src/startup_phase.c'; Old = '{"game running", 0}, '; New = '' },
-        @{ Name = 'the loading screen counts as the start of play again'; File = 'launcher/session_outcome.h'; Old = 'if (line == "Runtime: first present" || line.starts_with("Stage: game running started")) first_present = true;'; New = 'if (line.starts_with("Startup: first present") || line == "Runtime: first present") first_present = true;' },
-        @{ Name = 'the first-run warm-up gets a watchdog budget'; File = 'src/startup_phase.c'; Old = '{"pipeline cache warm-up", 0}'; New = '{"pipeline cache warm-up", 45}' },
-        @{ Name = 'the idle launcher gets a watchdog budget'; File = 'src/startup_phase.c'; Old = '{"launcher running", 0}'; New = '{"launcher running", 30}' },
-        @{ Name = 'watchdog reports are no longer bounded'; File = 'src/startup_phase.c'; Old = 'if (!budget || *reports >= 4) return 0;'; New = 'if (!budget) return 0;' },
-        @{ Name = 'a failed stage becomes the last completed one'; File = 'src/startup_phase.c'; Old = '        printf("Stage: %s failed%s%s%s\n"'; New = '        __atomic_store_n(&completed_phase, stage ? stage : "", __ATOMIC_RELEASE);' + "`n" + '        printf("Stage: %s failed%s%s%s\n"' },
-        @{ Name = 'a path-like environment value is logged'; File = 'src/system_report.c'; Old = "*c == '_' || *c == '-' || *c == ':' || *c == ',';"; New = "*c == '_' || *c == '-' || *c == ':' || *c == ',' || *c == '/';" },
-        @{ Name = 'Gaming Mode is not told from a nested Gamescope'; File = 'src/system_report.c'; Old = 'facts.gaming_mode = facts.gamescope && ('; New = 'facts.gaming_mode = facts.gamescope || (' },
-        @{ Name = 'background gamepad events allowed on every desktop'; File = 'launcher/launcher_input.h'; Old = 'return current_desktop && std::strstr(current_desktop, "gamescope") != nullptr;'; New = 'return true;' },
-        @{ Name = 'input lines are no longer bounded'; File = 'launcher/launcher_input.h'; Old = 'if (++count > kLinesPerEvent) {'; New = 'if (++count > 1000000) {' },
-        @{ Name = 'an unfinished probe marker is never cleared'; File = 'launcher/graphics_probe.h'; Old = "        std::filesystem::remove(marker, ec);`n        cards.state = GraphicsProbeState::kInterrupted;"; New = '        cards.state = GraphicsProbeState::kInterrupted;' },
-        @{ Name = 'a log that just stops is called a crash'; File = 'launcher/session_outcome.h'; Old = '    if (crash || fatal_stop) {'; New = '    if (crash || fatal_stop || !closed_record) {' },
-        @{ Name = 'a failed graphics preflight reads as a plain refusal'; File = 'launcher/session_outcome.h'; Old = 'if (blocked.starts_with("graphics preflight")) return with("graphics_preflight_failed", blocked);'; New = '' },
-        @{ Name = 'the Bug Report ignores stage lines'; File = 'launcher/bug_report.cpp'; Old = 'if (started != std::string_view::npos && started > 0) {'; New = 'if (false) {' },
-        @{ Name = 'the preview loses the session outcome'; File = 'launcher/bug_report.cpp'; Old = "        if (field.key == kLogTextKey) {`n            // Derived"; New = "        if (false) {`n            // Derived" },
-        @{ Name = 'a failed installation reads as a launcher left without PLAY'; File = 'launcher/session_outcome.h'; Old = 'if (install.failed && !play_starting) return with("install_failed", install.Detail());'; New = '' },
-        @{ Name = 'install attempts are not counted'; File = 'launcher/session_outcome.h'; Old = '            attempts = seen;'; New = '' },
-        @{ Name = 'a shared case changed (the dashboard and the launcher disagree)'; File = 'tests/fixtures/session_outcome_cases.txt'; Old = "expect: graphics_preflight_failed"; New = "expect: play_blocked" }
-    )
-    $detected = 0
-    foreach ($mutation in $mutations) {
-        $work = Join-Path $temp ('mut_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-        & $newWorkspace $work
-        Edit-WorkspaceText (Join-Path $work $mutation.File) $mutation.Old $mutation.New
-        $mutExe = Join-Path $work 'session_diagnostics_tests.exe'
-        $build = { & $buildIn $work $mutExe @('-w') }.GetNewClosure()
-        if (Test-MutationDetected $mutation.Name $build $mutExe) { $detected++ } else { $failures++ }
+        $mutations = @(
+            @{ Name = 'stage lines are no longer flushed'; File = 'src/startup_phase.c'; Old = "    if (flush) flush();`n    else fflush(stdout);"; New = '    (void)flush;' },
+            @{ Name = 'setting the same phase again logs a line'; File = 'src/startup_phase.c'; Old = 'if (seen == phase || (seen && !strcmp(seen, phase))) return;'; New = 'if (0) return;' },
+            @{ Name = 'the launcher has no line share of its own'; File = 'src/startup_phase.c'; Old = 'if (launcher_phase(phase) && __atomic_add_fetch(&launcher_stage_lines, 1, __ATOMIC_RELAXED) > MAX_LAUNCHER_STAGE_LINES)'; New = 'if (0)' },
+            @{ Name = 'the launcher result is named by position again (PLAY logged as quit)'; File = 'launcher/sos_launcher.h'; Old = 'case SOS_LAUNCHER_PLAY: return "play";'; New = 'case SOS_LAUNCHER_PLAY: return "quit";' },
+            @{ Name = 'play after the first game frame is timed by the watchdog'; File = 'src/startup_phase.c'; Old = '{"game running", 0}, '; New = '' },
+            @{ Name = 'the loading screen counts as the start of play again'; File = 'launcher/session_outcome.h'; Old = 'if (line == "Runtime: first present" || line.starts_with("Stage: game running started")) first_present = true;'; New = 'if (line.starts_with("Startup: first present") || line == "Runtime: first present") first_present = true;' },
+            @{ Name = 'the first-run warm-up gets a watchdog budget'; File = 'src/startup_phase.c'; Old = '{"pipeline cache warm-up", 0}'; New = '{"pipeline cache warm-up", 45}' },
+            @{ Name = 'the idle launcher gets a watchdog budget'; File = 'src/startup_phase.c'; Old = '{"launcher running", 0}'; New = '{"launcher running", 30}' },
+            @{ Name = 'watchdog reports are no longer bounded'; File = 'src/startup_phase.c'; Old = 'if (!budget || *reports >= 4) return 0;'; New = 'if (!budget) return 0;' },
+            @{ Name = 'a failed stage becomes the last completed one'; File = 'src/startup_phase.c'; Old = '        printf("Stage: %s failed%s%s%s\n"'; New = '        __atomic_store_n(&completed_phase, stage ? stage : "", __ATOMIC_RELEASE);' + "`n" + '        printf("Stage: %s failed%s%s%s\n"' },
+            @{ Name = 'a path-like environment value is logged'; File = 'src/system_report.c'; Old = "*c == '_' || *c == '-' || *c == ':' || *c == ',';"; New = "*c == '_' || *c == '-' || *c == ':' || *c == ',' || *c == '/';" },
+            @{ Name = 'Gaming Mode is not told from a nested Gamescope'; File = 'src/system_report.c'; Old = 'facts.gaming_mode = facts.gamescope && ('; New = 'facts.gaming_mode = facts.gamescope || (' },
+            @{ Name = 'background gamepad events allowed on every desktop'; File = 'launcher/launcher_input.h'; Old = 'return current_desktop && std::strstr(current_desktop, "gamescope") != nullptr;'; New = 'return true;' },
+            @{ Name = 'input lines are no longer bounded'; File = 'launcher/launcher_input.h'; Old = 'if (++count > kLinesPerEvent) {'; New = 'if (++count > 1000000) {' },
+            @{ Name = 'an unfinished probe marker is never cleared'; File = 'launcher/graphics_probe.h'; Old = "        std::filesystem::remove(marker, ec);`n        cards.state = GraphicsProbeState::kInterrupted;"; New = '        cards.state = GraphicsProbeState::kInterrupted;' },
+            @{ Name = 'a log that just stops is called a crash'; File = 'launcher/session_outcome.h'; Old = '    if (crash || fatal_stop) {'; New = '    if (crash || fatal_stop || !closed_record) {' },
+            @{ Name = 'a failed graphics preflight reads as a plain refusal'; File = 'launcher/session_outcome.h'; Old = 'if (blocked.starts_with("graphics preflight")) return with("graphics_preflight_failed", blocked);'; New = '' },
+            @{ Name = 'the Bug Report ignores stage lines'; File = 'launcher/bug_report.cpp'; Old = 'if (started != std::string_view::npos && started > 0) {'; New = 'if (false) {' },
+            @{ Name = 'the preview loses the session outcome'; File = 'launcher/bug_report.cpp'; Old = "        if (field.key == kLogTextKey) {`n            // Derived"; New = "        if (false) {`n            // Derived" },
+            @{ Name = 'a failed installation reads as a launcher left without PLAY'; File = 'launcher/session_outcome.h'; Old = 'if (install.failed && !play_starting) return with("install_failed", install.Detail());'; New = '' },
+            @{ Name = 'install attempts are not counted'; File = 'launcher/session_outcome.h'; Old = '            attempts = seen;'; New = '' },
+            @{ Name = 'a shared case changed (the dashboard and the launcher disagree)'; File = 'tests/fixtures/session_outcome_cases.txt'; Old = "expect: graphics_preflight_failed"; New = "expect: play_blocked" }
+        )
+        $detected = 0
+        foreach ($mutation in $mutations) {
+            $work = Join-Path $temp ('mut_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            & $newWorkspace $work
+            Edit-WorkspaceText (Join-Path $work $mutation.File) $mutation.Old $mutation.New
+            $mutExe = Join-Path $work 'session_diagnostics_tests.exe'
+            $build = { & $buildIn $work $mutExe @('-w') }.GetNewClosure()
+            if (Test-MutationDetected $mutation.Name $build $mutExe) { $detected++ } else { $script:failures++ }
+        }
+        Write-Host "session-diagnostics mutations: $detected of $($mutations.Count) detected"
     }
-    Write-Host "session-diagnostics mutations: $detected of $($mutations.Count) detected"
 } finally {
     Remove-SosTestDirectory $temp -AllowSubdirectories
 }

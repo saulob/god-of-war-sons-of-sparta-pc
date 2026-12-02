@@ -20,7 +20,9 @@
 #include "dcp_overlay_box.h"
 #include "dcp_startup_overlay.h"
 #include "dcp_settings.h"
+#include "dcp_trophy_overlay.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_vulkan.h"
 #include "runtime_cheats.h"
@@ -95,6 +97,7 @@ std::string departure_host;
 std::string guest_ready_name;
 std::atomic<std::chrono::steady_clock::rep> guest_ready_until{0};
 menu::Rect content_region;
+std::vector<sos::trophies::notice::Rect> frame_panels;
 struct ModalLayout {
     float width = 0, widest = 0, available = 0;
     size_t hint_lines = 0;
@@ -129,6 +132,7 @@ void DrawPanel(const Panel& panel, const char* text) {
     constexpr ImU32 border_color = IM_COL32(sos::kAccentRed, sos::kAccentGreen, sos::kAccentBlue, 255);
     constexpr ImU32 text_color = IM_COL32(255, 255, 255, 255);
     const DcpOverlayBox::Rect& r = panel.box.rect;
+    frame_panels.push_back({r.x0, r.y0, r.x1, r.y1});
     ImDrawList* draw = ImGui::GetForegroundDrawList();
     draw->AddRectFilled(ImVec2(r.x0, r.y0), ImVec2(r.x1, r.y1), panel_color, panel.box.rounding);
     draw->AddRect(ImVec2(r.x0, r.y0), ImVec2(r.x1, r.y1), border_color, panel.box.rounding, 0,
@@ -572,6 +576,7 @@ void DrawBanner(const std::string& text) {
                   4.0f, 0, 1.5f);
     draw->AddText(ImVec2(r.x0 + box.pad_x, r.y0 + box.pad_y), ImGui::GetColorU32(Accent()), text.c_str());
     last_banner = r;
+    frame_panels.push_back({r.x0, r.y0, r.x1, r.y1});
 }
 
 struct ModalRow {
@@ -1043,11 +1048,28 @@ void CreateImGuiContext() {
     io.Fonts->AddFontDefault(&font_config);
 }
 
+sos::trophies::notice::Rect NotificationArea() {
+    const menu::Rect area = menu::ContentRect(WindowRect(), content_region);
+    return {area.x0, area.y0, area.x1, area.y1};
+}
+
+// The panels and windows the notification steps around.
+std::vector<sos::trophies::notice::Rect> NotificationAvoid() {
+    std::vector<sos::trophies::notice::Rect> rects = frame_panels;
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (window->Active && !window->Hidden && !(window->Flags & (ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Tooltip))) {
+            rects.push_back({window->Pos.x, window->Pos.y, window->Pos.x + window->Size.x, window->Pos.y + window->Size.y});
+        }
+    }
+    return rects;
+}
+
 bool BeginPresent() {
     const auto now = std::chrono::steady_clock::now();
     const float ms = std::chrono::duration<float, std::milli>(now - last_present).count();
     last_present = now;
     last_interval_ms = ms;
+    DcpTrophyOverlay::Poll();
     runtime_cheats_frame();
     return Visible();
 }
@@ -1062,6 +1084,8 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
         ImGui::GetStyle().FontScaleMain = scale;
         base_scale = scale;
     }
+    DcpTrophyOverlay::PrepareTextures();
+    frame_panels.clear();
     new_frame();
     ImGui::NewFrame();
     if (loading) {
@@ -1093,6 +1117,9 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     OnlineFrame();
     if (cheat_open) {
         CheatMenu();
+    }
+    if (DcpTrophyOverlay::Visible()) {
+        DcpTrophyOverlay::Draw(NotificationArea(), NotificationAvoid());
     }
     ImGui::Render();
 }
@@ -1263,10 +1290,11 @@ void ShowNotice(const std::string& text) {
 
 bool Visible() {
     return initialized && (loading || background_total || cheat_open || OnlineActive() || DcpSettings::Get().show_fps ||
-                           NoticeShown() || StartupOverlayVisible());
+                           NoticeShown() || StartupOverlayVisible() || DcpTrophyOverlay::Visible());
 }
 
 void LogPresent() {
+    DcpTrophyOverlay::Poll();
     runtime_online_pump();
     char online_notice[192];
     if (runtime_online_take_notice(online_notice, sizeof(online_notice))) {

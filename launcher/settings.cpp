@@ -17,6 +17,7 @@
 #include "sos_keys.h"
 #include "sos_launcher.h"
 #include "sos_resolution.h"
+#include "trophies/trophy_notice.h"
 #include "utf8.h"
 
 #ifndef SOS_PORT_VERSION
@@ -72,6 +73,12 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kConnectionTestPortKey, "0"},
     {kConnectionTestResultKey, ""},
     {kConnectionTestConfigKey, ""},
+    {kTrophyNotificationsKey, "1"},
+    {kTrophyNotificationPositionKey, "top_right"},
+    {kTrophyNotificationDurationKey, "5"},
+    {kTrophyNotificationSizeKey, "100"},
+    {kTrophyNotificationSoundKey, "1"},
+    {kTrophyNotificationVolumeKey, "70"},
     {kLauncherXKey, ""},
     {kLauncherYKey, ""},
     {kLauncherWidthKey, ""},
@@ -79,6 +86,13 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kLauncherMaximizedKey, "0"},
     {kLauncherFullscreenKey, "0"},
 };
+
+static_assert(std::string_view(kTrophyNotificationsKey) == trophies::notice::kEnabledKey &&
+              std::string_view(kTrophyNotificationPositionKey) == trophies::notice::kPositionKey &&
+              std::string_view(kTrophyNotificationDurationKey) == trophies::notice::kDurationKey &&
+              std::string_view(kTrophyNotificationSizeKey) == trophies::notice::kSizeKey &&
+              std::string_view(kTrophyNotificationSoundKey) == trophies::notice::kSoundKey &&
+              std::string_view(kTrophyNotificationVolumeKey) == trophies::notice::kVolumeKey);
 
 constexpr std::string_view kPlacementKeys[] = {kLauncherXKey,         kLauncherYKey,         kLauncherWidthKey,
                                                 kLauncherHeightKey,    kLauncherMaximizedKey, kLauncherFullscreenKey};
@@ -115,6 +129,9 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     if (std::any_of(std::begin(sos_key_actions), std::end(sos_key_actions),
                     [&](const SosKeyInfo& action) { return key == action.ini_key; })) {
         return sos_key_from_name(std::string(value).c_str()) != 0;
+    }
+    if (trophies::notice::IsSettingKey(key)) {
+        return trophies::notice::IsValidSetting(key, value);
     }
     if (key == kOnlineNameKey) {
         if (value.size() > 16) return false;

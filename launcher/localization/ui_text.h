@@ -20,6 +20,9 @@ inline constexpr char kRevealFullMapHelp[] =
     "Reveal unexplored areas and map markers, including save points and temples, without changing your exploration progress";
 
 void SetUiLocale(std::string_view language, std::string_view country);
+// Brazilian Portuguese text of a feature that keeps its own table; consulted after this one.
+using ExtraTranslation = const char* (*)(std::string_view english);
+void SetExtraTranslation(ExtraTranslation translation);
 const char* Tr(const char* english);
 std::string Tr(const std::string& english);
 // Tr for text built at runtime; never used as a format string.

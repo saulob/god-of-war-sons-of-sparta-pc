@@ -187,7 +187,7 @@ Source: `UnityNpToolkit2.prx` sha256 `e9a6d0ab232d43bac0d3ab1bc3e0ff8a6cf1ebb109
 | Plm0DSilV0U | _ZN3sce7Toolkit2NP2V28Matching7Request7GetDataC1Ev | MATCHING | CTOR size 0x18 | later | 1 | 0xc452 |
 | PnRxpmg91oE | _ZN3sce7Toolkit2NP2V28Matching11searchRoomsERKNS3_7Request11SearchRoomsEPNS2_4Core8ResponseINS3_5RoomsEEE | MATCHING | SUBMIT | later | 1 | 0xbd71 |
 | PyGadhn+UW4 | _ZN3sce7Toolkit2NP2V24Core8ResponseINS2_12ActivityFeed12SharedVideosEEC1Ev | OTHER | CTOR size 0x28 | later | 1 | 0x69a6 |
-| QJWQZHC0y4Q | _ZN3sce7Toolkit2NP2V26Trophy6unlockERKNS3_7Request6UnlockEPNS2_4Core8ResponseINS8_5EmptyEEE | TROPHY | SUBMIT | later | 1 | 0x13b0f |
+| QJWQZHC0y4Q | _ZN3sce7Toolkit2NP2V26Trophy6unlockERKNS3_7Request6UnlockEPNS2_4Core8ResponseINS8_5EmptyEEE | TROPHY | NAMED:TROPHY_UNLOCK | later | 1 | 0x13b0f |
 | QK8VQzBcRG4 | _ZN3sce7Toolkit2NP2V24Core8ResponseINS2_12NetworkUtils13NetStateBasicEED1Ev | NETWORK_UTILS | VOID | later | 2 | 0xb639, 0x108a8 |
 | QQl7yDhS98g | _ZN3sce7Toolkit2NP2V23TUS7Request18GetUsersDataStatusC1Ev | TUS | CTOR size 0x30 | later | 1 | 0x1582b |
 | QUU5V-o-NTI | _ZN3sce7Toolkit2NP2V28Matching23setMembersAsRecentlyMetERKNS3_7Request23SetMembersAsRecentlyMetEPNS2_4Core8ResponseINS8_5EmptyEEE | MATCHING | SUBMIT | later | 1 | 0xc871 |
@@ -258,7 +258,7 @@ Source: `UnityNpToolkit2.prx` sha256 `e9a6d0ab232d43bac0d3ab1bc3e0ff8a6cf1ebb109
 | bNjegmItHuk | _ZN3sce7Toolkit2NP2V24Core8ResponseINS2_6Trophy15TrophyPackGroupEEC1Ev | TROPHY | CTOR size 0x4f0 | later | 1 | 0x13ff6 |
 | blewLPEBcMk | _ZN3sce7Toolkit2NP2V212ActivityFeed15postInGameStoryERKNS3_7Request15PostInGameStoryEPNS2_4Core8ResponseINS8_5EmptyEEE | OTHER | SUBMIT | later | 1 | 0x6411 |
 | bqSwL-ZJId0 | _ZN3sce7Toolkit2NP2V24Core8ResponseINS2_12NetworkUtils16NetStateDetailedEED1Ev | NETWORK_UTILS | VOID | later | 2 | 0xb5f7, 0x109a8 |
-| buMmdpEwRuM | _ZN3sce7Toolkit2NP2V26Trophy18registerTrophyPackERKNS3_7Request18RegisterTrophyPackEPNS2_4Core8ResponseINS8_5EmptyEEE | TROPHY | SUBMIT | later | 1 | 0x13a08 |
+| buMmdpEwRuM | _ZN3sce7Toolkit2NP2V26Trophy18registerTrophyPackERKNS3_7Request18RegisterTrophyPackEPNS2_4Core8ResponseINS8_5EmptyEEE | TROPHY | NAMED:TROPHY_REGISTER | later | 1 | 0x13a08 |
 | bxgy-tUd8YA | _ZN3sce7Toolkit2NP2V24Core8ResponseINS2_12ActivityFeed14PlayedWithFeedEE3getEv | OTHER | GET:ptr | later | 1 | 0x73c7 |
 | c3HIMhGMNwE | (unnamed) | OTHER | VOID | later | 2 | 0xb4d2, 0xc3bf |
 | c47B4MLRrxs | _ZN3sce7Toolkit2NP2V26Friend26displayFriendRequestDialogERKNS3_7Request26DisplayFriendRequestDialogEPNS2_4Core8ResponseINS8_5EmptyEEE | FRIENDS | SUBMIT | later | 1 | 0xa0d0 |
@@ -385,7 +385,7 @@ Source: `UnityNpToolkit2.prx` sha256 `e9a6d0ab232d43bac0d3ab1bc3e0ff8a6cf1ebb109
 | u+RjFXYQMZk | _ZN3sce7Toolkit2NP2V211UserProfile7Request27GetVerifiedAccountsForTitleD1Ev | USER | VOID | later | 1 | 0x17321 |
 | u1pYqMV1+rY | _ZN3sce7Toolkit2NP2V26Friend7Request19GetFriendsOfFriendsD1Ev | FRIENDS | VOID | later | 1 | 0x9f33 |
 | uMnQSjJGaHk | _ZN3sce7Toolkit2NP2V23TUS7Request16GetUsersVariableD1Ev | TUS | VOID | later | 2 | 0x16dcc, 0x16e10 |
-| uS05QSvf+tY | _ZN3sce7Toolkit2NP2V26Trophy7Request6UnlockC1Ev | TROPHY | CTOR size 0x18 | later | 1 | 0x13af2 |
+| uS05QSvf+tY | _ZN3sce7Toolkit2NP2V26Trophy7Request6UnlockC1Ev | TROPHY | NAMED:TROPHY_UNLOCK_CTOR | later | 1 | 0x13af2 |
 | ugtWLQ2FDgM | _ZN3sce7Toolkit2NP2V28Matching7Request11SetRoomInfoD1Ev | MATCHING | VOID | later | 2 | 0xf5ec, 0xf630 |
 | v6R-xUDmU7s | _ZN3sce7Toolkit2NP2V26Friend7Request22DisplayBlockUserDialogD1Ev | FRIENDS | VOID | later | 1 | 0xa231 |
 | vDjX1FLPIuQ | _ZN3sce7Toolkit2NP2V23TUS16getUsersVariableERKNS3_7Request16GetUsersVariableEPNS2_4Core8ResponseINS3_12TusVariablesEEE | TUS | SUBMIT | later | 1 | 0x15721 |
@@ -399,7 +399,7 @@ Source: `UnityNpToolkit2.prx` sha256 `e9a6d0ab232d43bac0d3ab1bc3e0ff8a6cf1ebb109
 | w8Nmxq0h8Nw | _ZN3sce7Toolkit2NP2V28Commerce7Request25ConsumeServiceEntitlementC1Ev | COMMERCE | CTOR size 0x18 | later | 1 | 0x8102 |
 | wNC8Z93URKU | _ZN3sce7Toolkit2NP2V27Ranking7Request11GetGameDataD1Ev | OTHER | VOID | later | 2 | 0x138fc, 0x13940 |
 | wa3-drCW0hQ | _ZN3sce7Toolkit2NP2V28Commerce7Request27DisplayCategoryBrowseDialogD1Ev | COMMERCE | VOID | later | 1 | 0x829e |
-| wkgY4lDEV9k | _ZN3sce7Toolkit2NP2V26Trophy7Request18RegisterTrophyPackC1Ev | TROPHY | CTOR size 0x18 | later | 1 | 0x139f2 |
+| wkgY4lDEV9k | _ZN3sce7Toolkit2NP2V26Trophy7Request18RegisterTrophyPackC1Ev | TROPHY | NAMED:TROPHY_REGISTER_CTOR | later | 1 | 0x139f2 |
 | woB-r3hY2Jo | _ZN3sce7Toolkit2NP2V28Commerce7Request13GetCategoriesD1Ev | COMMERCE | VOID | later | 1 | 0x7e63 |
 | x8Yu1n3NMo0 | _ZN3sce7Toolkit2NP2V24Core8ResponseINS2_10Wordfilter16SanitizedCommentEEC1Ev | WORD_FILTER | CTOR size 0x428 | later | 1 | 0x17759 |
 | xCg+igDBo3Q | _ZN3sce7Toolkit2NP2V28Presence11setPresenceERKNS3_7Request11SetPresenceEPNS2_4Core8ResponseINS8_5EmptyEEE | PRESENCE | SUBMIT | later | 1 | 0x119b1 |

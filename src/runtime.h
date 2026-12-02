@@ -209,6 +209,7 @@ void runtime_online_configure(const char *settings_file, const char *user_dir, c
 int runtime_online_active(void);
 /* The effective Online play setting, even while the service is connecting or unreachable. */
 int runtime_online_play_enabled(void);
+int runtime_online_viewing(void);
 /* The process is ending: the session and the lobby link are left cleanly (a second at most), so the friend sees the
  * player go at once instead of after the lobby's grace period. */
 void runtime_online_leave(void);

@@ -50,7 +50,11 @@ int ParseInt(const std::string& value, int fallback) {
 }
 
 void Set(Values& v, const std::string& key, const std::string& value) {
-    if (key == "show_fps") {
+    if (sos::trophies::notice::IsSettingKey(key)) {
+        sos::trophies::notice::Settings notice = TrophyNotice(v);
+        sos::trophies::notice::ApplySetting(notice, key, value);
+        StoreTrophyNotice(v, notice);
+    } else if (key == "show_fps") {
         v.show_fps = ParseBool(value, v.show_fps);
     } else if (key == "show_ping") {
         v.show_ping = ParseBool(value, v.show_ping);
@@ -280,6 +284,11 @@ bool SaveDisplayMode() {
 
 bool SaveEntries(const Entries& entries) {
     return WriteEntries(entries);
+}
+
+std::string UserFolder() {
+    std::scoped_lock lock{file_mutex};
+    return file_path.has_parent_path() ? Utf8(file_path.parent_path()) : std::string();
 }
 
 } // namespace DcpSettings

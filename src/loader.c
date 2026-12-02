@@ -964,6 +964,7 @@ int main(int argc, char **argv) {
             puts("Controller icons: prepared copies in use");
         runtime_savedata_configure("CUSA57767");
         trophy_runtime_configure(app0, user_dir);
+        trophy_runtime_set_unlock_gate(runtime_online_viewing);
         runtime_pad_set_settings(settings_file);
     }
     dcpgpu_register_kernel();

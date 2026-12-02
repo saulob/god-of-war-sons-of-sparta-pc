@@ -64,6 +64,13 @@ inline constexpr char kOnlineLobbyKey[] = "online_lobby";
 inline constexpr char kOnlineStunKey[] = "online_stun";
 inline constexpr char kOnlineUpnpKey[] = "online_upnp";
 inline constexpr char kOnlineUdpPortKey[] = "online_udp_port";
+// Trophy notifications in the game (src/trophies/trophy_notice.h).
+inline constexpr char kTrophyNotificationsKey[] = "trophy_notifications";
+inline constexpr char kTrophyNotificationPositionKey[] = "trophy_notification_position";
+inline constexpr char kTrophyNotificationDurationKey[] = "trophy_notification_duration";
+inline constexpr char kTrophyNotificationSizeKey[] = "trophy_notification_size";
+inline constexpr char kTrophyNotificationSoundKey[] = "trophy_notification_sound";
+inline constexpr char kTrophyNotificationVolumeKey[] = "trophy_notification_volume";
 inline constexpr char kLauncherXKey[] = "launcher_x";
 inline constexpr char kLauncherYKey[] = "launcher_y";
 inline constexpr char kLauncherWidthKey[] = "launcher_width";

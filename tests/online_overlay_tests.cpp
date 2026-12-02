@@ -1,4 +1,8 @@
 #include "../gpu/shim/dcp_overlay_generic.cpp"
+#include "../gpu/shim/dcp_trophy_overlay.cpp"
+
+#include <deque>
+#include <thread>
 
 #include <cstring>
 
@@ -81,7 +85,25 @@ Values& Get() {
     static Values values;
     return values;
 }
+std::string UserFolder() { return {}; }
 } // namespace DcpSettings
+
+namespace {
+std::deque<TrophyRuntimeNotice> raw_notices;
+int chimes;
+float last_gain = -1.0f;
+void CountChime(float gain) {
+    ++chimes;
+    last_gain = gain;
+}
+} // namespace
+
+extern "C" int trophy_runtime_take_notice(TrophyRuntimeNotice* out) {
+    if (raw_notices.empty()) return 0;
+    *out = raw_notices.front();
+    raw_notices.pop_front();
+    return 1;
+}
 
 extern "C" {
 void sos_startup_milestone(const char*, ...) {}
@@ -638,6 +660,180 @@ void DepartureTests() {
 
 } // namespace
 
+void ResetTrophyOverlay() {
+    DcpTrophyOverlay::queue = {};
+    DcpTrophyOverlay::has_current = false;
+    DcpTrophyOverlay::icon_pending = false;
+    DcpTrophyOverlay::visible = false;
+    raw_notices.clear();
+    chimes = 0;
+}
+
+TrophyRuntimeNotice RawNotice(int id, int grade, const char* name) {
+    TrophyRuntimeNotice raw{};
+    raw.id = id;
+    raw.grade = grade;
+    std::snprintf(raw.name, sizeof(raw.name), "%s", name);
+    std::snprintf(raw.np_comm_id, sizeof(raw.np_comm_id), "NPWR58134_00");
+    return raw;
+}
+
+// A new display size starts from the unscaled style, as a fresh window would; Dear ImGui truncates scaled sizes.
+void ShowAt(int width, int height, const menu::Rect& content = {}) {
+    ImGui::GetStyle() = ImGuiStyle();
+    base_scale = 1.0f;
+    frame_width = width;
+    frame_height = height;
+    content_region = content;
+    Frames(2);
+}
+
+bool Overlaps(const sos::trophies::notice::Rect& card, const std::vector<sos::trophies::notice::Rect>& others) {
+    for (const auto& other : others) {
+        if (card.Overlaps(other)) return true;
+    }
+    return false;
+}
+
+void TrophyNoticeTests() {
+    namespace notice = sos::trophies::notice;
+    DcpTrophyOverlay::SetChimeOutput(CountChime);
+    auto& settings = DcpSettings::Get();
+    settings.trophy_notifications = true;
+    settings.trophy_sound = true;
+    settings.trophy_volume = 70;
+    settings.trophy_position = int(notice::Position::kTopRight);
+    settings.trophy_duration = 5;
+    settings.trophy_size = 100;
+    settings.show_fps = false;
+    frame_width = 1920;
+    frame_height = 1080;
+    content_region = {};
+    ResetOnlineState();
+    ResetTrophyOverlay();
+
+    Frames(2);
+    Check(!DcpTrophyOverlay::Visible() && !Visible() && Frame() == 0, "no trophy, no notification and no overlay draw");
+
+    settings.trophy_notifications = false;
+    raw_notices.push_back(RawNotice(4, 4, "Not Shown"));
+    DcpTrophyOverlay::Poll();
+    Check(raw_notices.empty() && chimes == 0 && !DcpTrophyOverlay::Visible(),
+          "with notifications Off a trophy is taken and neither drawn nor heard");
+    settings.trophy_notifications = true;
+    DcpTrophyOverlay::Poll();
+    Check(chimes == 0 && !DcpTrophyOverlay::Visible(), "a trophy earned while Off is not shown when notifications come back");
+
+    raw_notices.push_back(RawNotice(5, 2, "Gold Thing"));
+    for (int i = 0; i < 20; ++i) DcpTrophyOverlay::Poll();
+    Check(chimes == 1 && std::abs(last_gain - 0.70f) < 0.001f && DcpTrophyOverlay::Visible() && Visible(),
+          "a new trophy shows once and plays its chime exactly once at the saved volume");
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    DcpTrophyOverlay::Poll();
+    const int drawn = Frame();
+    const notice::Rect area{0, 0, 1920, 1080};
+    const notice::Rect shown = DcpTrophyOverlay::card.layout.card;
+    Check(drawn > 0, "the notification draws");
+    Check(DcpTrophyOverlay::card.grade == sos::trophies::Grade::kGold && DcpTrophyOverlay::card.name == "Gold Thing",
+          "the card is Gold and named");
+    Check(shown.x0 >= area.x0 && shown.x1 <= area.x1 && shown.y0 >= area.y0 && shown.y1 <= area.y1 &&
+              shown.x1 > area.x1 - 60.0f && shown.y0 < 60.0f,
+          "the card is in the top right corner of the picture");
+    Check(!HandleEvent(Key(SDL_SCANCODE_RETURN, SDLK_RETURN)) && !HandleEvent(Pad(SDL_GAMEPAD_BUTTON_SOUTH)) && !CapturesInput(),
+          "the notification takes no input and pauses nothing");
+
+    raw_notices.push_back(RawNotice(5, 2, "Gold Thing"));
+    DcpTrophyOverlay::Poll();
+    Check(raw_notices.empty() && chimes == 1 && DcpTrophyOverlay::queue.Pending() == 0,
+          "the same trophy is never shown twice in a session");
+
+    struct View {
+        int width, height;
+        notice::Rect content;
+    };
+    const View views[] = {{1920, 1080, {0, 0, 1920, 1080}}, {2560, 1080, {320, 0, 2240, 1080}},
+                          {1920, 1200, {0, 60, 1920, 1140}}, {1280, 720, {0, 0, 1280, 720}}};
+    for (const View& view : views) {
+        ShowAt(view.width, view.height, {view.content.x0, view.content.y0, view.content.x1, view.content.y1});
+        const notice::Rect card = DcpTrophyOverlay::card.layout.card;
+        Check(card.x0 >= view.content.x0 && card.x1 <= view.content.x1 && card.y0 >= view.content.y0 &&
+                  card.y1 <= view.content.y1 && card.x1 > view.content.x1 - 60.0f * view.content.Height() / 1080.0f,
+              "the card stays on the game's picture, never on the letterbox or ultrawide bars");
+    }
+    float reference = 0.0f;
+    for (const int height : {1080, 1620, 2430}) {
+        ShowAt(height * 16 / 9, height);
+        const notice::Rect card = DcpTrophyOverlay::card.layout.card;
+        const float ratio = card.Width() / float(height);
+        reference = reference == 0.0f ? ratio : reference;
+        Check(std::abs(ratio - reference) < 0.002f, "the card keeps its size relative to the picture at 100%, 150% and 225% display scaling");
+    }
+
+    ShowAt(1920, 1080);
+    settings.trophy_position = int(notice::Position::kBottomLeft);
+    Frames(2);
+    const notice::Rect bottom_left = DcpTrophyOverlay::card.layout.card;
+    Check(bottom_left.x0 < 60.0f && bottom_left.y1 > 1020.0f, "the saved position moves the card at once");
+    settings.trophy_position = int(notice::Position::kTopRight);
+
+    settings.show_fps = true;
+    frame_ms_avg = 16.6f;
+    sos_startup_overlay_begin(1);
+    Frames(2);
+    Check(!frame_panels.empty() && !Overlaps(DcpTrophyOverlay::card.layout.card, frame_panels),
+          "the card steps around the frame counter and the start-up panel");
+    settings.trophy_position = int(notice::Position::kTopLeft);
+    Frames(2);
+    Check(!Overlaps(DcpTrophyOverlay::card.layout.card, frame_panels), "it also steps around them in the top left corner");
+    sos_startup_overlay_cancel();
+    settings.show_fps = false;
+    settings.trophy_position = int(notice::Position::kTopRight);
+
+    pit_state = SOS_PIT_SELECTING;
+    service_snapshot.connection = sos::online::Connection::kOnline;
+    Check(HandleEvent(Key(SDL_SCANCODE_F9, SDLK_F9)) && CapturesInput(), "the Online picker opens over the notification");
+    Frames(3);
+    const std::vector<notice::Rect> avoid = NotificationAvoid();
+    Check(avoid.size() > frame_panels.size() && !Overlaps(DcpTrophyOverlay::card.layout.card, avoid),
+          "the card steps around the Online dialog");
+    CloseOnlinePopup();
+    ResetOnlineState();
+
+    ResetTrophyOverlay();
+    settings.trophy_sound = false;
+    raw_notices.push_back(RawNotice(6, 3, "Silver Thing"));
+    DcpTrophyOverlay::Poll();
+    Check(chimes == 0 && DcpTrophyOverlay::Visible(), "the sound can be Off while the notification stays");
+    ResetTrophyOverlay();
+    settings.trophy_sound = true;
+    settings.trophy_volume = 0;
+    raw_notices.push_back(RawNotice(7, 4, "Bronze Thing"));
+    DcpTrophyOverlay::Poll();
+    Check(chimes == 1 && last_gain == 0.0f && DcpTrophyOverlay::Visible(), "volume zero asks for a silent chime and still shows the notification");
+    settings.trophy_volume = 70;
+
+    ResetTrophyOverlay();
+    raw_notices.push_back(RawNotice(8, 0, "Hidden Name"));
+    DcpTrophyOverlay::Poll();
+    Frame();
+    Check(DcpTrophyOverlay::card.grade_label.empty() && DcpTrophyOverlay::card.name == "Trophy 8",
+          "a trophy whose list is unreadable shows its number and no grade");
+
+    ResetTrophyOverlay();
+    raw_notices.push_back(RawNotice(9, 1, "Platinum Thing"));
+    raw_notices.push_back(RawNotice(10, 3, "Silver Thing"));
+    DcpTrophyOverlay::Poll();
+    Check(DcpTrophyOverlay::current.id == 9 && DcpTrophyOverlay::queue.Pending() == 1 && chimes == 1 &&
+              DcpTrophyOverlay::current.grade == sos::trophies::Grade::kPlatinum,
+          "trophies earned together are shown one after the other, the first one first");
+
+    ResetTrophyOverlay();
+    DcpTrophyOverlay::PrepareTextures();
+    DcpTrophyOverlay::SetChimeOutput(nullptr);
+    Check(!DcpTrophyOverlay::Visible(), "the notification can be torn down with nothing on screen");
+    settings.trophy_notifications = true;
+}
+
 int RunOnlineOverlayTests() {
     CreateImGuiContext();
     initialized = true;
@@ -701,12 +897,21 @@ int RunOnlineOverlayTests() {
     Check(frame() > 0 && online_rows.count() == 0, "the empty picker renders through Dear ImGui");
     CloseOnlinePopup();
 
+    cheat_open = true;
+    Check(CapturesInput(), "the open F10 menu holds the game input neutral");
+    cheat_open = false;
+    Check(!CapturesInput(), "a closed F10 menu captures no input");
+    DcpSettings::Get().show_fps = true;
+    Check(Visible(), "the overlay is visible while the frame counter is on");
+    DcpSettings::Get().show_fps = false;
+
     PlacementTests();
     PickerTests();
     LayoutTests();
     IncomingTests();
     GuestWaitTests();
     DepartureTests();
+    TrophyNoticeTests();
 
     initialized = false;
     ImGui::DestroyContext();

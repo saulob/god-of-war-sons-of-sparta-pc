@@ -130,6 +130,25 @@ function Invoke-SosIsolatedTemp([string]$Name, [scriptblock]$Body) {
     }
 }
 
+# Runs $Body with TMP and TEMP pointing at a new folder inside the owned test directory $Owner, so whatever a test program
+# leaves in its temp folder (a crash, an uncaught exception) is removed with the owner. Both variables are restored first.
+function Invoke-SosScratchTemp([string]$Owner, [scriptblock]$Body) {
+    $owner = (Get-SosCanonicalDirectory $Owner).FullName
+    if (-not $script:SosTestDirectories.ContainsKey($owner)) { throw "not a test directory of this run: $Owner" }
+    $scratch = Join-Path $owner ('scratch_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $scratch | Out-Null
+    $savedTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+    $savedTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+    try {
+        [Environment]::SetEnvironmentVariable('TMP', $scratch, 'Process')
+        [Environment]::SetEnvironmentVariable('TEMP', $scratch, 'Process')
+        & $Body $scratch
+    } finally {
+        [Environment]::SetEnvironmentVariable('TMP', $savedTmp, 'Process')
+        [Environment]::SetEnvironmentVariable('TEMP', $savedTemp, 'Process')
+    }
+}
+
 function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan; Write-BuildLogLine "==> $Text" }
 function Write-Ok([string]$Text)   { Write-Host "  [ok]   $Text" -ForegroundColor Green; Write-BuildLogLine "  [ok]   $Text" }
 function Write-Warn([string]$Text) { Write-Host "  [warn] $Text" -ForegroundColor Yellow; Write-BuildLogLine "  [warn] $Text" }

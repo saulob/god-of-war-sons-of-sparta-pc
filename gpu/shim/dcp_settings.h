@@ -11,6 +11,8 @@
 
 #include <SDL3/SDL_scancode.h>
 
+#include "trophies/trophy_notice.h"
+
 namespace DcpSettings {
 
 enum Feature : unsigned {
@@ -70,7 +72,30 @@ struct Values {
     std::atomic<int> frame_rate{60};
     // Port hotkeys as SDL scancodes (dcp_keys.h): the Cheats menu and the window mode switch.
     std::atomic<int> menu_key{SDL_SCANCODE_F10}, window_mode_key{SDL_SCANCODE_F11};
+    // Trophy notifications (src/trophies/trophy_notice.h); the overlay reads them every frame.
+    std::atomic<bool> trophy_notifications{true}, trophy_sound{true};
+    std::atomic<int> trophy_position{0}, trophy_duration{5}, trophy_size{100}, trophy_volume{70};
 };
+
+inline sos::trophies::notice::Settings TrophyNotice(const Values& v) {
+    sos::trophies::notice::Settings s;
+    s.enabled = v.trophy_notifications;
+    s.position = sos::trophies::notice::Position(v.trophy_position.load());
+    s.duration_seconds = v.trophy_duration;
+    s.size_percent = v.trophy_size;
+    s.sound = v.trophy_sound;
+    s.volume_percent = v.trophy_volume;
+    return s;
+}
+
+inline void StoreTrophyNotice(Values& v, const sos::trophies::notice::Settings& s) {
+    v.trophy_notifications = s.enabled;
+    v.trophy_position = int(s.position);
+    v.trophy_duration = s.duration_seconds;
+    v.trophy_size = s.size_percent;
+    v.trophy_sound = s.sound;
+    v.trophy_volume = s.volume_percent;
+}
 
 Values& Get();
 
@@ -90,5 +115,8 @@ bool SaveEntries(const Entries& entries);
 bool ParseLine(const std::string& line, std::string& key, std::string& value);
 /// "1", "on", "yes" and "true" are true, "0", "off", "no" and "false" are false; anything else is `fallback`.
 bool ParseBool(const std::string& value, bool fallback);
+
+/// The folder of the settings file (UTF-8); empty before Load().
+std::string UserFolder();
 
 } // namespace DcpSettings

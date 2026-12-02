@@ -59,6 +59,7 @@
 #include "sos_displays.h"
 #include "sos_instance.h"
 #include "sos_keys.h"
+#include "trophies/trophy_notice_text.h"
 #include "trophy_page.h"
 #include "update_config.h"
 #include "updater/update_platform.h"
@@ -426,6 +427,7 @@ public:
             SetUiLocale(locales[0]->language, locales[0]->country ? locales[0]->country : "");
         }
         SDL_free(locales);
+        SetExtraTranslation(&trophies::notice::PortugueseText);
         trg::SetTranslator(&TranslateLauncherText);
         launcher_ = std::make_unique<trg::Launcher>(MakeConfig());
         if (!sos_recomplauncher_managed()) {
