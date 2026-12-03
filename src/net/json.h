@@ -43,10 +43,12 @@ public:
     bool is_array() const { return type_ == Type::kArray; }
     bool is_object() const { return type_ == Type::kObject; }
     bool is_number() const { return type_ == Type::kInt || type_ == Type::kDouble; }
+    bool is_bool() const { return type_ == Type::kBool; }
 
     // Defaults for a missing member or a value of another type.
     int64_t as_int(int64_t def = 0) const;
     bool as_bool(bool def = false) const { return type_ == Type::kBool ? int_ != 0 : def; }
+    double as_double(double def = 0) const;
     const std::string& as_string() const;
     uint64_t as_u64() const;
 

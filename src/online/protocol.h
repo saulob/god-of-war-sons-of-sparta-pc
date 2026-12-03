@@ -94,6 +94,8 @@ struct ServiceCapabilities {
   bool seat_routing = false;
   bool race_telemetry = false;
   bool room_reopen = false;
+  int leaderboards = 0;  // the Leaderboards format the service reads, 0 without them
+  bool pit_telemetry = false;
 };
 
 // One race, as the service counts it. `room` is empty for a race of this PC alone.
@@ -197,6 +199,9 @@ struct HelloFields {
   bool presence = true;  // false: a probe that is not shown to friends (the connection test)
   bool relay = false;
   bool lobby = false;    // list this player in the public Lobby
+  // This player's own Leaderboards consent: new results may be published; Participation when known.
+  bool leaderboard_publish = false;
+  std::optional<bool> leaderboard_participation;
 };
 
 std::string EncodeHello(int seq, const HelloFields& hello);
@@ -235,6 +240,9 @@ std::string EncodeMatchTransport(int seq, const std::string& room, int seat, Pat
 std::string EncodeMatchResume(int seq, const std::string& room);
 std::string EncodeRaceStart(int seq, const RaceStartFields& race);
 std::string EncodeRaceComplete(int seq, const RaceCompleteFields& race);
+// Host only: its native Pit run `run` (32 hex) started, and later ended, with the guest seated in `room`.
+std::string EncodePitBind(int seq, const std::string& room, const std::string& run);
+std::string EncodePitClose(int seq, const std::string& room, const std::string& run, const std::string& outcome);
 
 // "abcd 2345" and "ABCD-2345" both give "ABCD-2345"; empty when the text is not a friend code.
 std::string NormalizeFriendCode(std::string_view text);

@@ -15,7 +15,7 @@ export const RACE_DURATION_BUCKETS = [['under_2m', 2 * 60e3], ['2_4m', 4 * 60e3]
   ['over_10m', Infinity]];
 export const DIAGNOSTICS = new Set(['ws_upgrade_accepted', 'ws_upgrade_limited', 'ws_upgrade_ip_cap', 'hello_accepted',
   'hello_reconnect_deduped', 'hello_limited', 'room_host_accepted', 'room_host_limited', 'room_join_limited', 'invite_limited',
-  'room_resume_limited', 'relay_abuse_closed', 'relay_backpressure_drop', 'race_limited', 'lobby_abuse_closed',
+  'room_resume_limited', 'relay_abuse_closed', 'relay_backpressure_drop', 'race_limited', 'lobby_abuse_closed', 'leaderboard_limited',
   'ws_preauth_closed']);
 export const PLATFORMS = ['Windows', 'Linux', 'Steam Deck'];
 

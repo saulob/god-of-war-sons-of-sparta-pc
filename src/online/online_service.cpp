@@ -217,6 +217,8 @@ void OnlineService::OnEvent(const ChannelEvent& event, double now) {
         hello.presence = true;
         hello.relay = config_.relay && config_.game_socket;
         hello.lobby = settings_.lobby_visible;
+        hello.leaderboard_publish = settings_.leaderboard_publish;
+        hello.leaderboard_participation = settings_.leaderboard_participation;
         return EncodeHello(seq, hello);
       });
       break;
@@ -235,6 +237,7 @@ void OnlineService::OnEvent(const ChannelEvent& event, double now) {
 }
 
 void OnlineService::OnText(const std::string& text, double now) {
+  last_text_ = text;
   const std::optional<ServerMessage> message = DecodeServerMessage(text);
   if (!message) {
     Log("online error malformed server message");
@@ -392,6 +395,12 @@ void OnlineService::OnResponse(const ServerMessage& message, double now) {
       break;
     case Purpose::kRace:
       if (!ok) Log("online race report refused code=" + message.code);
+      break;
+    case Purpose::kPit:
+      Log(std::string("online Pit run ") + (ok ? "recorded by the service" : "not recorded, code=" + message.code));
+      break;
+    case Purpose::kCall:
+      if (call_replies_.size() < 64) call_replies_.push_back({std::atoi(pending.player.c_str()), message.code, last_text_});
       break;
   }
 }
@@ -874,6 +883,48 @@ bool OnlineService::ReportRaceComplete(const RaceCompleteFields& race) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!Connected() || !capabilities_.race_telemetry) return false;
   Send(Purpose::kRace, [&](int seq) { return EncodeRaceComplete(seq, race); });
+  return true;
+}
+
+int OnlineService::Call(const std::string& op, const std::string& fields) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!Connected()) return 0;
+  const int ticket = next_ticket_++;
+  const std::string more = fields.empty() ? std::string() : "," + fields;
+  Send(Purpose::kCall, [&](int seq) { return "{\"op\":\"" + op + "\",\"seq\":" + std::to_string(seq) + more + "}"; },
+       std::to_string(ticket));
+  return ticket;
+}
+
+std::vector<OnlineService::CallReply> OnlineService::TakeCallReplies() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<CallReply> replies;
+  replies.swap(call_replies_);
+  return replies;
+}
+
+bool OnlineService::HostingGuest() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!IsHost()) return false;
+  for (const Seat& seat : room_->seats) {
+    if (seat.seat != 0 && seat.state == SeatState::kConnected) return true;
+  }
+  return false;
+}
+
+bool OnlineService::BindPitRun(const std::string& run) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!Connected() || !capabilities_.pit_telemetry || !IsHost()) return false;
+  const std::string room = room_->room;
+  Send(Purpose::kPit, [&](int seq) { return EncodePitBind(seq, room, run); });
+  return true;
+}
+
+bool OnlineService::ClosePitRun(const std::string& run, const std::string& outcome) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!Connected() || !capabilities_.pit_telemetry || !IsHost()) return false;
+  const std::string room = room_->room;
+  Send(Purpose::kPit, [&](int seq) { return EncodePitClose(seq, room, run, outcome); });
   return true;
 }
 

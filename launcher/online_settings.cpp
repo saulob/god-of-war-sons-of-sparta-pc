@@ -58,7 +58,8 @@ std::array<std::string, 3> TestConfig(const OnlineConfig& config) {
 bool IsOnlineSetting(std::string_view key) {
     for (const std::string_view online : {kOnlineEnabledKey, kOnlineNameKey, kOnlineLobbyVisibleKey, kOnlineLobbyKey,
                                           kOnlineStunKey, kOnlineUpnpKey, kOnlineUdpPortKey, kConnectionTestPortKey,
-                                          kConnectionTestResultKey, kConnectionTestConfigKey}) {
+                                          kConnectionTestResultKey, kConnectionTestConfigKey, kLeaderboardParticipationKey,
+                                          kLeaderboardsNoticeKey}) {
         if (key == online) return true;
     }
     return false;
@@ -104,10 +105,27 @@ OnlineConfig EffectiveOnlineConfig(const trg::SettingsStore& settings) {
     if (const char* value = Env("SOS_ONLINE_PORT")) config.udp_port = PortOf(value);
     if (const char* value = Env("SOS_STUN")) config.stun = value;
     if (config.name.size() > 16) config.name.resize(16);
+    config.leaderboard_participation = settings.GetBool(kLeaderboardParticipationKey, true);
+    config.leaderboard_publish = config.enabled && config.leaderboard_participation && LeaderboardsConfirmed(settings);
     return config;
 }
 
+bool LeaderboardsConfirmed(const trg::SettingsStore& settings) {
+    return std::atoi(settings.Get(kLeaderboardsNoticeKey, "0").c_str()) >= kLeaderboardsNoticeVersion;
+}
+
 bool OnlinePlayRequested(const LauncherSettings& settings) { return EffectiveOnlineConfig(settings).enabled; }
+
+bool PersistOnlineChoices(LauncherSettings& settings) {
+    const Values changes = settings.Unsaved({kOnlineEnabledKey, kLeaderboardParticipationKey, kLeaderboardsNoticeKey});
+    return changes.empty() || settings.SaveNow(changes);
+}
+
+bool ConfirmLeaderboards(LauncherSettings& settings) {
+    const std::string version = std::to_string(kLeaderboardsNoticeVersion);
+    settings.Set(kLeaderboardsNoticeKey, version);
+    return settings.SaveNow({{kLeaderboardsNoticeKey, version}});
+}
 
 bool TurnCheatsOff(trg::SettingsStore& settings) {
     bool changed = false;

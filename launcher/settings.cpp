@@ -73,6 +73,8 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kConnectionTestPortKey, "0"},
     {kConnectionTestResultKey, ""},
     {kConnectionTestConfigKey, ""},
+    {kLeaderboardParticipationKey, "1"},
+    {kLeaderboardsNoticeKey, "0"},
     {kTrophyNotificationsKey, "1"},
     {kTrophyNotificationPositionKey, "top_right"},
     {kTrophyNotificationDurationKey, "5"},
@@ -144,8 +146,11 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
         const long port = std::strtol(std::string(value).c_str(), &end, 10);
         return end && !*end && port >= 0 && port <= 65535;
     }
-    if (key == kOnlineEnabledKey || key == kOnlineLobbyVisibleKey || key == kOnlineUpnpKey) {
+    if (key == kOnlineEnabledKey || key == kOnlineLobbyVisibleKey || key == kOnlineUpnpKey || key == kLeaderboardParticipationKey) {
         return one_of({"0", "1"});
+    }
+    if (key == kLeaderboardsNoticeKey) {
+        return !value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string_view::npos;
     }
     if (key == kControllerPromptsKey) {
         return sos_prompt_style_parse(std::string(value).c_str(), nullptr) != 0;
@@ -199,7 +204,7 @@ LauncherSettings::LauncherSettings(std::filesystem::path file) : file_(std::move
     false_value = "0";
     const trg::TextFileSettings stored(Utf8(file_));
     for (const ManagedSetting& setting : ManagedSettings()) {
-        if (setting.key != kOnlineEnabledKey && stored.Has(setting.key)) {
+        if (stored.Has(setting.key)) {
             saved_[std::string(setting.key)] = stored.Get(setting.key);
         }
     }
@@ -222,7 +227,7 @@ bool LauncherSettings::Save() {
     Values changes;
     for (const auto& [key, value] : pending_) {
         const auto saved = saved_.find(key);
-        if (key != kOnlineEnabledKey && (saved == saved_.end() || saved->second != value)) {
+        if (saved == saved_.end() || saved->second != value) {
             changes.emplace(key, value);
         }
     }
@@ -236,6 +241,17 @@ bool LauncherSettings::Save() {
         saved_[key] = value;
     }
     return true;
+}
+
+Values LauncherSettings::Unsaved(std::initializer_list<std::string_view> keys) const {
+    Values changes;
+    for (const std::string_view key : keys) {
+        const auto pending = pending_.find(key);
+        if (pending == pending_.end()) continue;
+        const auto saved = saved_.find(key);
+        if (saved == saved_.end() || saved->second != pending->second) changes.emplace(pending->first, pending->second);
+    }
+    return changes;
 }
 
 bool LauncherSettings::SaveNow(const Values& values) {
@@ -252,7 +268,8 @@ bool LauncherSettings::SaveNow(const Values& values) {
 void LauncherSettings::ResetToDefaults() {
     for (const ManagedSetting& setting : ManagedSettings()) {
         if (!IsLauncherPlacementSetting(setting.key) && setting.key != kConnectionTestPortKey &&
-            setting.key != kConnectionTestResultKey && setting.key != kConnectionTestConfigKey) {
+            setting.key != kConnectionTestResultKey && setting.key != kConnectionTestConfigKey &&
+            !IsOnlineChoice(setting.key)) {
             pending_[std::string(setting.key)] = std::string(setting.default_value);
         }
     }

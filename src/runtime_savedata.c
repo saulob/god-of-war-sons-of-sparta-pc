@@ -104,6 +104,9 @@ static int backup_progress;
 typedef struct { uint32_t type; int32_t error; int32_t user; uint64_t announced; char title[16], name[33]; } SaveEvent;
 static SaveEvent events[4];
 static unsigned event_head, event_count;
+static RuntimeSavedataObserver observer;
+
+void runtime_savedata_set_observer(RuntimeSavedataObserver next) { observer=next; }
 
 void runtime_savedata_configure(const char *title) {
     if (title && *title) snprintf(title_id,sizeof(title_id),"%s",title);
@@ -404,9 +407,12 @@ static int32_t mount(int32_t user, const char *title, const DirName *dir, uint64
         return ERR_INTERNAL;
     }
     ++mounts_done;
+    char observed_title[16];
+    snprintf(observed_title,sizeof(observed_title),"%s",slots[slot].title);
     pthread_mutex_unlock(&lock);
     printf("Runtime: save data '%s' mounted at %s (%s%s)\n",dir->data,result->point.data,
            exists ? "existing" : "created",writable ? "" : ", read-only");
+    if (observer) observer(observed_title,dir->data,RUNTIME_SAVEDATA_MOUNTED,exists,host);
     return 0;
 }
 static int32_t mount_logged(int32_t user, const char *title, const DirName *dir, uint64_t blocks, uint32_t mode, MountResult *result) {
@@ -446,6 +452,7 @@ static int32_t umount(const MountPoint *point,int with_backup) {
     snprintf(title,sizeof(title),"%s",slots[slot].title);
     int committed=0, pending=0;
     if (writable) {
+        if (observer) observer(title,name,RUNTIME_SAVEDATA_WRITING,1,slots[slot].work);
         committed=commit(host,slots[slot].work);
         pending=committed>0;
         if (committed>=0) ++commits_done;

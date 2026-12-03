@@ -16,6 +16,7 @@ export const RACE_DURATION_GRACE_MS = 5000;
 
 export const LIMITS = {
   frameBytes: 4096,
+  reportBytes: 48 * 1024,
   nameChars: 16,
   versionChars: 16,
   platformChars: 16,
@@ -81,6 +82,8 @@ export const CAPABILITIES = {
   seat_routing: true,
   race_telemetry: true,
   character_picks: true,
+  leaderboards: 1,
+  pit_telemetry: 1,
 };
 
 export const healthReport = () => ({ service: SERVICE, game: GAME_ID, protocol: PROTOCOL_VERSION, status: 'ok',
@@ -181,6 +184,9 @@ export function parseHello(message, images = SUPPORTED_IMAGES) {
     presence: message.presence !== false,
     relay: message.relay === true,
     lobby: message.lobby === true,
+    // The player's own Leaderboards consent: participation (absent: unchanged) and publication of new results.
+    participation: typeof message.leaderboard_participation === 'boolean' ? message.leaderboard_participation : null,
+    publish: message.leaderboard_publish === true,
   };
 }
 

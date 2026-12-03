@@ -74,6 +74,11 @@ typedef enum {
 SosOnlineDeparture runtime_online_departure(char *host, unsigned size, unsigned *id);
 void runtime_online_acknowledge_departure(unsigned id);
 
+// Host: queue a `pit.bind` ("bind") or `pit.close` ("close") of a native Pit run for the next pump. Any thread.
+void runtime_online_pit_request(const char *op, const char *run, const char *outcome);
+// Host: 1 while the online guest's controller is the second native player.
+int runtime_online_pit_guest(void);
+
 // 1 while a guest is connected to the host's game stream (either side).
 void runtime_online_set_gameplay_enabled(int enabled);
 int runtime_online_gameplay_active(void);

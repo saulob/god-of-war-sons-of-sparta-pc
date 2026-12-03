@@ -71,6 +71,13 @@ public:
 
     bool TakeNotice(UnlockNotice& notice);
 
+    // Called once per trophy the game earned, after its progress was written; never for loaded progress or a failed write.
+    // `grade` is the Grade value, 0 when the list is unreadable. Runs under the service lock: it must not block.
+    using UnlockListener = std::function<void(const std::string& np_comm_id, int id, int grade)>;
+    void SetUnlockListener(UnlockListener listener);
+    // The configured set: its NP Communication ID and trophy count (0 when the list is unreadable).
+    bool SetInfo(std::string* np_comm_id, int* trophies);
+
 private:
     struct Context {
         int32_t user = 0;
@@ -96,6 +103,7 @@ private:
     std::set<int32_t> handles_;
     std::map<int32_t, TrophyStore> stores_;
     std::deque<UnlockNotice> notices_;
+    UnlockListener listener_;
     int32_t next_context_ = 1;
     int32_t next_handle_ = 1;
     int32_t lenient_id_ = 0;

@@ -93,6 +93,7 @@ Session session;
 std::recursive_mutex lock;
 std::mutex gate_lifecycle;  // a crossing cannot start between Off deciding it is idle and removing the hooks
 std::atomic<bool> used{false};
+std::atomic<void (*)(int)> activity_sink{nullptr};
 std::atomic<bool> any_available{false};
 std::atomic<bool> online_locked{false};
 
@@ -135,6 +136,10 @@ void MarkUsed() {
     if (!used.exchange(true)) {
         std::printf("Cheats: used this session\n");
     }
+}
+
+void NoteActivity(int kind) {
+    if (void (*sink)(int) = activity_sink.load(std::memory_order_acquire)) sink(kind);
 }
 
 // Every site of one cheat goes in or out together: a site that cannot be written rolls the earlier ones back.
@@ -185,6 +190,7 @@ bool Enable(UnitId id) {
         unit.active.store(true);
         if (id != kWallet) {
             MarkUsed();
+            NoteActivity(SOS_CHEAT_ACTIVITY_ENABLED);
         }
         return true;
     }
@@ -193,6 +199,7 @@ bool Enable(UnitId id) {
         unit.active.store(true);
         if (id != kWallet) {
             MarkUsed();
+            NoteActivity(SOS_CHEAT_ACTIVITY_ENABLED);
         }
         return true;
     }
@@ -209,6 +216,7 @@ bool Enable(UnitId id) {
     unit.active.store(true);
     if (id != kWallet) {
         MarkUsed();
+        NoteActivity(SOS_CHEAT_ACTIVITY_ENABLED);
     }
     return true;
 }
@@ -1043,6 +1051,7 @@ void Finish(Action action, const char* failure, const char* item) {
         std::printf("Cheats: %s %s\n", Info(action).label, Info(action).done);
         Notice(action, Info(action).done);
         MarkUsed();
+        NoteActivity(SOS_CHEAT_ACTIVITY_ITEM);
     } else {
         std::printf("Cheats: %s not added (%s%s%s)\n", Info(action).label, failure, item ? ": " : "", item ? item : "");
         Notice(action, kUnavailable);
@@ -1379,6 +1388,25 @@ void runtime_cheats_frame(void) {
 }
 
 int runtime_cheats_used(void) { return used.load() ? 1 : 0; }
+
+void runtime_cheats_set_activity_sink(void (*sink)(int kind)) { activity_sink.store(sink, std::memory_order_release); }
+
+int runtime_cheats_gameplay_active(void) {
+    for (int id = 0; id < kUnitCount; ++id) {
+        if (id != kWallet && units[id].active.load(std::memory_order_relaxed)) return 1;
+    }
+    return 0;
+}
+
+int runtime_cheats_configured(void) {
+    for (size_t toggle = 0; toggle < kToggleCount; ++toggle) {
+        if (runtime_cheat_saved_toggle(int(toggle))) return 1;
+    }
+    for (size_t multiplier = 0; multiplier < kMultiplierCount; ++multiplier) {
+        if (runtime_cheat_saved_multiplier(int(multiplier)) != kOff) return 1;
+    }
+    return 0;
+}
 
 int runtime_cheats_available(void) { return any_available.load() ? 1 : 0; }
 

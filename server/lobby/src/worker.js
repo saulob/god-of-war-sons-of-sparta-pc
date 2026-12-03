@@ -142,6 +142,7 @@ export default {
       return handleAdmin(request, env, {
         summary: () => internalLobby('/metrics/summary'),
         history: (days, recent) => internalLobby(`/metrics/history?days=${days}&recent=${recent}`),
+        leaderboards: () => internalLobby('/metrics/leaderboards'),
         incidents: () => report('/incidents'),
         incident: (ticket) => report(`/incidents/${ticket}`),
         setIncidentStatus: (ticket, change) => report(`/incidents/${ticket}/status`, { method: 'POST', body: JSON.stringify(change) }),

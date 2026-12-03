@@ -86,13 +86,14 @@ std::vector<fs::path> SourceFiles(const fs::path& folder) {
 std::string Relative(const fs::path& path) { return path.lexically_relative(kRoot).generic_string(); }
 
 void TestPages() {
-    const std::vector<std::string> expected = {"Play",     "Display",  "Graphics",   "Gameplay", "Online",
-                                               "Cheats",   "Controls", "Trophies",   "Bug Report", "About"};
+    const std::vector<std::string> expected = {"Play",     "Display",  "Graphics", "Gameplay",   "Online", "Leaderboards",
+                                               "Cheats",   "Controls", "Trophies", "Bug Report", "About"};
     std::vector<std::string> actual;
     for (const PageId page : kPageOrder) {
         actual.emplace_back(PageName(page));
     }
-    Check(actual == expected, "page order is Play, Display, Graphics, Gameplay, Online, Cheats, Controls, Trophies, Bug Report, About");
+    Check(actual == expected,
+          "page order is Play, Display, Graphics, Gameplay, Online, Leaderboards, Cheats, Controls, Trophies, Bug Report, About");
     Check(std::count(actual.begin(), actual.end(), "Online") == 1, "Online page present");
     Check(std::count(actual.begin(), actual.end(), "Cheats") == 1, "Cheats page present");
     Check(std::count(actual.begin(), actual.end(), "Bug Report") == 1, "Bug Report page present");
@@ -175,7 +176,21 @@ void TestIcons() {
             on_disk.insert(entry.path().filename().string());
         }
     }
-    Check(on_disk == referenced, "icons folder holds exactly the page icons");
+    for (const FileIconAsset& medal : kMedalCoin) referenced.insert(medal.file);
+    referenced.insert(kIneligibleIcon.file);
+    referenced.insert("medal.svg");
+    Check(on_disk == referenced, "icons folder holds exactly the page and Leaderboards icons");
+    for (size_t i = 0; i < std::size(kMedalCoin); ++i) {
+        const std::vector<uint8_t> coin = RenderFileIcon(kMedalCoin[i], 48), number = RenderFileIcon(kMedalNumber[i], 48);
+        const auto covered = [](const std::vector<uint8_t>& rgba) {
+            size_t count = 0;
+            for (size_t at = 3; at < rgba.size(); at += 4) count += rgba[at] > 127;
+            return count;
+        };
+        Check(!coin.empty() && !number.empty() && coin != number && covered(coin) > covered(number),
+              "a medal draws its coin and its numeral as separate layers, placed alike");
+    }
+    Check(!RenderFileIcon(kIneligibleIcon, 24).empty(), "the ineligible mark renders");
     Check(on_disk.count("online.svg") == 1, "online.svg present");
     Check(fs::is_regular_file(icons / "SOURCES.md"), "icons SOURCES.md kept");
     const std::string sources = ReadFile(icons / "SOURCES.md");
@@ -895,6 +910,75 @@ void TestProfile() {
     Check(Contains(Lower(summary), "online play"), "run log settings names online play");
 }
 
+// Clears are gold; Defeats and Deaths red; every other card keeps a neutral icon. Deaths show a dash until a run observed
+// them, and an unknown value never takes an accent.
+void TestLeaderboardCards() {
+    const std::string page = ReadFile(kRoot / "launcher" / "leaderboard_page.cpp");
+    Check(Contains(page, "{\"Clears\", CountText(c->clears), M::kClears, StatAccent::kClear}") &&
+              Contains(page, "{\"Defeats\", CountText(c->defeats), M::kDefeats, StatAccent::kDefeat}") &&
+              Contains(page, "{\"Total Deaths\", Optional(c->deaths), M::kDeaths, StatAccent::kDefeat,"),
+          "Community: Clears gold, Defeats and Total Deaths red");
+    for (const char* neutral : {"{\"Pit Runs\", CountText(c->runs), M::kRuns}", "{\"Win Rate\", rate(c->win_rate), M::kWinRate}",
+                                "{\"Unique Participants\", CountText(c->participants), M::kParticipants}",
+                                "{\"Solo Runs\", CountText(c->solo_runs), M::kSolo}",
+                                "{\"Local Co-op Runs\", CountText(c->local_runs), M::kLocalCoop}",
+                                "{\"Online Co-op Runs\", CountText(c->online_runs), M::kOnlineCoop}",
+                                "{\"Online Duos\", CountText(c->duos), M::kDuos}", "{\"Rooms Cleared\", CountText(c->rooms_cleared), M::kRooms}",
+                                "{\"Time Played\", FormatDuration(c->play_ms), M::kTime}"}) {
+        Check(Contains(page, neutral), std::string("Community neutral card with its icon: ") + neutral);
+    }
+    const size_t records = page.find("void LeaderboardPage::DrawMyRecords(");
+    const std::string mine = records == std::string::npos ? std::string() : page.substr(records);
+    size_t cards = 0;
+    for (size_t at = mine.find("DrawCards(ui, {"); at != std::string::npos; at = mine.find("DrawCards(ui, {", at + 1)) ++cards;
+    Check(cards == 1 && !Contains(mine, "Competitive Records") && !Contains(mine, "The Pit Progress"),
+          "My Records: one card section, not Pit Progress plus Competitive Records");
+    std::string last = "";
+    bool order = true;
+    for (const char* label : {"\"Total Runs\"", "\"Clears\"", "\"Defeats\"", "\"Deaths\"", "\"Personal Best\"", "\"Deepest Run\"",
+                              "\"Global Rank\"", "\"Friends Rank\""}) {
+        const size_t at = mine.find(std::string("{") + label);
+        order = order && at != std::string::npos && (last.empty() || at > mine.find(last));
+        last = std::string("{") + label;
+    }
+    Check(order && Contains(mine, "              4);"), "My Records: eight cards in four columns, in the approved order");
+    Check(Contains(mine, "local(&LocalRecords::played), MetricIcon::kRuns") &&
+              Contains(mine, "local(&LocalRecords::cleared), MetricIcon::kClears, StatAccent::kClear") &&
+              Contains(mine, "local(&LocalRecords::defeated), MetricIcon::kDefeats, StatAccent::kDefeat") &&
+              Contains(mine, "Optional(local_deaths), MetricIcon::kDeaths, StatAccent::kDefeat"),
+          "My Records: Runs, Clears, Defeats and Deaths come from the local history");
+    Check(Contains(mine, "mine ? Optional(mine->best_score) : \"--\", MetricIcon::kTrophy") &&
+              Contains(mine, "MetricIcon::kRooms") && Contains(mine, "rank(&MyRecords::score_rank), MetricIcon::kGlobe") &&
+              Contains(mine, "rank(&MyRecords::friends_score_rank), MetricIcon::kFriends"),
+          "My Records: Personal Best, Deepest Run and the ranks come from the server answer and dash without it");
+    Check(!Contains(mine, "r->played + mine") && !Contains(mine, "mine->runs") && !Contains(mine, "mine->clears"),
+          "My Records: local and server counters are never added or repeated");
+    Check(Contains(page, "void LeaderboardPage::DrawEligibilitySummary(") && Contains(mine, "DrawEligibilitySummary(ui, *r)") &&
+              Contains(page, "\"Pending Submissions\"") && Contains(page, "r.ineligible() > 0 ? IntegrityColor(t, IntegrityTone::kIneligible) : t.dim"),
+          "My Records: a compact eligibility summary follows the cards; ineligible turns red only above zero");
+    Check(Contains(page, "Optional(r.PendingDelivery(account_))") && !Contains(page, "r.pending") && Contains(page, "DeliveryLabel(run, local_->records)"),
+          "Pending Submissions come from the delivery queue and show a dash when it cannot be read; runs are labelled by delivery");
+    const std::string service = ReadFile(kRoot / "src" / "pit_telemetry_service.cpp");
+    Check(Contains(service, "event.set(\"publish\", bool(g_sender))") && Contains(service, "MarkDelivery(g_user_dir"),
+          "history runs record their publication consent and the lobby's answer");
+    Check(Contains(mine, "DrawLocalRuns(ui)") && Contains(mine, "mine->duos") && Contains(mine, "mine->notes") && Contains(mine, "mine->has_trophies"),
+          "My Records: run history, mode, duo, trophy and rejected-result details are kept");
+    Check(Contains(page, "Pit Runs: every run that started. Clears: runs completed successfully. Defeats: runs that ended in defeat. "),
+          "the page tells Runs, Clears, Defeats and Deaths apart");
+    Check(Contains(page, "Historical death data unavailable"), "older runs say their deaths are unavailable");
+    Check(!Contains(page, "deaths are not counted by the game") && !Contains(page, "Enemies defeated and deaths"),
+          "the page no longer claims deaths cannot be counted");
+    Check(page.find("DrawMetricIcon(draw, ImVec2(min.x + layout.icon_x") < page.find("draw->AddText(number_font, number_h, ImVec2(min.x + layout.value_x") &&
+              page.find("CardLayout(pad, number_h, s,") != std::string::npos,
+          "the icon is drawn before the value, through the one shared layout");
+    Check(Contains(page, "known ? card.accent") && Contains(page, "card.value != \"--\""), "an unknown value never takes an accent");
+    Check(Contains(page, "StarMark()") && Contains(page, "MetricShapes(icon)") && Contains(page, "accent == StatAccent::kNone ? t.dim : tint"),
+          "icons come from the shared shapes; neutral icons are muted");
+    Check(Contains(page, "case Column::kClears:") && Contains(page, "RightAligned(CountText(row.clears), kGold)") &&
+              Contains(page, "row.deaths ? AccentTint(t, StatAccent::kDefeat) : t.dim"),
+          "Players table: gold Clears, red Deaths and a neutral dash when unknown");
+}
+
 void TestLauncherSource() {
     const std::string source = ReadFile(kRoot / "launcher" / "launcher.cpp");
     const auto has = [&](std::string_view needle, const std::string& what) { Check(Contains(source, needle), what); };
@@ -1123,6 +1207,7 @@ int main(int argc, char** argv) {
     TestGameProcess();
     TestProfile();
     TestLauncherSource();
+    TestLeaderboardCards();
     TestDocumentation();
     TestOnlineBackend();
     TestNoAlienationLeftovers();

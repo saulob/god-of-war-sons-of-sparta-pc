@@ -111,6 +111,7 @@ export async function startLocalServer({
     ...createBugReportStore(service, now),
     summary: () => hub.metricsSummary(),
     history: (days, recent) => hub.metricsHistory(days, recent),
+    leaderboards: () => hub.leaderboardsAdmin(),
   };
   let dropped = false;
 

@@ -286,8 +286,22 @@ int32_t TrophyService::LenientUnlock(int32_t context, int32_t trophy_id, int32_t
         }
         std::printf("Trophies: trophy %d unlocked\n", trophy_id);
         notices_.push_back({trophy_id, Grade::kUnknown, {}, np_comm_id_, TrophyIconPath(user_dir_, np_comm_id_, trophy_id)});
+        if (listener_) listener_(np_comm_id_, trophy_id, 0);
     }
     return 0;
+}
+
+void TrophyService::SetUnlockListener(UnlockListener listener) {
+    std::lock_guard<std::mutex> guard(lock_);
+    listener_ = std::move(listener);
+}
+
+bool TrophyService::SetInfo(std::string* np_comm_id, int* trophies) {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (np_comm_id_.empty()) return false;
+    if (np_comm_id) *np_comm_id = np_comm_id_;
+    if (trophies) *trophies = set_ ? static_cast<int>(set_->trophies.size()) : 0;
+    return true;
 }
 
 int32_t TrophyService::UnlockTrophy(int32_t context, int32_t handle, int32_t trophy_id, int32_t* platinum_id) {
@@ -354,6 +368,7 @@ int32_t TrophyService::UnlockTrophy(int32_t context, int32_t handle, int32_t tro
     for (const Trophy* item : earned) {
         std::printf("Trophies: trophy %d unlocked (%s)\n", item->id, GradeName(item->grade));
         notices_.push_back({item->id, item->grade, item->name, np_comm_id_, TrophyIconPath(user_dir_, np_comm_id_, item->id)});
+        if (listener_) listener_(np_comm_id_, item->id, static_cast<int>(item->grade));
     }
     std::printf("Trophies: progress %d/%zu\n", UnlockedInSet(store), set_->trophies.size());
     return 0;

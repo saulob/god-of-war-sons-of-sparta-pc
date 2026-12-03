@@ -567,7 +567,7 @@ test('Sign out forgets the open report and its place; signing in again starts cl
 
 test('the multiplayer URL opens metrics and the tabs retain their layouts', async () => {
   assert.deepEqual([...ADMIN_JS.matchAll(/api\('([^']+)/g)].map((m) => m[1]).sort(),
-    ['/admin/api/history?days=', '/admin/api/incidents', '/admin/api/incidents/', '/admin/api/summary']);
+    ['/admin/api/history?days=', '/admin/api/incidents', '/admin/api/incidents/', '/admin/api/leaderboards', '/admin/api/summary']);
   assert.equal([...ADMIN_JS.matchAll(/fetch\(/g)].length, 1);
   assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|eval\(/.test(ADMIN_JS));
   const dashboard = ADMIN_HTML.slice(ADMIN_HTML.indexOf('id="view-dashboard"'), ADMIN_HTML.indexOf('id="view-bugs"'));
@@ -628,4 +628,58 @@ test('the multiplayer URL resumes a remembered session and an invalid token hide
   assert.equal(denied.get('dash').hidden, true);
   assert.equal(denied.get('login-error').textContent, 'The token was not accepted.');
   assert.equal(denied.store.size, 0);
+});
+
+test('the Leaderboards tab shows the lobby aggregate figures and a dash for what it could not read', async () => {
+  const { env } = seeded();
+  const { makeHub } = await import('./hub_harness.js');
+  const hub = makeHub();
+  const player = hub.player('Admin', { leaderboard_publish: true });
+  player.call('pit.report', { events: [{ id: 'a'.repeat(32), kind: 'run', format: 1, run: 'b'.repeat(32), outcome: 'clear', mode: 'solo',
+    humans: 1, role: 'none', build: 'CUSA57767-1.01', score: 900, depth: 21, rooms_cleared: 21, elapsed_ms: 1000, timing: 1,
+    integrity: 0, attempt_flags: 0, eligible: true, ineligible: [], age_ms: 0, version: '0.1.3', publish: true }] });
+  env.store.leaderboards = () => hub.hub.leaderboardsAdmin();
+  const page = await adminPage(env);
+  page.get('tab-leaderboards').fire('click');
+  await page.settle();
+  assert.ok(page.requests.some((r) => r.path === '/admin/api/leaderboards'));
+  assert.equal(page.get('view-leaderboards').hidden, false);
+  assert.equal(page.get('view-dashboard').hidden, true);
+  assert.ok(page.get('lb-status').textContent.startsWith('Updated'));
+});
+
+test('the Leaderboards tab sets Clears and Defeats apart from the neutral figures, with their marks', async () => {
+  const { env } = seeded();
+  const { makeHub } = await import('./hub_harness.js');
+  const hub = makeHub();
+  const player = hub.player('Admin', { leaderboard_publish: true });
+  const event = (id, run, outcome) => ({ id: id.repeat(32), kind: 'run', format: 1, run: run.repeat(32), outcome, mode: 'solo', humans: 1,
+    role: 'none', build: 'CUSA57767-1.01', score: 900, depth: 21, rooms_cleared: outcome === 'clear' ? 21 : 3, elapsed_ms: 1000, timing: 1,
+    integrity: 0, attempt_flags: 0, eligible: true, ineligible: [], age_ms: 0, version: '0.1.3', publish: true });
+  player.call('pit.report', { events: [event('a', 'b', 'clear'), event('c', 'd', 'defeat'), event('e', 'f', 'defeat')] });
+  env.store.leaderboards = () => hub.hub.leaderboardsAdmin();
+  const page = await adminPage(env);
+  page.get('tab-leaderboards').fire('click');
+  await page.settle();
+  const cards = page.get('lb-body').find((n) => n.className.startsWith('card'));
+  const byLabel = (label) => cards.find((c) => c.children[1]?.textContent === label);
+  const clears = byLabel('Clears');
+  const defeats = byLabel('Defeats');
+  assert.equal(clears.className, 'card clear');
+  assert.equal(clears.children[0].textContent, '1');
+  assert.equal(clears.children[0].children[0].children[0].tag, 'polygon');
+  assert.equal(defeats.className, 'card defeat');
+  assert.equal(defeats.children[0].textContent, '2');
+  assert.equal(defeats.children[0].children[0].children.filter((c) => c.attrs.class === 'cut').length, 6);
+  for (const label of ['Pit Runs', 'Solo Runs', 'Unique Participants']) {
+    const card = byLabel(label);
+    assert.equal(card.className, 'card');
+    assert.equal(card.children[0].children.length, 0);
+  }
+  const deaths = byLabel('Total Deaths');
+  assert.equal(deaths.className, 'card', 'runs without observed deaths: no count and no red accent');
+  assert.equal(deaths.children[0].textContent, '-');
+  assert.ok(page.get('lb-body').textContent.includes('older runs have none'));
+  assert.match(ADMIN_CSS, /\.card\.clear \.value \{ color: var\(--tone-clear\); \}/);
+  assert.match(ADMIN_CSS, /\.card\.defeat \.value \{ color: var\(--error\); \}/);
 });

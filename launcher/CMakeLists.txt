@@ -55,7 +55,8 @@ add_library(sos_launcher_core STATIC boot_image.cpp bug_report.cpp bug_report_li
     controller_icons.cpp icon_bundle.cpp controller_prompts.c prompt_dialog.c image_glyphs.c file_browser.cpp
     game_files.cpp
     game_install.cpp game_process.cpp game_profile.cpp header_art.cpp install_fs.cpp log_scrubber.cpp options.cpp page_icons.cpp paths.cpp recomplauncher.cpp
-    pkg_extract.cpp report_history.cpp resolution.cpp settings.cpp trophy_content.cpp localization/ui_text.cpp
+    pkg_extract.cpp report_history.cpp resolution.cpp save_integrity.cpp save_lineage.cpp settings.cpp trophy_content.cpp localization/ui_text.cpp
+    leaderboard_model.cpp ${PROJECT_SOURCE_DIR}/src/pit_history.cpp
     updater/json.cpp
     ${PROJECT_SOURCE_DIR}/src/net/json.cpp ${PROJECT_SOURCE_DIR}/src/net/report_link.cpp
     ${PROJECT_SOURCE_DIR}/src/net/websocket.cpp
@@ -81,7 +82,7 @@ sos_embed_page_icons("${PROJECT_SOURCE_DIR}/assets/launcher/icons")
 add_dependencies(sos_launcher_core sos_page_icons)
 target_sources(sos_launcher_core PRIVATE ${SOS_PAGE_ICON_SOURCE})
 
-add_library(sos_launcher STATIC bug_report_page.cpp host.cpp launcher.cpp my_reports.cpp online_client.cpp online_page.cpp
+add_library(sos_launcher STATIC bug_report_page.cpp host.cpp integrity_badge.cpp launcher.cpp leaderboard_page.cpp my_reports.cpp online_client.cpp online_page.cpp
     online_settings.cpp online_view.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp trophy_page.cpp update_config.cpp
     updater/github_release.cpp updater/sha256.cpp updater/third_party/miniz/miniz.c
     updater/update_controller.cpp updater/update_http.cpp updater/update_job.cpp updater/update_paths.cpp

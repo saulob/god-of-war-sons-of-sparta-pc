@@ -184,8 +184,10 @@ static void *input_worker(void *unused) {
 static void test_input_and_dialogue(void) {
     setup();
     game.conversations[0].origin = (Handle){0};
+    const unsigned uses = sos_skip_dialogue_uses();
     press();
     CHECK(clicks == 1 && game.line.entry == 1 && speed_writes == 0);
+    CHECK(sos_skip_dialogue_uses() == uses + 1);
     sample(1);
     update();
     CHECK(clicks == 1 && game.line.entry == 1);
@@ -206,8 +208,10 @@ static void test_input_and_dialogue(void) {
     SET(subtitles[0], SubtitleSequence, (uintptr_t)&speech);
     subtitle(0);
     ignore_click = true;
+    const unsigned before_ignored = sos_skip_dialogue_uses();
     press();
     CHECK(clicks == 3 && game.line.entry == 0 && speed_writes == 0);
+    CHECK(sos_skip_dialogue_uses() == before_ignored);
     ignore_click = false;
     paused = true;
     press();
@@ -293,8 +297,10 @@ static void test_timeline(void) {
     on_initialize(&stack.context, NULL);
     CHECK(same_handle(game.conversations[0].origin, origin));
     subtitle(0);
+    const unsigned before_scene = sos_skip_dialogue_uses();
     press();
     CHECK(game.acceleration.active && speed == 10 && clicks == 1);
+    CHECK(sos_skip_dialogue_uses() > before_scene);
     press();
     CHECK(clicks == 2 && game.acceleration.pending == 2);
     check_acceleration(game.acceleration.deadline - 1);

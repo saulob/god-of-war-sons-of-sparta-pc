@@ -37,6 +37,7 @@ export const ADMIN_HTML = String.raw`<!doctype html>
     <nav class="tabs" role="tablist" aria-label="Admin sections">
       <button id="tab-dashboard" type="button" role="tab" aria-selected="true" aria-controls="view-dashboard">Dashboard</button>
       <button id="tab-bugs" type="button" role="tab" aria-selected="false" aria-controls="view-bugs">Bugs <span id="bug-new-count" class="tab-count" title="Reports with status New">–</span></button>
+      <button id="tab-leaderboards" type="button" role="tab" aria-selected="false" aria-controls="view-leaderboards">Leaderboards</button>
     </nav>
     <div id="view-dashboard" role="tabpanel" aria-labelledby="tab-dashboard">
     <div class="toolbar">
@@ -138,6 +139,14 @@ export const ADMIN_HTML = String.raw`<!doctype html>
         <li>Distinct player counts use keyed pseudonyms. Bug Reports contain the report and files the player chose to send.</li>
       </ul>
     </div>
+    </div>
+    <div id="view-leaderboards" role="tabpanel" aria-labelledby="tab-leaderboards" hidden>
+      <div class="toolbar">
+        <button id="lb-refresh" type="button">Refresh</button>
+        <span id="lb-status" class="muted" role="status"></span>
+      </div>
+      <p class="muted">Pit runs and trophies published for the Leaderboards. Every run counts once whoever played it; participants are counted per account. Clean results rank; ineligible ones are kept for these totals only. Names are never shown here.</p>
+      <div id="lb-body"></div>
     </div>
     <div id="view-bugs" role="tabpanel" aria-labelledby="tab-bugs" hidden>
       <div class="panel">
@@ -262,6 +271,7 @@ export const ADMIN_CSS = String.raw`:root {
   --series-3: #1baf7a;
   --error: #b42318;
   --tone-warn: #b7791f;
+  --tone-clear: #a16207;
   --tone-wait: #7a5af5;
   --row-hover: #f0efeb;
 }
@@ -281,6 +291,7 @@ export const ADMIN_CSS = String.raw`:root {
     --series-3: #199e70;
     --error: #f97066;
     --tone-warn: #d69e2e;
+    --tone-clear: #e3b341;
     --tone-wait: #a593f8;
     --row-hover: #222220;
   }
@@ -300,6 +311,7 @@ export const ADMIN_CSS = String.raw`:root {
   --series-3: #199e70;
   --error: #f97066;
   --tone-warn: #d69e2e;
+  --tone-clear: #e3b341;
   --tone-wait: #a593f8;
   --row-hover: #222220;
 }
@@ -381,6 +393,12 @@ button.quiet { background: transparent; color: var(--text-secondary); border-col
 .card .label { color: var(--text-secondary); font-size: 13px; }
 .card .value { font-size: 30px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .card .delta { color: var(--text-muted); font-size: 12px; }
+.card.clear { border-color: var(--tone-clear); }
+.card.clear .value { color: var(--tone-clear); }
+.card.defeat { border-color: var(--error); }
+.card.defeat .value { color: var(--error); }
+.card .value svg { width: 0.7em; height: 0.7em; margin-left: 8px; fill: currentColor; vertical-align: baseline; }
+.card .value svg .cut { fill: var(--surface-1); }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
 .grid .panel { margin: 0 0 16px; }
 .chart svg { display: block; width: 100%; height: auto; }
@@ -1396,6 +1414,8 @@ export const ADMIN_JS = String.raw`(function () {
     if (kept) writeStored(VIEW_KEY, name);
     $('view-dashboard').hidden = name !== 'dashboard';
     $('view-bugs').hidden = name !== 'bugs';
+    $('view-leaderboards').hidden = name !== 'leaderboards';
+    $('tab-leaderboards').setAttribute('aria-selected', String(name === 'leaderboards'));
     $('top').className = name === 'bugs' ? 'top wide' : 'top';
     $('main').className = name === 'bugs' ? 'wide' : '';
     $('tab-dashboard').setAttribute('aria-selected', String(name === 'dashboard'));
@@ -1466,7 +1486,127 @@ export const ADMIN_JS = String.raw`(function () {
     if (timer) clearInterval(timer);
     timer = setInterval(function () { if (!document.hidden && view === 'dashboard') load(); }, 60000);
     if (view === 'bugs') loadBugReports();
+    else if (view === 'leaderboards') loadLeaderboards();
     else load();
+  }
+
+  // The Leaderboards section: aggregate figures of the private lobby only; a part the lobby could not read shows a dash.
+  function lbTable(title, head, rowsOf) {
+    var box = el('div', 'panel');
+    box.appendChild(el('h2', 'section', title));
+    var table = el('table');
+    var tr = el('tr');
+    head.forEach(function (h) { tr.appendChild(el('th', '', h)); });
+    table.appendChild(tr);
+    if (!rowsOf.length) {
+      var empty = el('tr');
+      var td = el('td', 'muted', 'No data yet');
+      td.colSpan = head.length;
+      empty.appendChild(td);
+      table.appendChild(empty);
+    }
+    rowsOf.forEach(function (cells) {
+      var row = el('tr');
+      cells.forEach(function (c) { row.appendChild(el('td', '', c === null || c === undefined ? '-' : String(c))); });
+      table.appendChild(row);
+    });
+    var scroll = el('div', 'scroll');
+    scroll.appendChild(table);
+    box.appendChild(scroll);
+    return box;
+  }
+  function lbPct(v) { return v === null || v === undefined ? '-' : Math.round(v * 100) + '%'; }
+  function starMark() {
+    var mark = svg('svg', { viewBox: '0 0 100 100', 'aria-hidden': 'true' });
+    var points = [];
+    for (var i = 0; i < 10; i++) {
+      var angle = -Math.PI / 2 + i * Math.PI / 5;
+      var r = i % 2 === 0 ? 50 : 20;
+      points.push((50 + r * Math.cos(angle)).toFixed(1) + ',' + (54 + r * Math.sin(angle)).toFixed(1));
+    }
+    mark.appendChild(svg('polygon', { points: points.join(' ') }));
+    return mark;
+  }
+  function skullMark() {
+    var mark = svg('svg', { viewBox: '0 0 100 100', 'aria-hidden': 'true' });
+    mark.appendChild(svg('circle', { cx: 50, cy: 42, r: 40 }));
+    mark.appendChild(svg('rect', { x: 28, y: 62, width: 44, height: 30, rx: 8 }));
+    mark.appendChild(svg('circle', { cx: 35, cy: 46, r: 10, 'class': 'cut' }));
+    mark.appendChild(svg('circle', { cx: 65, cy: 46, r: 10, 'class': 'cut' }));
+    mark.appendChild(svg('rect', { x: 46, y: 60, width: 8, height: 10, 'class': 'cut' }));
+    [37, 47.5, 58].forEach(function (x) { mark.appendChild(svg('rect', { x: x, y: 78, width: 5, height: 14, 'class': 'cut' })); });
+    return mark;
+  }
+  // A card may name a tone as its third entry: clear (gold, star) or defeat (red, skull); the other cards stay neutral.
+  function lbCards(pairs) {
+    var cards = el('div', 'cards');
+    pairs.forEach(function (p) {
+      var known = p[1] !== null && p[1] !== undefined;
+      var tone = known && (p[2] === 'clear' || p[2] === 'defeat') ? p[2] : '';
+      var card = el('div', tone ? 'card ' + tone : 'card');
+      var value = el('span', 'value', known ? fmt(p[1]) : '-');
+      if (tone) value.appendChild(tone === 'clear' ? starMark() : skullMark());
+      card.appendChild(value);
+      card.appendChild(el('span', 'label', p[0]));
+      cards.appendChild(card);
+    });
+    return cards;
+  }
+  function renderLeaderboards(d) {
+    var body = $('lb-body');
+    body.textContent = '';
+    var c = d.community || {};
+    var h = d.health || {};
+    var r = d.ranked || {};
+    var s = d.sessions || {};
+    var t = d.trophies || {};
+    body.appendChild(lbCards([['Pit Runs', c.runs], ['Clears', c.clears, 'clear'], ['Defeats', c.defeats, 'defeat'],
+      ['Total Deaths', c.deaths, 'defeat'], ['Solo Runs', c.solo_runs], ['Local Co-op Runs', c.local_runs], ['Online Co-op Runs', c.online_runs], ['Unique Participants', c.participants],
+      ['Unique Duos', c.duos], ['Clean Results', h.eligible], ['Ineligible Results', h.ineligible], ['Rejected Results', h.rejected],
+      ['Duplicate Results', h.duplicates], ['Ranked Accounts', r.ranked_accounts]]));
+    body.appendChild(el('p', 'muted', 'Pit Runs: every run that started. Clears: runs completed successfully. Defeats: runs that ended in defeat. ' +
+      'Deaths: each time a player died (a co-op partner can revive), from ' + fmt(c.death_runs || 0) +
+      ' run(s) of clients that track them; older runs have none.'));
+    body.appendChild(lbTable('Run outcomes', ['Defeats', 'Left', 'Willful Retreat', 'Interrupted', 'No outcome', 'Win rate (clears / clears + defeats)'],
+      [[c.defeats, c.quits, c.cash_outs, c.interrupted, c.unknown, lbPct(c.win_rate)]]));
+    body.appendChild(lbTable('Deaths by character', ['Kratos', 'Deimos', 'Revives', 'Runs with deaths tracked'],
+      c.deaths === null || c.deaths === undefined ? [] : [[c.kratos_deaths, c.deimos_deaths, c.revives, c.death_runs]]));
+    body.appendChild(lbTable('Deaths by rooms cleared', ['Rooms cleared', 'Deaths'],
+      (c.death_rooms || []).map(function (x) { return [x.rooms_cleared, x.deaths]; })));
+    body.appendChild(lbTable('Room distribution (rooms cleared per run)', ['Rooms cleared', 'Runs'],
+      (c.depths || []).map(function (x) { return [x.depth, x.runs]; })));
+    body.appendChild(lbTable('Agony popularity', ['Agony', 'Runs', 'Clears', 'Defeats', 'Clear rate'],
+      (c.agonies || []).map(function (x) { return [x.agony, x.runs, x.clears, x.defeats, lbPct(x.clear_rate)]; })));
+    body.appendChild(lbTable('Challenges', ['Challenge', 'Attempts', 'Completed', 'Failed', 'Success rate'],
+      (c.challenges || []).map(function (x) { return [x.challenge, x.attempts, x.completed, x.failed, lbPct(x.success_rate)]; })));
+    var reasons = Object.keys(c.reasons || {}).map(function (k) { return [k, c.reasons[k]]; });
+    body.appendChild(lbTable('Integrity reasons of stored runs', ['Reason', 'Runs'], reasons));
+    var refused = Object.keys(h.reasons || {}).map(function (k) { return [k, h.reasons[k]]; });
+    body.appendChild(lbTable('Submission and delivery errors (' + (h.days || 30) + ' days)', ['Reason', 'Count'], refused));
+    var errors = Object.keys(h.errors || {}).map(function (k) { return [k, h.errors[k]]; });
+    body.appendChild(lbTable('Leaderboards errors', ['Operation', 'Count'], errors));
+    body.appendChild(lbTable('Online co-op bindings', ['Bound runs', 'Closed by the host', 'Guest left before the end'],
+      [[s.bound, s.closed, s.guest_left]]));
+    var notes = r.notes || {};
+    body.appendChild(lbTable('Results not ranked, per account note', ['Note', 'Count'], Object.keys(notes).map(function (k) { return [k, notes[k]]; })));
+    var p = r.participation || {};
+    body.appendChild(lbTable('Leaderboard Participation', ['Accounts that changed it', 'Hidden now'], [[p.changed, p.hidden]]));
+    body.appendChild(lbTable('Trophies', ['Collections stored', 'Public collections', 'Shared trophies', 'Clean unlocks', 'Platinum players', 'Average completion'],
+      [[t.collections_stored, t.collections_public, t.shared_trophies, t.clean_unlocks, t.main ? t.main.platinum_players : null,
+        t.main ? lbPct(t.main.average_completion) : null]]));
+  }
+  function loadLeaderboards() {
+    $('lb-status').textContent = 'Loading...';
+    return api('/admin/api/leaderboards').then(function (d) {
+      if (d && d.available === false) {
+        $('lb-status').textContent = 'This Worker has no Leaderboards.';
+        return;
+      }
+      renderLeaderboards(d || {});
+      $('lb-status').textContent = 'Updated ' + new Date().toLocaleTimeString();
+    }).catch(function (error) {
+      $('lb-status').textContent = error && error.message ? error.message : 'Could not load the Leaderboards.';
+    });
   }
 
   function signOut(message) {
@@ -1505,6 +1645,8 @@ export const ADMIN_JS = String.raw`(function () {
   });
   $('tab-dashboard').addEventListener('click', function () { showView('dashboard'); load(); });
   $('tab-bugs').addEventListener('click', function () { showView('bugs'); loadBugReports(); });
+  $('tab-leaderboards').addEventListener('click', function () { showView('leaderboards'); loadLeaderboards(); });
+  $('lb-refresh').addEventListener('click', loadLeaderboards);
   $('bug-refresh').addEventListener('click', loadBugReports);
   $('bug-download').addEventListener('click', downloadBugLog);
   $('bug-download-dump').addEventListener('click', downloadBugDump);

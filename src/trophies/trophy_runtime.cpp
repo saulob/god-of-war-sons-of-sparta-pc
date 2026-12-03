@@ -111,6 +111,23 @@ int32_t trophy_runtime_destroy_context(int32_t context) {
     return Service().DestroyContext(context);
 }
 
+void trophy_runtime_set_unlock_listener(TrophyRuntimeUnlockListener listener) {
+    if (!listener) {
+        Service().SetUnlockListener(nullptr);
+        return;
+    }
+    Service().SetUnlockListener([listener](const std::string& np, int id, int grade) { listener(np.c_str(), id, grade); });
+}
+
+int trophy_runtime_set_info(char *np_comm_id, unsigned size, int32_t *trophies) {
+    std::string np;
+    int count = 0;
+    if (!Service().SetInfo(&np, &count) || !np_comm_id || size <= np.size()) return 0;
+    std::memcpy(np_comm_id, np.c_str(), np.size() + 1);
+    if (trophies) *trophies = count;
+    return 1;
+}
+
 void trophy_runtime_set_unlock_gate(int (*blocked)(void)) {
     g_unlock_gate.store(blocked);
 }

@@ -26,7 +26,12 @@ struct OnlineConfig {
     uint16_t udp_port = 0;
     std::string stun;
     bool lobby_visible = false;
+    bool leaderboard_participation = true;
+    // Online Play on, the Leaderboards notice confirmed and Participation on: new results may be published.
+    bool leaderboard_publish = false;
 };
+
+bool LeaderboardsConfirmed(const trg::SettingsStore& settings);
 
 bool IsOnlineSetting(std::string_view key);
 bool IsValidOnlineSetting(std::string_view key, std::string_view value);
@@ -35,6 +40,11 @@ bool IsValidOnlineSetting(std::string_view key, std::string_view value);
 OnlineConfig EffectiveOnlineConfig(const trg::SettingsStore& settings);
 
 bool OnlinePlayRequested(const LauncherSettings& settings);
+// Writes Online Play, Leaderboard Participation and the accepted notice when they differ from the file; false when the
+// write failed (the values then stay pending and apply to this session only).
+bool PersistOnlineChoices(LauncherSettings& settings);
+// The player confirmed the Leaderboards notice: its version is written at once.
+bool ConfirmLeaderboards(LauncherSettings& settings);
 // Puts every persisted cheat back to its disabled value.
 bool TurnCheatsOff(trg::SettingsStore& settings);
 

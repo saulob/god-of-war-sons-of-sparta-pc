@@ -102,6 +102,14 @@ int runtime_cheats_used(void);
 /* 1 when any cheat's hooks were recognised on this build. */
 int runtime_cheats_available(void);
 
+/* Every gameplay cheat turned On and every item action that added something, from any thread; the sink must not block. */
+enum { SOS_CHEAT_ACTIVITY_ENABLED, SOS_CHEAT_ACTIVITY_ITEM };
+void runtime_cheats_set_activity_sink(void (*sink)(int kind));
+/* 1 while any gameplay cheat or multiplier takes effect now. */
+int runtime_cheats_gameplay_active(void);
+/* 1 when the settings file this session started from turns any gameplay cheat On. */
+int runtime_cheats_configured(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -182,7 +182,7 @@ Write-Host "  instance:       $Name"
 Write-Host "  user folder:    $user"
 Write-Host "  identity:       $(Join-Path $user 'sos_online_identity.ini') (this instance has its own friend code)"
 Write-Host "  logs:           $logs"
-Write-Host "  online:         $(if ($ForceOnline) { "on as $OnlineName, UDP $Port" } else { "off at startup, UDP $Port" })"
+Write-Host "  online:         $(if ($ForceOnline) { "on as $OnlineName, UDP $Port" } else { "the instance's saved choice, UDP $Port" })"
 Write-Host "  online service: $lobby (production)"
 Write-Host "  resources:      $(if ($light) { 'light: windowed 1280x720, render 720p, audio off' } else { 'normal: instance settings' })"
 if ($pinned) { Write-Host "  game build:     $($pinned.Label) (pinned)" }

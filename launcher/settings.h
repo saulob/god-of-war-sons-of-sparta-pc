@@ -3,6 +3,7 @@
 #pragma once
 
 #include <filesystem>
+#include <initializer_list>
 #include <map>
 #include <span>
 #include <string>
@@ -64,6 +65,19 @@ inline constexpr char kOnlineLobbyKey[] = "online_lobby";
 inline constexpr char kOnlineStunKey[] = "online_stun";
 inline constexpr char kOnlineUpnpKey[] = "online_upnp";
 inline constexpr char kOnlineUdpPortKey[] = "online_udp_port";
+// Leaderboards (docs/ONLINE.md): Participation is On by default; the notice version confirmed, 0 when never confirmed.
+inline constexpr char kLeaderboardParticipationKey[] = "leaderboard_participation";
+inline constexpr char kLeaderboardsNoticeKey[] = "leaderboards_notice";
+// Online Play, Leaderboard Participation and the accepted Leaderboards notice: saved the moment they change, never reset
+// by Reset to defaults.
+inline constexpr std::string_view kOnlineChoiceKeys[] = {kOnlineEnabledKey, kLeaderboardParticipationKey, kLeaderboardsNoticeKey};
+inline bool IsOnlineChoice(std::string_view key) {
+    for (const std::string_view choice : kOnlineChoiceKeys) {
+        if (key == choice) return true;
+    }
+    return false;
+}
+inline constexpr int kLeaderboardsNoticeVersion = 1;
 // Trophy notifications in the game (src/trophies/trophy_notice.h).
 inline constexpr char kTrophyNotificationsKey[] = "trophy_notifications";
 inline constexpr char kTrophyNotificationPositionKey[] = "trophy_notification_position";
@@ -125,6 +139,8 @@ public:
 
     // Writes some settings now and leaves the other pending edits pending.
     bool SaveNow(const Values& values);
+    // The pending values of `keys` that differ from the file.
+    Values Unsaved(std::initializer_list<std::string_view> keys) const;
 
     const std::filesystem::path& file() const { return file_; }
 

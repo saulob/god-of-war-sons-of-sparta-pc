@@ -1,5 +1,5 @@
-// The Online settings shared by the launcher and the game: environment overrides, the Connection test result and the
-// cheat lockout, without a window or network.
+// The Online settings shared by the launcher and the game: environment overrides, the Connection test result, the cheat
+// lockout and the online choices saved the moment they change, without a window or network.
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -87,8 +87,9 @@ int main(int argc, char** argv) {
         LauncherSettings restarted(file);
         CHECK(Ini(file, kConnectionTestResultKey) == result);
         CHECK(restarted.Get(kConnectionTestResultKey, "") == result);
-        CHECK(!OnlinePlayRequested(restarted));
-        restarted.Set(kOnlineEnabledKey, "1");
+        CHECK(OnlinePlayRequested(restarted));
+        CHECK(!restarted.GetBool(kLeaderboardParticipationKey, true));
+        CHECK(LeaderboardsConfirmed(restarted));
         CHECK(!ConnectionTestNeeded(restarted, EffectiveOnlineConfig(restarted), false));
         std::printf("online settings process restart: %d failures\n", g_failures);
         return g_failures ? 1 : 0;
@@ -99,9 +100,57 @@ int main(int argc, char** argv) {
         out << "online_enabled = 0\nonline_name = Player\nonline_enabled = 1\ncheat_god_mode = 0\n"
                "cheat_damage_multiplier = 1\n";
     }
+    CHECK(!OnlinePlayRequested(LauncherSettings(file.string() + ".missing")));
+    {
+        LauncherSettings duplicated(file);
+        CHECK(OnlinePlayRequested(duplicated));
+        duplicated.Set(kOnlineEnabledKey, "0");
+        CHECK(PersistOnlineChoices(duplicated));
+        CHECK(CountIni(file, kOnlineEnabledKey) == 1 && Ini(file, kOnlineEnabledKey) == "0");
+        CHECK(Ini(file, kOnlineNameKey) == "Player" && Ini(file, cheats::kToggles[0].key) == "0");
+    }
     LauncherSettings settings(file);
     CHECK(!OnlinePlayRequested(settings));
-    CHECK(!OnlinePlayRequested(LauncherSettings(file.string() + ".missing")));
+    settings.Set(kOnlineEnabledKey, "1");
+    CHECK(PersistOnlineChoices(settings));
+    CHECK(Ini(file, kOnlineEnabledKey) == "1");
+    CHECK(OnlinePlayRequested(LauncherSettings(file)));
+    settings.Set(kOnlineEnabledKey, "0");
+    CHECK(PersistOnlineChoices(settings));
+    CHECK(Ini(file, kOnlineEnabledKey) == "0" && !OnlinePlayRequested(LauncherSettings(file)));
+    CHECK(settings.Unsaved({kOnlineEnabledKey}).empty());
+
+    settings.Set(kOnlineNameKey, "Unsaved");
+    settings.Set(kLeaderboardParticipationKey, "0");
+    CHECK(PersistOnlineChoices(settings));
+    CHECK(Ini(file, kLeaderboardParticipationKey) == "0" && Ini(file, kOnlineNameKey) == "Player");
+    settings.Set(kLeaderboardParticipationKey, "1");
+    CHECK(PersistOnlineChoices(settings));
+    CHECK(!LeaderboardsConfirmed(settings));
+    CHECK(ConfirmLeaderboards(settings));
+    CHECK(Ini(file, kLeaderboardsNoticeKey) == std::to_string(kLeaderboardsNoticeVersion));
+    CHECK(LeaderboardsConfirmed(LauncherSettings(file)));
+    settings.ResetToDefaults();
+    CHECK(LeaderboardsConfirmed(settings) && settings.GetBool(kLeaderboardParticipationKey, false));
+    settings.Set(kOnlineNameKey, "Player");
+    {
+        LauncherSettings stale(file);
+        stale.Set(kOnlineNameKey, "Stale");
+        CHECK(stale.Save());
+        CHECK(Ini(file, kLeaderboardsNoticeKey) == std::to_string(kLeaderboardsNoticeVersion) && Ini(file, kOnlineEnabledKey) == "0");
+        stale.Set(kOnlineNameKey, "Player");
+        CHECK(stale.Save());
+    }
+    {
+        const fs::path blocked = file.parent_path() / "blocked-dir";
+        fs::create_directories(blocked / "settings.ini");
+        LauncherSettings unwritable(blocked / "settings.ini");
+        unwritable.Set(kOnlineEnabledKey, "1");
+        CHECK(!PersistOnlineChoices(unwritable));
+        CHECK(!unwritable.Unsaved({kOnlineEnabledKey}).empty());
+        fs::remove(blocked / "settings.ini");
+        fs::remove(blocked);
+    }
     settings.Set(kOnlineEnabledKey, "1");
     settings.Set(kOnlineNameKey, "Saulo");
     settings.Set(kOnlineLobbyVisibleKey, "1");
@@ -126,6 +175,7 @@ int main(int argc, char** argv) {
     CHECK(Ini(file, kOnlineNameKey) == "Player");
     LauncherSettings reopened(file);
     CHECK(!OnlinePlayRequested(reopened));
+    CHECK(Ini(file, kOnlineEnabledKey) == "0");
     CHECK(reopened.Get(kConnectionTestResultKey, "") == result);
     settings.Set(kOnlineEnabledKey, "0");
     CHECK(!ConnectionTestNeeded(settings, EffectiveOnlineConfig(settings), false));
@@ -178,7 +228,9 @@ int main(int argc, char** argv) {
 
     CHECK(ConnectionTestNeeded(settings, EffectiveOnlineConfig(settings), false));
     ClearOnlineEnvironment();
-    CHECK(!OnlinePlayRequested(LauncherSettings(file)));
+    CHECK(OnlinePlayRequested(LauncherSettings(file)));
+    settings.Set(kLeaderboardParticipationKey, "0");
+    CHECK(PersistOnlineChoices(settings));
     std::printf("%s (%d failures)\n", g_failures ? "FAILED" : "online settings tests OK", g_failures);
     return g_failures ? 1 : 0;
 }

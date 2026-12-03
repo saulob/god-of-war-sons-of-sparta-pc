@@ -621,6 +621,8 @@ extern "C" SosCheatWrite __wrap_sos_cheat_detour_write(const SosCheatDetour* det
     return __real_sos_cheat_detour_write(detour, install);
 }
 
+extern "C" void runtime_integrity_frame() {}
+extern "C" void pit_telemetry_frame() {}
 extern "C" int runtime_pad_physical_second() { return physical_second; }
 extern "C" int runtime_pad_remote_ready() { return calls.remote_connected; }
 extern "C" void runtime_pad_set_remote(int, const RuntimePadState* state, int connected) {

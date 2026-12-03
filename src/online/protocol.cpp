@@ -220,6 +220,8 @@ ServiceCapabilities ReadCapabilities(const json::Value& v) {
   caps.seat_routing = BoolOf(v.Find("seat_routing"), false);
   caps.race_telemetry = BoolOf(v.Find("race_telemetry"), false);
   caps.room_reopen = BoolOf(v.Find("room_reopen"), false);
+  caps.leaderboards = IntOf(v.Find("leaderboards"));
+  caps.pit_telemetry = IntOf(v.Find("pit_telemetry")) >= 1 || BoolOf(v.Find("pit_telemetry"), false);
   return caps;
 }
 
@@ -353,7 +355,19 @@ std::string EncodeHello(int seq, const HelloFields& hello) {
                       ",\"player\":" + Quote(hello.player) + ",\"token\":" + Quote(hello.token) +
                       ",\"name\":" + Quote(hello.name) + ",\"version\":" + Quote(hello.version) +
                       ",\"platform\":" + Quote(hello.platform) + ",\"presence\":" + (hello.presence ? "true" : "false") +
-                      ",\"relay\":" + (hello.relay ? "true" : "false") + ",\"lobby\":" + (hello.lobby ? "true" : "false"));
+                      ",\"relay\":" + (hello.relay ? "true" : "false") + ",\"lobby\":" + (hello.lobby ? "true" : "false") +
+                      (hello.leaderboard_publish ? ",\"leaderboard_publish\":true" : "") +
+                      (hello.leaderboard_participation
+                           ? std::string(",\"leaderboard_participation\":") + (*hello.leaderboard_participation ? "true" : "false")
+                           : std::string()));
+}
+
+std::string EncodePitBind(int seq, const std::string& room, const std::string& run) {
+  return WithRoom("pit.bind", seq, room, ",\"run\":" + Quote(run));
+}
+
+std::string EncodePitClose(int seq, const std::string& room, const std::string& run, const std::string& outcome) {
+  return WithRoom("pit.close", seq, room, ",\"run\":" + Quote(run) + ",\"outcome\":" + Quote(outcome));
 }
 
 std::string EncodePing(int seq) { return Envelope("ping", seq); }

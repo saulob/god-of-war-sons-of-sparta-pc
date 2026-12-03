@@ -25,11 +25,11 @@ WindowSize WindowSizeOf(int height, const SosAspectRatio& aspect);
 
 std::vector<WindowSize> WindowSizesFor(const SosAspectRatio& aspect);
 
-enum class PageId { kPlay, kDisplay, kGraphics, kGameplay, kOnline, kCheats, kControls, kTrophies, kBugReport, kAbout };
+enum class PageId { kPlay, kDisplay, kGraphics, kGameplay, kOnline, kCheats, kControls, kTrophies, kBugReport, kAbout, kLeaderboards };
 
-inline constexpr PageId kPageOrder[] = {PageId::kPlay,     PageId::kDisplay,  PageId::kGraphics, PageId::kGameplay,
-                                        PageId::kOnline,   PageId::kCheats,   PageId::kControls, PageId::kTrophies,
-                                        PageId::kBugReport, PageId::kAbout};
+inline constexpr PageId kPageOrder[] = {PageId::kPlay,         PageId::kDisplay,  PageId::kGraphics, PageId::kGameplay,
+                                        PageId::kOnline,       PageId::kLeaderboards, PageId::kCheats, PageId::kControls,
+                                        PageId::kTrophies,     PageId::kBugReport, PageId::kAbout};
 
 const char* PageName(PageId page);
 

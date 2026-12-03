@@ -1,6 +1,7 @@
 #include "runtime_online.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <deque>
@@ -26,7 +27,9 @@
 #include "online/pit_sync.h"
 #include "online/relay_frame.h"
 #include "online/stream_protocol.h"
+#include "pit_telemetry.h"
 #include "runtime.h"
+#include "runtime_integrity.h"
 #include "runtime_stream.h"
 #include "sos_pit_online.h"
 
@@ -53,6 +56,11 @@ std::unique_ptr<sos::online::InstanceLock> g_lock;
 std::string g_settings_file, g_user_dir, g_build;
 std::string g_name = "Player";
 bool g_configured, g_enabled, g_lobby_visible, g_upnp = true;
+// This player's Leaderboards consent, sent in the hello (docs/ONLINE.md, Leaderboards).
+bool g_lb_publish, g_lb_participation = true;
+// Pit runs the host's game bound or closed, waiting for the pump to tell the service: {op, run, outcome}.
+std::mutex g_pit_mutex;
+std::deque<std::array<std::string, 3>> g_pit_requests;
 std::string g_lobby_url = sos::online::kDefaultServiceUrl;
 std::string g_stun = sos::online::kDefaultStunServers;
 uint16_t g_udp_port;
@@ -183,6 +191,51 @@ std::vector<uint16_t> GamePorts() {
 
 std::string ReadBuildKey(const char* build) {
     return build && *build ? build : sos::online::kImageId;
+}
+
+// The Leaderboards notice version this build asks for (launcher/online_settings.h kLeaderboardsNoticeVersion).
+constexpr int kLeaderboardsNotice = 1;
+
+// A run binds only while the service shows this host with its guest seated; otherwise it stays unattributed. A request the
+// transport could not take (a short connection loss) is retried for a bounded time, but only while the same guest stays
+// seated: the lobby binds whoever is seated when the bind arrives, so a seat that changed hands drops the bind.
+constexpr double kPitBindWaitSeconds = 90.0;
+constexpr double kPitCloseWaitSeconds = 300.0;
+struct PitRequest {
+    std::string op, run, outcome;
+    double queued = 0;
+};
+std::deque<PitRequest> g_pit_waiting;
+
+void SendPitRequests() {
+    const double now = Now();
+    {
+        std::lock_guard pit(g_pit_mutex);
+        for (auto& [op, run, outcome] : g_pit_requests) g_pit_waiting.push_back({op, run, outcome, now});
+        g_pit_requests.clear();
+    }
+    const bool guest = g_service->HostingGuest();
+    std::vector<std::string> unbound;
+    for (auto it = g_pit_waiting.begin(); it != g_pit_waiting.end();) {
+        const bool bind = it->op == "bind";
+        bool done = false;
+        if (bind && !guest) {
+            std::printf("[ONLINE] Pit run %.8s bind dropped (no seated guest)\n", it->run.c_str());
+            done = true;
+        } else if (!bind && std::find(unbound.begin(), unbound.end(), it->run) != unbound.end()) {
+            ++it;
+            continue;
+        } else if (bind ? g_service->BindPitRun(it->run) : g_service->ClosePitRun(it->run, it->outcome)) {
+            std::printf("[ONLINE] Pit run %.8s %s sent\n", it->run.c_str(), bind ? "bind" : "close");
+            done = true;
+        } else if (now - it->queued > (bind ? kPitBindWaitSeconds : kPitCloseWaitSeconds)) {
+            std::printf("[ONLINE] Pit run %.8s %s not sent (no service)\n", it->run.c_str(), bind ? "bind" : "close");
+            done = true;
+        } else if (bind) {
+            unbound.push_back(it->run);
+        }
+        it = done ? g_pit_waiting.erase(it) : std::next(it);
+    }
 }
 
 sos::online::ServiceConfig MakeConfig() {
@@ -709,6 +762,8 @@ void runtime_online_configure(const char *settings_file, const char *user_dir, c
     g_enabled = EnvBool("SOS_ONLINE", false);
     g_name = EnvValue("SOS_ONLINE_NAME") ? EnvValue("SOS_ONLINE_NAME") : IniValue("online_name", "Player");
     g_lobby_visible = IniBool("online_lobby_visible", IniBool("show_in_lobby", false));
+    g_lb_participation = IniBool("leaderboard_participation", true);
+    g_lb_publish = g_enabled && g_lb_participation && std::atoi(IniValue("leaderboards_notice", "0").c_str()) >= kLeaderboardsNotice;
     g_upnp = EnvBool("SOS_UPNP", IniBool("online_upnp", true));
     const int configured_port = EnvPort() ? EnvPort() : std::atoi(IniValue("online_udp_port", "0").c_str());
     g_udp_port = configured_port >= 1024 && configured_port <= 65535 ? uint16_t(configured_port) : 0;
@@ -752,7 +807,7 @@ void runtime_online_configure(const char *settings_file, const char *user_dir, c
     }
     if (!g_lock) g_lock = sos::online::InstanceLock::TryAcquire(g_user_dir);
     g_service = std::make_unique<OnlineService>(MakeConfig());
-    g_service->Apply({true, g_name, g_lobby_visible});
+    g_service->Apply({true, g_name, g_lobby_visible, g_lb_publish, g_lb_participation});
 }
 
 int runtime_online_active(void) {
@@ -786,12 +841,31 @@ uintptr_t runtime_online_resolve(const char *name) {
 }
 
 void runtime_online_pump(void) {
+    runtime_integrity_frame();
+    pit_telemetry_frame();
     std::lock_guard lock(g_mutex);
-    if (!g_service || !EnsureSocket()) return;
+    if (!g_service || !EnsureSocket()) {
+        std::lock_guard pit(g_pit_mutex);
+        g_pit_requests.clear();
+        g_pit_waiting.clear();
+        return;
+    }
     const double now = Now();
-    g_service->Apply({true, g_name, g_lobby_visible});
+    g_service->Apply({true, g_name, g_lobby_visible, g_lb_publish, g_lb_participation});
     g_service->Update(now);
     SyncSession(now);
+    SendPitRequests();
+}
+
+void runtime_online_pit_request(const char *op, const char *run, const char *outcome) {
+    if (!op || !run) return;
+    std::lock_guard pit(g_pit_mutex);
+    if (g_pit_requests.size() < 16) g_pit_requests.push_back({op, run, outcome ? outcome : ""});
+}
+
+int runtime_online_pit_guest(void) {
+    if (g_challengers.load() != SOS_ONLINE_CHALLENGERS_REMOTE_READY) return 0;
+    return runtime_online_host() && runtime_online_remote_connected();
 }
 
 int runtime_online_can_invite(void) {

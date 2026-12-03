@@ -11,8 +11,14 @@ import {
   parseEndpoint, parseHello, parsePick, parseRaceComplete, parseRaceStart, parseRelayFrame, parseRules,
 } from './protocol.js';
 import { sha256Hex, toHex } from './sha256.js';
+import { Leaderboards, NOT_PARTICIPATING, TROPHY_SET } from './leaderboards.js';
+import { PitSessions } from './pit_sessions.js';
+import { BATCH_MAX as PIT_REPORT_MAX, PitTelemetry } from './pit_telemetry.js';
 
 const DAY_MS = 24 * 3600 * 1000;
+// Requests whose body may exceed LIMITS.frameBytes, up to LIMITS.reportBytes.
+const REPORT_OPS = new Set(['pit.report', 'leaderboards.collection']);
+const LEADERBOARD_PRUNE_MS = 10 * 60 * 1000;
 const SOCIAL_OPS = new Set(['friends.add', 'room.host', 'room.join', 'invite.send', 'invite.accept', 'match.resume', 'room.resume']);
 const GROWING_OPS = new Set(['hello', 'room.host', 'room.join', 'invite.accept', 'match.resume', 'room.resume']);
 const REJECT_CODES = new Set(['proto', 'bad_game', 'bad_image', 'version_mismatch']);
@@ -158,12 +164,29 @@ export class Hub {
       raceAccount: new RateLimiter(PROTECTION.raceAccount),
       raceRoom: new RateLimiter(PROTECTION.raceRoom),
       rejects: new RateLimiter({ burst: 1, perSecond: 1000 / PROTECTION.rejectWindowMs }),
+      leaderboardAll: new RateLimiter(PROTECTION.leaderboardAll),
+      leaderboardAccount: new RateLimiter(PROTECTION.leaderboardAccount),
+      leaderboardAddress: new RateLimiter(PROTECTION.leaderboardAddress),
+      pitAll: new RateLimiter(PROTECTION.pitReportAll),
+      pitAccount: new RateLimiter(PROTECTION.pitReportAccount),
+      pitAddress: new RateLimiter(PROTECTION.pitReportAddress),
+      pitBind: new RateLimiter(PROTECTION.pitBind),
     };
     for (const statement of SCHEMA) host.sql.run(statement);
     ensureRoomRaceColumns(host.sql);
     ensureSeatPickColumns(host.sql);
     ensurePlayerLobbyColumn(host.sql);
     this.metrics = new Metrics(host.sql, () => host.now());
+    const sql = { ...host.sql, transaction: host.sql.transaction ?? ((work) => work()) };
+    this.leaderboards = new Leaderboards(sql, () => host.now(), {
+      nameOf: (player) => this.playerRow(player)?.name ?? 'Player',
+      friendsOf: (player) => this.friendsOf(player),
+      search: (text) => this.searchNames(text),
+    });
+    this.pitSessions = new PitSessions(sql, () => host.now());
+    this.pitTelemetry = new PitTelemetry(sql, () => host.now(), this.pitSessions, this.leaderboards);
+    this.prunedAt = 0;
+    if (!this.meta('leaderboards_since')) this.setMeta('leaderboards_since', String(host.now()));
     if (!this.meta('salt')) this.setMeta('salt', this.randomHex(16));
     this.reconcile();
   }
@@ -219,7 +242,7 @@ export class Hub {
     this.current = att;
     try {
       if (typeof text !== 'string') fail('bad_request', 'text frames only');
-      if (text.length > LIMITS.frameBytes) fail('too_large');
+      if (text.length > LIMITS.reportBytes) fail('too_large');
       let msg;
       try {
         msg = JSON.parse(text);
@@ -228,6 +251,7 @@ export class Hub {
       }
       if (!isObject(msg) || typeof msg.op !== 'string' || !isInt(msg.seq, 0, 0x7fffffff)) fail('bad_request', 'envelope');
       seq = msg.seq;
+      if (text.length > LIMITS.frameBytes && !REPORT_OPS.has(msg.op)) fail('too_large');
       const now = this.host.now();
       const any = takeToken(att.ra, BUCKETS.any, now);
       if (!any) fail('limit', 'slow down');
@@ -328,7 +352,98 @@ export class Hub {
     this.runDeferred();
     this.index = null;
     this.track(() => this.metrics.flushDiagnostics());
+    this.pruneLeaderboards(now);
     this.observe();
+  }
+
+  // Old events and period rows go a few hundred at a time, at most every LEADERBOARD_PRUNE_MS.
+  pruneLeaderboards(now) {
+    if (now - this.prunedAt < LEADERBOARD_PRUNE_MS) return;
+    this.prunedAt = now;
+    this.track(() => this.pitTelemetry.prune());
+    this.track(() => this.pitSessions.prune());
+    this.track(() => this.leaderboards.prune());
+  }
+
+  // Accounts whose saved name holds `text` (case-insensitive for ASCII), for the player search.
+  searchNames(text) {
+    const pattern = `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    return this.host.sql.all(`SELECT player FROM players WHERE name LIKE ? ESCAPE '\\' LIMIT 200`, pattern).map((r) => r.player);
+  }
+
+  limitLeaderboard(att) {
+    const now = this.host.now();
+    const address = ipGroup(att.ip);
+    const { leaderboardAll, leaderboardAccount, leaderboardAddress } = this.guards;
+    if (!leaderboardAll.allows('all', now) || !leaderboardAccount.allows(att.player, now) || !leaderboardAddress.allows(address, now)) {
+      this.diagnose('leaderboard_limited');
+      fail('limit', 'too many leaderboard requests');
+    }
+    leaderboardAll.take('all', now);
+    leaderboardAccount.take(att.player, now);
+    leaderboardAddress.take(address, now);
+  }
+
+  limitPitReport(att) {
+    const now = this.host.now();
+    const address = ipGroup(att.ip);
+    const { pitAll, pitAccount, pitAddress } = this.guards;
+    if (!pitAll.allows('all', now) || !pitAccount.allows(att.player, now) || !pitAddress.allows(address, now)) {
+      if (this.guards.rejects.take(`pit_report|${att.player}`, now)) this.track(() => this.pitTelemetry.noteRefused('rate_limited'));
+      fail('limit', 'too many reports');
+    }
+    pitAll.take('all', now);
+    pitAccount.take(att.player, now);
+    pitAddress.take(address, now);
+  }
+
+  // A leaderboard read that fails answers `unavailable` and never touches the rest of the lobby.
+  leaderboardRead(att, op, read) {
+    this.limitLeaderboard(att);
+    try {
+      return read();
+    } catch (error) {
+      if (error instanceof ProtocolError) throw error;
+      if (error?.code === 'bad_request') fail('bad_request', error.message);
+      this.noteLeaderboardError(op, error);
+      fail('unavailable');
+    }
+    return {};
+  }
+
+  leaderboardPart(op, read) {
+    try {
+      return read();
+    } catch (error) {
+      this.noteLeaderboardError(op, error);
+      return null;
+    }
+  }
+
+  noteLeaderboardError(op, error) {
+    this.host.log(`hub: ${op} error: ${error?.stack ?? error}`);
+    const message = String(error?.message ?? error).replace(/[^A-Za-z0-9 _.:-]/g, '').slice(0, 60);
+    this.track(() => this.pitTelemetry.noteHealth(`error:${op}:${message}`));
+  }
+
+  requireParticipation(att) {
+    if (!this.leaderboards.participating(att.player)) fail(NOT_PARTICIPATING, 'Leaderboard Participation is off');
+  }
+
+  // The header's and Community's counts. A part that cannot be read is left out, never shown as zero.
+  leaderboardSummary() {
+    const players = new Set(this.sockets().filter((s) => s.att.presence).map((s) => s.att.player));
+    const totals = this.leaderboardPart('leaderboards.summary.totals', () => this.leaderboards.totals());
+    const community = this.leaderboardPart('leaderboards.summary.community', () => this.pitTelemetry.community());
+    return { online_players: players.size, ranked_players: totals?.ranked_players, ranked_runs: totals?.ranked_runs,
+      pit_runs: community?.runs, trophies_shared: totals?.trophies_shared, clean_trophy_unlocks: totals?.clean_trophy_unlocks };
+  }
+
+  leaderboardsAdmin() {
+    const part = (name, read) => this.leaderboardPart(`admin.${name}`, read);
+    return { since: Number(this.meta('leaderboards_since')), community: part('community', () => this.pitTelemetry.community()),
+      health: part('health', () => this.pitTelemetry.health()), ranked: part('ranked', () => this.leaderboards.pitAdmin()),
+      sessions: part('sessions', () => this.pitSessions.admin()), trophies: part('trophies', () => this.leaderboards.trophyAdmin()) };
   }
 
   // An alarm that is already set for the same moment or earlier stays: it fires early at worst, and alarm() sets the next.
@@ -824,6 +939,7 @@ export class Hub {
     const inviteReason = reason === 'host_left' || reason === 'cancelled' ? reason : 'room_closed';
     for (const invite of this.host.sql.all('SELECT * FROM invites WHERE room = ?', room.id)) this.endInvite(invite, inviteReason);
     this.closeTelemetry(this.roomRow(room.id), reason);
+    this.track(() => this.pitSessions.roomGone(room.id));
     this.host.sql.run('DELETE FROM handles WHERE room = ?', room.id);
     this.host.sql.run('DELETE FROM room_seats WHERE room = ?', room.id);
     this.host.sql.run('DELETE FROM rooms WHERE id = ?', room.id);
@@ -848,6 +964,7 @@ export class Hub {
       return;
     }
     this.host.sql.run('DELETE FROM room_seats WHERE room = ? AND seat = ?', room.id, seat.seat);
+    this.track(() => this.pitSessions.seatGone(room.id, seat.player));
     this.forgetRelayRoom(room.id);
     if (seat.cid) {
       const s = this.socketByCid(seat.cid);
@@ -1153,7 +1270,9 @@ const HANDLERS = {
     }
     const wasOnline = hello.presence && this.presentSockets(hello.player).length > 0;
     Object.assign(att, { hello: true, player: hello.player, name: hello.name, presence: hello.presence, image: hello.image,
-      build: hello.build, version: hello.version, platform: hello.platform, relay: hello.relay, lobby: hello.lobby, room: null, seat: -1 });
+      build: hello.build, version: hello.version, platform: hello.platform, relay: hello.relay, lobby: hello.lobby, room: null, seat: -1,
+      lb_publish: hello.publish });
+    if (hello.participation !== null) this.track(() => this.leaderboards.setParticipation(hello.player, hello.participation, now));
     if (newSession) this.track(() => this.metrics.session(att));
     else if (hello.presence) this.diagnose('hello_reconnect_deduped');
     if (hello.presence) this.track(() => this.metrics.playerSeen(this.playerKey(hello.player)));
@@ -1552,6 +1671,104 @@ const HANDLERS = {
     att.localRace = null;
     this.track(() => this.metrics.raceCompleted({ ...race, durationMs, places: parsed.places }));
     return {};
+  },
+
+  // The host's native Pit run started with the guest seated: the lobby, not the result, records who plays it. The guest's
+  // consent is the one its own hello carried; a run id binds once.
+  'pit.bind'(att, msg) {
+    const { room, seat } = this.mySeat(att, msg);
+    if (seat.seat !== 0) fail('not_host');
+    const guest = this.seatRows(room.id).find((s) => s.seat !== 0 && s.cid !== null);
+    if (!guest) fail('no_guest');
+    const now = this.host.now();
+    if (!this.guards.pitBind.take(att.player, now)) fail('limit', 'too many runs');
+    const guestAtt = this.socketByCid(guest.cid)?.att;
+    const result = this.pitSessions.bind({ run: msg.run, room: room.id, host: att.player, guest: guest.player,
+      guestPublish: guestAtt?.lb_publish === true });
+    if (result === 'bad_run') fail('bad_request', 'run expected');
+    return { bound: result === 'bound' };
+  },
+
+  // The host's end of a bound run while its room exists; the guest still seated then is the lobby's own observation.
+  'pit.close'(att, msg) {
+    const { room, seat } = this.mySeat(att, msg);
+    if (seat.seat !== 0) fail('not_host');
+    if (typeof msg.run !== 'string') fail('bad_request', 'run expected');
+    const guestSeated = this.seatRows(room.id).some((s) => s.seat !== 0 && s.cid !== null);
+    return { state: this.pitSessions.close({ run: msg.run, host: att.player, outcome: msg.outcome, guestSeated }) };
+  },
+
+  // Pit runs and trophies published for the Leaderboards (pit_telemetry.js), on any signed-in socket, presence or not.
+  'pit.report'(att, msg) {
+    if (!Array.isArray(msg.events) || msg.events.length < 1 || msg.events.length > PIT_REPORT_MAX) fail('bad_request', 'events expected');
+    this.limitPitReport(att);
+    try {
+      return { results: this.pitTelemetry.report(att.player, msg.events) };
+    } catch (error) {
+      if (error instanceof ProtocolError) throw error;
+      this.noteLeaderboardError('pit.report', error);
+      fail('unavailable');
+    }
+    return {};
+  },
+
+  'leaderboards.summary'(att) {
+    return this.leaderboardRead(att, 'leaderboards.summary', () => ({ ...this.leaderboardSummary(),
+      since: Number(this.meta('leaderboards_since')), updated: this.host.now() }));
+  },
+
+  'leaderboards.rankings'(att, msg) {
+    return this.leaderboardRead(att, 'leaderboards.rankings', () => {
+      this.requireParticipation(att);
+      return this.leaderboards.rankings(att.player, msg);
+    });
+  },
+
+  'leaderboards.participation'(att, msg) {
+    if (typeof msg.visible !== 'boolean') fail('bad_request', 'visible expected');
+    this.limitLeaderboard(att);
+    this.leaderboards.setParticipation(att.player, msg.visible, this.host.now());
+    return { visible: this.leaderboards.participating(att.player) };
+  },
+
+  // The player's whole trophy collection (trophy_collection.js), merged into what the account already shared.
+  'leaderboards.collection'(att, msg) {
+    return this.leaderboardRead(att, 'leaderboards.collection', () => {
+      this.requireParticipation(att);
+      if (typeof msg.np !== 'string' || !TROPHY_SET.test(msg.np)) fail('bad_request', 'np expected');
+      try {
+        return this.host.sql.transaction
+          ? this.host.sql.transaction(() => this.leaderboards.syncCollection(att.player, msg.np, msg, this.host.now()))
+          : this.leaderboards.syncCollection(att.player, msg.np, msg, this.host.now());
+      } catch (error) {
+        if (error?.code === 'bad_request') this.track(() => this.pitTelemetry.noteRefused(`trophy_sync_${error.message}`));
+        throw error;
+      }
+    });
+  },
+
+  'leaderboards.community'(att) {
+    return this.leaderboardRead(att, 'leaderboards.community', () => ({ ...this.leaderboardSummary(),
+      pit: this.leaderboardPart('leaderboards.community.pit', () => this.pitTelemetry.community()),
+      since: Number(this.meta('leaderboards_since')), updated: this.host.now() }));
+  },
+
+  'leaderboards.trophies'(att, msg) {
+    return this.leaderboardRead(att, 'leaderboards.trophies', () => {
+      this.requireParticipation(att);
+      return { ...this.leaderboards.trophies(msg.np), since: Number(this.meta('leaderboards_since')), updated: this.host.now() };
+    });
+  },
+
+  // The caller's own records; visible to the caller whatever its Participation.
+  'leaderboards.me'(att, msg) {
+    return this.leaderboardRead(att, 'leaderboards.me', () => {
+      if (msg.np !== undefined && msg.np !== null && (typeof msg.np !== 'string' || !TROPHY_SET.test(msg.np))) {
+        fail('bad_request', 'np expected');
+      }
+      return { ...this.leaderboards.mine(att.player, msg.np ?? null), since: Number(this.meta('leaderboards_since')),
+        updated: this.host.now() };
+    });
   },
 
   // Retakes the caller's own held seat after a lost connection; nobody else's.

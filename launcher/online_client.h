@@ -33,6 +33,8 @@ public:
         bool testing = false;
         std::optional<online::ConnectionReport> test;
         int tests_finished = 0;
+        int leaderboards = 0;  // the service's Leaderboards format; 0 for a service without them
+        std::string account;   // this player's friend code once signed in
     };
 
     explicit OnlineClient(std::filesystem::path user_dir);
@@ -50,6 +52,9 @@ public:
     void RefreshLobby(double now);
     void RefreshRooms(double) {}
     bool TestConnection();
+    // A request of the Leaderboards page: `fields` are the body's JSON members without braces. 0 when not signed in.
+    int Call(const std::string& op, const std::string& fields);
+    std::vector<online::OnlineService::CallReply> TakeReplies();
     bool LobbyRefreshing() const { return false; }
     void WatchLobby(double) {}
 

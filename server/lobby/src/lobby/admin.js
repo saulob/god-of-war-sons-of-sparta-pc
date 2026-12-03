@@ -27,6 +27,7 @@ export function internalMetricsRoute(request) {
   if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') return null;
   const url = new URL(request.url);
   if (url.pathname === '/metrics/summary') return { kind: 'summary' };
+  if (url.pathname === '/metrics/leaderboards') return { kind: 'leaderboards' };
   if (url.pathname === '/metrics/history') {
     const days = historyDays(url.searchParams);
     const recent = recentLimit(url.searchParams);

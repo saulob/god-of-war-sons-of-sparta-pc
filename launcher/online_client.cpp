@@ -92,13 +92,13 @@ LobbyRelation RelationOf(const std::string& account, const OnlineClient::State& 
 OnlineClient::OnlineClient(std::filesystem::path user_dir) : user_dir_(std::move(user_dir)) {}
 
 OnlineClient::~OnlineClient() {
-    if (service_) service_->Apply({false, name_, false});
+    if (service_) service_->Apply({false, name_, false, false, std::nullopt});
 }
 
 void OnlineClient::Update(bool on, const OnlineConfig& config, const std::string&, const std::string& build, double now) {
     if (!on) {
         if (service_) {
-            service_->Apply({false, name_, false});
+            service_->Apply({false, name_, false, false, std::nullopt});
             service_.reset();
         }
         const int finished = state_.tests_finished;
@@ -120,7 +120,7 @@ void OnlineClient::Update(bool on, const OnlineConfig& config, const std::string
     const bool network_changed = config.lobby != service_config_.lobby || config.stun != service_config_.stun ||
                                  config.upnp != service_config_.upnp || config.udp_port != service_config_.udp_port;
     if (!service_ || (!state_.testing && (network_changed || build != build_ || (config.name != name_ && name_settled)))) {
-        if (service_) service_->Apply({false, name_, false});
+        if (service_) service_->Apply({false, name_, false, false, std::nullopt});
         service_.reset();
         online::ServiceConfig service_config;
         service_config.url = config.lobby;
@@ -139,7 +139,8 @@ void OnlineClient::Update(bool on, const OnlineConfig& config, const std::string
         name_ = config.name;
         build_ = build;
     }
-    service_->Apply({true, config.name == name_ || name_settled ? config.name : name_, config.lobby_visible});
+    service_->Apply({true, config.name == name_ || name_settled ? config.name : name_, config.lobby_visible,
+                     config.leaderboard_publish, config.leaderboard_participation});
     service_->Update(now);
 
     const online::Snapshot snapshot = service_->snapshot();
@@ -166,6 +167,9 @@ void OnlineClient::Update(bool on, const OnlineConfig& config, const std::string
     state_.lobby_fetched = snapshot.lobby_fetched;
     state_.lobby_updated_at = now;
     state_.lobby_problem = snapshot.connection == online::Connection::kError ? "The Lobby is not available right now." : "";
+    const online::ServiceCapabilities capabilities = service_->Capabilities();
+    state_.leaderboards = snapshot.connection == online::Connection::kOnline ? capabilities.leaderboards : 0;
+    state_.account = snapshot.friend_code;
     state_.testing = snapshot.testing;
     if (snapshot.tests_finished > service_tests_finished_) {
         service_tests_finished_ = snapshot.tests_finished;
@@ -232,6 +236,14 @@ void OnlineClient::DeclineFromLobby(const std::string& player) {
 
 void OnlineClient::RefreshLobby(double) {
     if (service_) service_->RefreshLobbyNow();
+}
+
+int OnlineClient::Call(const std::string& op, const std::string& fields) {
+    return service_ ? service_->Call(op, fields) : 0;
+}
+
+std::vector<online::OnlineService::CallReply> OnlineClient::TakeReplies() {
+    return service_ ? service_->TakeCallReplies() : std::vector<online::OnlineService::CallReply>{};
 }
 
 bool OnlineClient::TestConnection() {

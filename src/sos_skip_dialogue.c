@@ -137,6 +137,9 @@ static struct {
 
 enum { LineActive = 1, Requested = 2, MailboxStep = 4, TimeoutMs = 3000, RecentMs = 1000 };
 static const double scene_speed = 10.0, minimum_duration = 15.0;
+static atomic_uint skips_used;
+
+unsigned sos_skip_dialogue_uses(void) { return atomic_load(&skips_used); }
 static atomic_uint_fast64_t mailbox;
 static atomic_bool input_blocked;
 static atomic_uint input_focus;
@@ -449,6 +452,7 @@ static void advance_scene(Playback playback, uintptr_t controller, Line source, 
         printf("Cutscene Fast Forward: rejected (requested=10x, readback=%.3gx)\n", applied);
         return;
     }
+    atomic_fetch_add(&skips_used, 1u);
     *scene = (Acceleration){
         .playback = playback, .controller = controller, .conversation = source.conversation, .entry = source.entry,
         .deadline = now + TimeoutMs, .pending = 1, .original_speed = original,
@@ -653,6 +657,7 @@ static void complete_advance(const SosCheatContext *context, uint64_t now) {
         if (!manual.invalidated) printf("Skip Dialogue: request rejected (game ignored continue)\n");
         return;
     }
+    atomic_fetch_add(&skips_used, 1u);
     printf("Skip Dialogue: spoken line skipped (waitForContinue=%d)\n", manual.waited);
     if (manual.invalidated) return;
     if (manual.rejected) {

@@ -120,6 +120,12 @@ set(SOS_RUNTIME_SOURCES
     src/dcp_mouse.c
     src/runtime_online.cpp
     src/sos_pit_online.cpp
+    src/sos_pit_stats.cpp
+    src/pit_telemetry.c
+    src/pit_telemetry_sender.cpp
+    src/pit_telemetry_service.cpp
+    src/pit_history.cpp
+    src/runtime_integrity.c
     src/runtime_json.cpp
     src/isa_emulate.c
     src/cpu_compat.c)

@@ -56,6 +56,7 @@ export class SOSLobby extends DurableObject {
           run: (query, ...args) => {
             sql.exec(query, ...args);
           },
+          transaction: (work) => ctx.storage.transactionSync(work),
         },
         sockets: () => ctx.getWebSockets().map((ws) => new WorkerConn(ws)),
         now: () => Date.now(),
@@ -70,6 +71,7 @@ export class SOSLobby extends DurableObject {
     const metrics = internalMetricsRoute(request);
     if (metrics?.kind === 'summary') return Response.json(this.hub.metricsSummary());
     if (metrics?.kind === 'history') return Response.json(this.hub.metricsHistory(metrics.days, metrics.recent));
+    if (metrics?.kind === 'leaderboards') return Response.json(this.hub.leaderboardsAdmin());
     if (metrics) return new Response('Bad request', { status: 400 });
     this.hub.edgeLimited(limitedCount(request.headers));
     const first = this.hub.admit(request.headers.get('CF-Connecting-IP') ?? '', request.headers.get(COUNTRY_HEADER));
@@ -85,7 +87,7 @@ export class SOSLobby extends DurableObject {
       this.hub.relay(new WorkerConn(ws), new Uint8Array(message));
       return;
     }
-    if (typeof message !== 'string' || message.length > LIMITS.frameBytes) {
+    if (typeof message !== 'string' || message.length > LIMITS.reportBytes) {
       ws.close(1009, 'text frames up to the size limit only');
       return;
     }

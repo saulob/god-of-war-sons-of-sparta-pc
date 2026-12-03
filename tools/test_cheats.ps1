@@ -56,7 +56,7 @@ function Get-ContractFailures([hashtable]$Text) {
     }
     if ($page -match 'ui\.(Toggle|Combo)\(|Blood Orbs|Upgrade Materials') { $failures.Add('the item actions are not saved launcher settings') }
     if ($launcher -notmatch 'CheatsMenuHelp\(Tr\(cheats::kLauncherHelp\), menu_key\)') { $failures.Add('the Cheats page names the saved Cheats menu key') }
-    if ($Text['options'] -notmatch 'PageId::kGameplay,\s*PageId::kOnline,\s*PageId::kCheats,') { $failures.Add('the Cheats page follows Gameplay in the sidebar') }
+    if ($Text['options'] -notmatch 'PageId::kGameplay,\s*PageId::kOnline,\s*PageId::kLeaderboards,\s*PageId::kCheats,') { $failures.Add('the Cheats page follows Gameplay, Online and Leaderboards in the sidebar') }
     if ($Text['icons'] -notmatch '\{PageId::kCheats, "cheats\.svg"') { $failures.Add('the Cheats page has its sidebar icon') }
     $settings = $Text['settings']
     foreach ($i in 0..4) { if ($settings -notmatch "\{cheats::kToggles\[$i\]\.key, `"0`"\}") { $failures.Add("saved toggle $i defaults to Off") } }

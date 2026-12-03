@@ -38,6 +38,7 @@ public:
     }
     void Draw(trg::Ui& ui);
     const OnlineClient::State& state() const { return client_.state(); }
+    OnlineClient* client() { return &client_; }
 
 private:
     void RecordFinishedTest(LauncherSettings& settings);
@@ -59,6 +60,7 @@ private:
     void DrawLobbyHeader(trg::Ui& ui, const OnlineClient::State& state);
     void DrawLobbyList(trg::Ui& ui, const OnlineClient::State& state);
     void DrawLobbyPlayer(trg::Ui& ui, const LobbyPlayer& player);
+    void PersistChoices(LauncherSettings& settings);
 
     std::filesystem::path user_dir_;
     std::string build_;
@@ -72,8 +74,11 @@ private:
     std::optional<OnlineConfig> tested_config_;
     std::string last_test_diagnostic_;
     OnlineClient client_;
+    std::optional<bool> sent_participation_;
     OnlineTab tab_ = OnlineTab::kSettings;
     bool was_on_ = false;
+    // The online choices that could not be written, so a failed write is shown and not retried every frame.
+    std::string unsaved_choices_;
     bool pointed_ = false;
     double pointed_at_ = -1e9;
     char add_code_[16] = {};

@@ -25,6 +25,9 @@
 #include "sos_skip_dialogue.h"
 #include "sos_hermes_unlock.h"
 #include "sos_pit_unlock.h"
+#include "sos_pit_stats.h"
+#include "pit_telemetry.h"
+#include "runtime_integrity.h"
 #include "sos_reveal_full_map.h"
 #include "sos_reveal_map_points.h"
 #include "sos_exit_game.h"
@@ -1069,7 +1072,8 @@ int main(int argc, char **argv) {
         SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES + SOS_EXIT_GAME_STUB_BYTES + SOS_IMAGE_GLYPHS_STUB_BYTES +
         SOS_CHEAT_STUB_BYTES + point_stub_bytes + SOS_PIT_ONLINE_STUB_BYTES;
     const size_t dialogue_stub_bytes = skip_dialogue_wanted ? SOS_SKIP_DIALOGUE_STUB_BYTES : 0;
-    const size_t stub_area = round_page(dialogue_stub_offset + dialogue_stub_bytes);
+    const size_t stats_stub_offset = dialogue_stub_offset + dialogue_stub_bytes;
+    const size_t stub_area = round_page(stats_stub_offset + SOS_PIT_STATS_STUB_BYTES);
     char compat_key[64] = "";
     {
         SosGameBuild compat_build;
@@ -1412,6 +1416,14 @@ int main(int argc, char **argv) {
         if (online_hooks < 0) fail(online_message);
         printf("Pit Online: %s (%d hooks)\n", online_message, online_hooks);
     }
+    {
+        char stats_message[200] = "unavailable";
+        const int stats_hooks = sos_pit_stats_install(image, size, compat_key[0] ? compat_key : prompt_key,
+                                                      image + round_page(size) + stats_stub_offset, SOS_PIT_STATS_STUB_BYTES,
+                                                      stats_message, sizeof(stats_message));
+        if (stats_hooks < 0) fail(stats_message);
+        printf("Pit Statistics: %s (%d hooks)\n", stats_message, stats_hooks);
+    }
     const char *map_status = sos_reveal_full_map_apply(image, size, prompt_key, reveal_full_map_wanted);
     printf("Reveal Full Map: %s\n", map_status);
     if (reveal_full_map_wanted && strcmp(map_status, "enabled") == 0) {
@@ -1479,6 +1491,8 @@ int main(int argc, char **argv) {
         sos_startup_milestone("linked modules initialized");
     }
     runtime_cheats_start(settings_file);
+    runtime_integrity_start(user_dir, sos_pit_stats_in_pit);
+    pit_telemetry_service_start(settings_file, user_dir, compat_key[0] ? compat_key : prompt_key);
     sos_startup_phase("guest entry");
     start_stall_watchdog();
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);

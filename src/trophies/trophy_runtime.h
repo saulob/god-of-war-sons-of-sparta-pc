@@ -32,6 +32,13 @@ typedef struct {
 /* Takes the oldest notice in unlock order; 0 when there is none. */
 int trophy_runtime_take_notice(TrophyRuntimeNotice *out);
 
+/* Each trophy the game earned, after its progress was written (the automatic Platinum included). grade is the Grade
+ * value, 0 when the list is unreadable. Never called for a preview, loaded progress or a failed write. Must not block. */
+typedef void (*TrophyRuntimeUnlockListener)(const char *np_comm_id, int32_t id, int32_t grade);
+void trophy_runtime_set_unlock_listener(TrophyRuntimeUnlockListener listener);
+/* The configured set; 0 without one. trophies is 0 when the list is unreadable. */
+int trophy_runtime_set_info(char *np_comm_id, unsigned size, int32_t *trophies);
+
 /* While the gate answers non-zero (a guest watching the host's game) no trophy is unlocked. */
 void trophy_runtime_set_unlock_gate(int (*blocked)(void));
 

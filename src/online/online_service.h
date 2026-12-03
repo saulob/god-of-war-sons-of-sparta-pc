@@ -53,6 +53,9 @@ struct UserSettings {
   bool enabled = false;
   std::string name = kDefaultOnlineName;
   bool lobby_visible = false;
+  // Sent in the hello: results may be published (notice confirmed and Participation on), and Participation itself.
+  bool leaderboard_publish = false;
+  std::optional<bool> leaderboard_participation;
 };
 
 // An invite the service took: it holds a seat until it is answered.
@@ -187,6 +190,22 @@ class OnlineService {
   bool ReportRaceStart(const RaceStartFields& race);
   bool ReportRaceComplete(const RaceCompleteFields& race);
 
+  // A request of another page (Leaderboards): `fields` are JSON members without braces. Returns a ticket, 0 when not
+  // signed in. Its answer, raw, comes back through TakeCallReplies, never under the service lock.
+  struct CallReply {
+    int ticket = 0;
+    std::string code;
+    std::string text;
+  };
+  int Call(const std::string& op, const std::string& fields);
+  std::vector<CallReply> TakeCallReplies();
+
+  // The host's native Pit run with the guest seated: the service records who plays it. False when it cannot be told.
+  bool BindPitRun(const std::string& run);
+  bool ClosePitRun(const std::string& run, const std::string& outcome);
+  // The guest is seated and connected in this host's session.
+  bool HostingGuest() const;
+
   // Round trip to one peer, measured by the game's own traffic.
   void SetPeerRtt(int seat, std::optional<int> rtt_ms);
   // The peers whose path is decided, with where to send their datagrams.
@@ -203,7 +222,7 @@ class OnlineService {
   enum class Purpose {
     kHello, kFriends, kRequests, kAdd, kAccept, kDecline, kRemove, kLobbyPublish, kLobbyList, kRoomHost, kRoomUpdate,
     kRoomLeave, kRoomStart, kInviteSend, kInviteAccept, kInviteDecline, kEndpoint, kReady, kPick, kResume, kTransport,
-    kRace, kRoomReopen
+    kRace, kRoomReopen, kPit, kCall
   };
   struct Pending {
     Purpose purpose = Purpose::kHello;
@@ -292,6 +311,9 @@ class OnlineService {
   std::string greeted_name_;
   int next_seq_ = 1;
   std::map<int, Pending> pending_;
+  std::string last_text_;
+  std::vector<CallReply> call_replies_;
+  int next_ticket_ = 1;
 
   std::string friend_code_;
   bool fetched_ = false;

@@ -281,6 +281,11 @@ const char *runtime_file_user_dir(void);
 void runtime_savedata_configure(const char *title);
 uintptr_t runtime_savedata_resolve(const char *name);
 void runtime_savedata_report(void);
+/* A container was mounted (existed: it held a save before; path: its save folder) or is about to be committed by an unmount
+ * (path: the work copy about to replace it, called under the save lock). */
+enum { RUNTIME_SAVEDATA_MOUNTED, RUNTIME_SAVEDATA_WRITING };
+typedef void (*RuntimeSavedataObserver)(const char *title, const char *dir, int event, int existed, const char *path);
+void runtime_savedata_set_observer(RuntimeSavedataObserver observer);
 /* OrbisSaveDataParam (1328 bytes) of a save directory of the current title. */
 #define RUNTIME_SAVE_PARAM_SIZE 1328
 int runtime_savedata_param(int32_t user, const char *dir, void *param);

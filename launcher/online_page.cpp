@@ -9,6 +9,7 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "leaderboard_page.h"
 #include "localization/ui_text.h"
 #include "online/connection_test.h"
 #include "online_settings.h"
@@ -22,6 +23,8 @@ const char* kOnlineHelp =
     "Lets friends meet in The Pit over the internet. Players meet in the online service; the game itself runs directly "
     "between your PCs, or through the service's relay when they cannot reach each other.";
 const char* kOfflineHelp = "The game runs offline: the launcher and the game make no online connections.";
+const char* kParticipationHelp =
+    "Off hides your Leaderboard records and publishes nothing new; Online play and the Pit work as before.";
 const char* kRoomsHelp = "The Pit sessions are invitation-only; there are no public rooms.";
 const char* kNameHelp = "What other players see: up to 16 letters, digits, - or _.";
 const char* kFriendCodeHelp = "Share this code so another player can add you.";
@@ -117,6 +120,7 @@ OnlinePage::~OnlinePage() = default;
 
 void OnlinePage::Tick(LauncherSettings& settings, const std::string& build, double now) {
     build_ = build;
+    PersistChoices(settings);
     const OnlineConfig config = EffectiveOnlineConfig(settings);
     const bool on = config.enabled;
     if (on != was_on_) {
@@ -207,6 +211,25 @@ void OnlinePage::AcceptInvite(const SquadInvitation& invitation) {
     play_requested_ = true;
 }
 
+void OnlinePage::PersistChoices(LauncherSettings& settings) {
+    std::string pending;
+    for (const auto& [key, value] : settings.Unsaved({kOnlineEnabledKey, kLeaderboardParticipationKey, kLeaderboardsNoticeKey})) {
+        pending += key + "=" + value + ";";
+    }
+    if (pending.empty()) {
+        unsaved_choices_.clear();
+        return;
+    }
+    if (pending == unsaved_choices_) return;
+    if (PersistOnlineChoices(settings)) {
+        unsaved_choices_.clear();
+        std::printf("Online: saved %s\n", pending.c_str());
+    } else {
+        unsaved_choices_ = pending;
+        std::printf("Online: could not save %s\n", pending.c_str());
+    }
+}
+
 void OnlinePage::Draw(trg::Ui& ui) {
     const OnlinePlaySwitch online = ResolveOnlinePlay(ui.settings().GetBool(kOnlineEnabledKey, false));
     const OnlineClient::State& state = client_.state();
@@ -237,9 +260,25 @@ void OnlinePage::Draw(trg::Ui& ui) {
 void OnlinePage::DrawOnlinePlay(trg::Ui& ui, const OnlinePlaySwitch& online) {
     if (!online.locked) {
         ui.Toggle("Online play", online.on ? kOnlineHelp : kOfflineHelp, kOnlineEnabledKey, false);
-        return;
+    } else {
+        ui.Info("Online play", online.on ? "On" : "Off");
     }
-    ui.Info("Online play", online.on ? "On" : "Off");
+    if (!unsaved_choices_.empty()) {
+        ImGui::TextColored(ui.theme().warn_dot, "%s", Tr("Could not save this choice; it applies until the launcher closes."));
+    }
+    if (!online.on) return;
+    ui.Toggle("Leaderboard Participation", kParticipationHelp, kLeaderboardParticipationKey, true);
+    const bool participating = ui.settings().GetBool(kLeaderboardParticipationKey, true);
+    // The lobby learns a change at once; the next sign-in carries it too.
+    if (sent_participation_ != participating && client_.state().link == OnlineLink::kUp && client_.state().leaderboards >= 1) {
+        if (client_.Call("leaderboards.participation", participating ? "\"visible\":true" : "\"visible\":false")) {
+            sent_participation_ = participating;
+        }
+    }
+    if (participating && !LeaderboardsConfirmed(ui.settings())) {
+        ui.EndRows();
+        if (DrawLeaderboardsNotice(ui)) ui.settings().SetInt(kLeaderboardsNoticeKey, kLeaderboardsNoticeVersion);
+    }
 }
 
 void OnlinePage::DrawTabs(trg::Ui& ui, size_t friend_requests) {

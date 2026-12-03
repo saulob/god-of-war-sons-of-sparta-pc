@@ -62,6 +62,7 @@ const METHODS = { incident: ['GET', 'DELETE'], incident_status: ['POST'] };
 function adminApi(pathname) {
   if (pathname === '/admin/api/summary' || pathname === '/admin/multiplayer/api/summary') return { name: 'summary' };
   if (pathname === '/admin/api/history' || pathname === '/admin/multiplayer/api/history') return { name: 'history' };
+  if (pathname === '/admin/api/leaderboards') return { name: 'leaderboards' };
   if (pathname === INCIDENTS_PATH) return { name: 'incidents' };
   if (pathname.startsWith(`${INCIDENTS_PATH}/`)) {
     const [ticket, rest, ...more] = pathname.slice(INCIDENTS_PATH.length + 1).split('/');
@@ -114,6 +115,7 @@ export async function handleAdmin(request, env, store, log = () => {}) {
   try {
     if (api.name === 'summary') return json(await store.summary());
     if (api.name === 'history') return json(await store.history(days, recent));
+    if (api.name === 'leaderboards') return json(store.leaderboards ? await store.leaderboards() : { available: false });
     if (api.name === 'incidents') return json(await store.incidents());
     if (api.name === 'incident_status') return await saveIncidentStatus(request, api.ticket, store);
     if (request.method === 'DELETE') {

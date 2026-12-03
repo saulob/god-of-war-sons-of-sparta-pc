@@ -42,6 +42,8 @@
 #include "launcher_escape.h"
 #include "launcher_theme.h"
 #include "localization/ui_text.h"
+#include "integrity_badge.h"
+#include "leaderboard_page.h"
 #include "online_page.h"
 #include "online_settings.h"
 #include "options.h"
@@ -414,6 +416,21 @@ public:
         if (!InstallDir().empty()) install_folders.push_back(InstallDir());
         if (!paths_.app0.empty()) install_folders.push_back(paths_.app0);
         online_page_ = std::make_unique<OnlinePage>(UserDir());
+        leaderboard_page_ = std::make_unique<LeaderboardPage>(UserDir(), LeaderboardHooks{
+            [this]() -> OnlineClient* { return online_page_ ? online_page_->client() : nullptr; },
+            [this] {
+                if (!ConfirmLeaderboards(settings_)) std::printf("Leaderboards: could not save the confirmation\n");
+            },
+            [this] { GoToPage(PageId::kOnline); },
+            [this] { GoToPage(PageId::kTrophies); },
+            [this] {
+                settings_.SetBool(kLeaderboardParticipationKey, true);
+                if (!PersistOnlineChoices(settings_)) std::printf("Leaderboards: could not save participation\n");
+            },
+            [this] { return files_ == GameFileState::kValid ? paths_.app0 : std::filesystem::path(); },
+            [this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); },
+        });
+        SetIntegrityIconSource([this](const FileIconAsset& icon, int pixels) { return FileIconTexture(icon, pixels); });
         bug_report_page_ = std::make_unique<BugReportPage>(BugReportPage::Places{
             config_.logs_dir ? PathFromUtf8(config_.logs_dir) : std::filesystem::path(),
             config_.log_file ? PathFromUtf8(config_.log_file) : std::filesystem::path(),
@@ -473,6 +490,8 @@ public:
             }
         }
         launcher_.reset();
+        SetIntegrityIconSource({});
+        leaderboard_page_.reset();
         online_page_.reset();
         trophy_page_.reset();
         sos_startup_phase("launcher renderer teardown");
@@ -491,6 +510,7 @@ private:
         NormalizeGraphicsSettings();
         if (online_page_) {
             online_page_->Tick(settings_, OnlineBuildKey(), ImGui::GetTime());
+            if (leaderboard_page_) leaderboard_page_->Tick(settings_, ImGui::GetTime());
             KeepCheatsOffOnline();
             std::string pending_join;
             if (online_page_->TakePlayRequest(&pending_join) && !play_.starting()) {
@@ -830,6 +850,18 @@ private:
         return icon->second;
     }
 
+    ImTextureID FileIconTexture(const FileIconAsset& asset, int pixels) {
+        const std::string key = std::string(asset.file) + (asset.shapes ? std::string("#") + asset.shapes : std::string());
+        const auto [icon, is_new] = file_icons_.try_emplace({key, pixels});
+        if (is_new) {
+            const std::vector<uint8_t> rgba = RenderFileIcon(asset, pixels);
+            if (!rgba.empty()) {
+                icon->second = host_.CreateTexture(rgba.data(), pixels, pixels);
+            }
+        }
+        return icon->second;
+    }
+
     trg::Page MakePage(PageId page) {
         const std::string name(PageName(page));
         switch (page) {
@@ -848,6 +880,9 @@ private:
         case PageId::kOnline:
             return {name, "Friends, invitations and the two-player Pit over the internet.",
                     [this](trg::Ui& ui) { if (online_page_) online_page_->Draw(ui); }, nullptr, nullptr};
+        case PageId::kLeaderboards:
+            return {name, "The Pit rankings, trophies, community statistics and your records.",
+                    [this](trg::Ui& ui) { if (leaderboard_page_) leaderboard_page_->Draw(ui); }, nullptr, nullptr};
         case PageId::kCheats:
             return {name, "Optional gameplay modifiers, all Off by default.", [this](trg::Ui& ui) { PageCheats(ui); },
                     nullptr, nullptr};
@@ -1373,6 +1408,11 @@ private:
         }
     }
 
+    void GoToPage(PageId page) {
+        const auto at = std::find(std::begin(kPageOrder), std::end(kPageOrder), page);
+        if (launcher_ && at != std::end(kPageOrder)) launcher_->GoToPage(static_cast<int>(at - std::begin(kPageOrder)));
+    }
+
     std::filesystem::path UserDir() const { return PathFromUtf8(config_.user_dir ? config_.user_dir : "user"); }
 
     void PageTrophies(trg::Ui& ui) {
@@ -1475,6 +1515,7 @@ private:
     int header_art_height_ = 0;
     float header_art_aspect_ = kHeaderArtAspect;
     std::map<std::pair<PageId, int>, ImTextureID> page_icons_;
+    std::map<std::pair<std::string, int>, ImTextureID> file_icons_;
     std::vector<Display> displays_;
     std::vector<std::string> gpu_names_;
     GraphicsCards cards_;
@@ -1483,6 +1524,7 @@ private:
     std::unique_ptr<trg::update::UpdateController> updater_;
     std::unique_ptr<TrophyPage> trophy_page_;
     std::unique_ptr<OnlinePage> online_page_;
+    std::unique_ptr<LeaderboardPage> leaderboard_page_;
     std::unique_ptr<BugReportPage> bug_report_page_;
     std::string os_text_;
     PlayGate play_;
