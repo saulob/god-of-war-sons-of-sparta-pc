@@ -47,3 +47,13 @@ eboot.bin
 /gpu/third_party/magic_enum/
 /gpu/third_party/miniz/
 /gpu/third_party/xbyak/
+
+# Local AI agent instructions
+/AGENTS.md
+/AGENTS.override.md
+/CLAUDE.md
+/CLAUDE.local.md
+/GEMINI.md
+/.github/copilot-instructions.md
+/.agents/rules/general.md
+/.ai-instructions/
