@@ -88,6 +88,19 @@ void runtime_thread_note_wait(const char *point, uintptr_t object);
 void runtime_thread_diag_dump(void);
 void runtime_sema_diag_dump(void);
 void runtime_signal_diag_dump(void);
+/* DEBUG_SAULO: a thread in a tracked wait for at least min_ms, with the stack words above the wait copied. */
+typedef struct {
+    char name[32];
+    const char *point;
+    uintptr_t object;
+    uint64_t waited_ms;
+    uintptr_t stack_address;
+    size_t stack_words;
+} RuntimeWaitingThread;
+size_t runtime_thread_waiting(RuntimeWaitingThread *rows, size_t max_rows, uint64_t min_ms, uintptr_t *words,
+                              size_t words_per_row);
+int runtime_thread_note_fault_begin(uintptr_t rip, uintptr_t rsp);
+void runtime_thread_note_fault_end(int began);
 /* Where the red-zone analysis is kept between runs (none: always analyzed). */
 void runtime_redzone_set_cache(const char *directory);
 /* Guest bytes whose value may differ between runs of the same build (relocated addresses, the TCB slot, option

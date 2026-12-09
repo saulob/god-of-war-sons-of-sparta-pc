@@ -116,6 +116,7 @@ set(SOS_RUNTIME_SOURCES
     src/runtime_cheats.cpp
     src/runtime_module.c
     src/runtime_history.c
+    src/runtime_stall.c
     src/dcp_keys.c
     src/dcp_mouse.c
     src/runtime_online.cpp

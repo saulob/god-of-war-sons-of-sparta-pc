@@ -98,6 +98,7 @@ void Liverpool::ProcessCommands() {
             command_queue.pop();
             --num_commands;
         }
+        DcpFaultWatch::NoteCommandTaken(); // DEBUG_SAULO: SOS-8RNBA6
         // dcp: commands touch the caches and record: the draw recording thread must be done first,
         // including for commands queued after any earlier check.
         if (rasterizer) {

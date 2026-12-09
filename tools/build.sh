@@ -174,6 +174,18 @@ run_suite "save-backup" bash -c "
     SOS_TEST_SAVE_DIR='$tmp/save_backup_user' '$tmp/save_backup_tests'
 "
 
+# SOS-8RNBA6 (DEBUG_SAULO, temporary): frame stall report logic; the thread-layer half is Windows-only in tools/test.ps1.
+run_suite "frame-stall" bash -c "
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -pthread -I'$root/src' \
+        '$root/tests/stall_report_tests.c' '$root/src/runtime_stall.c' -o '$tmp/stall_report_tests' &&
+    '$tmp/stall_report_tests'
+"
+run_suite "map-screenshots" bash -c "
+    '$CXX' -std=c++20 -Wall -Wextra -Werror -O1 -pthread -I'$root/gpu/shim' -DSOS_SOURCE_DIR=$root \
+        '$root/tests/map_screenshots_tests.cpp' -o '$tmp/map_screenshots_tests' &&
+    '$tmp/map_screenshots_tests'
+"
+
 # 11. Launcher headless unit tests (linked against real built sos_launcher_core)
 run_suite "launcher-core" bash -c "
     '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -c '$root/src/sos_hermes_unlock.c' -o '$tmp/sos_hermes_unlock.o' &&

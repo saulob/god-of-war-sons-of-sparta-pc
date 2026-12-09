@@ -18,6 +18,7 @@
 #include "startup_profile.h"
 #include "game_build.h"
 #include "dcpgpu.h"
+#include "runtime_stall.h"
 #include "sos_launcher.h"
 #include "skip_intro.h"
 #include "sos_skip_intro.h"
@@ -305,7 +306,11 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
             runtime_memory_commit_fault(fault_address, (int)record->ExceptionInformation[0]))
             return EXCEPTION_CONTINUE_EXECUTION;
         const int64_t cost = sos_cost_begin();
-        if (gpu_enabled && dcpgpu_handle_fault(info, (void *)record->ExceptionInformation[1])) {
+        const int fault_wait = gpu_enabled && runtime_thread_note_fault_begin((uintptr_t)info->ContextRecord->Rip,
+                                                                               (uintptr_t)info->ContextRecord->Rsp);
+        const int gpu_fault = gpu_enabled && dcpgpu_handle_fault(info, (void *)record->ExceptionInformation[1]);
+        runtime_thread_note_fault_end(fault_wait);
+        if (gpu_fault) {
             sos_cost_end(SOS_COST_GPU_FAULT, cost, 1);
             runtime_redzone_after_fault(info->ContextRecord);
             return EXCEPTION_CONTINUE_EXECUTION;
@@ -381,7 +386,13 @@ static void posix_fault_handler(int sig, siginfo_t *si, void *uc_void) {
         const uintptr_t fault_address = (uintptr_t)si->si_addr;
         if (runtime_memory_wait_carve(fault_address)) return;
         const int64_t cost = sos_cost_begin();
-        if (gpu_enabled && dcpgpu_handle_fault(uc_void, si->si_addr)) {
+        const ucontext_t *context = (const ucontext_t *)uc_void;
+        const int fault_wait = gpu_enabled && context &&
+            runtime_thread_note_fault_begin((uintptr_t)context->uc_mcontext.gregs[REG_RIP],
+                                            (uintptr_t)context->uc_mcontext.gregs[REG_RSP]);
+        const int gpu_fault = gpu_enabled && dcpgpu_handle_fault(uc_void, si->si_addr);
+        runtime_thread_note_fault_end(fault_wait);
+        if (gpu_fault) {
             sos_cost_end(SOS_COST_GPU_FAULT, cost, 1);
             return;
         }
@@ -1506,6 +1517,7 @@ int main(int argc, char **argv) {
     pit_telemetry_service_start(settings_file, user_dir, compat_key[0] ? compat_key : prompt_key);
     sos_startup_phase("guest entry");
     start_stall_watchdog();
+    runtime_stall_watch_start();
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);
     printf("Runtime: Unity bootstrap entered\n");
     sos_startup_milestone("Unity bootstrap entered");
