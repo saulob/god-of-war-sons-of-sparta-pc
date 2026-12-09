@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -158,6 +159,105 @@ void ConcurrentWaiters() {
           "concurrent command waits balance to none");
 }
 
+QueueWaitInfo FlipLabel() {
+    return {0, 0x10a0001000ull, true, true, 1, 0xffffffffu, 3};
+}
+
+// SOS-76NZYH: a stall where guest threads wait for GPU idle must show what the GPU queue itself waits for.
+void QueueWaits() {
+    State state;
+    Check(!Has(Describe(state, 5000), "queue"), "no queue wait is reported while no queue waits");
+    {
+        QueueWaitScope flip{GraphicsQueue, FlipLabel(), 0, state};
+        state.queue_waits[GraphicsQueue].since = 1000;
+        const auto text = Describe(state, 4500);
+        Check(Has(text, "; graphics queue 0 waits 3500 ms on memory 0x10a0001000 (flip label): value 0x0 & 0xffffffff == 0x1"),
+              "a graphics flip label wait is reported with its label, value and test");
+        flip.Saw(7);
+        Check(Has(Describe(state, 4500), "value 0x7 &"), "the latest value the queue read is reported");
+        {
+            QueueWaitScope compute{ComputeQueue, {3, 0x2c40, false, false, 0x10, 0xff, 5}, 2, state};
+            const auto both = Describe(state, NowMs());
+            Check(Has(both, "; graphics queue 0 waits") && Has(both, "; compute queue 3 waits") &&
+                      Has(both, "on register 0x2c40: value 0x2 & 0xff >= 0x10"),
+                  "graphics and compute waits are reported together");
+        }
+        Check(!Has(Describe(state, 4500), "compute queue"), "a finished compute wait leaves the report");
+        {
+            QueueWaitScope later{GraphicsQueue, {0, 0x5000, true, false, 2, 1, 4}, 9, state};
+            flip.Saw(8);
+            Check(Has(Describe(state, NowMs()), "on memory 0x5000: value 0x9 & 0x1 != 0x2"),
+                  "a later wait of the same queue kind replaces the earlier one, which cannot overwrite it");
+        }
+        Check(!Has(Describe(state, NowMs()), "graphics queue"), "the latest owner clears the slot when it ends");
+    }
+    {
+        std::optional<QueueWaitScope> first;
+        first.emplace(GraphicsQueue, FlipLabel(), 0, state);
+        QueueWaitScope second{GraphicsQueue, {0, 0x6000, true, false, 1, 1, 3}, 0, state};
+        first.reset();
+        Check(Has(Describe(state, NowMs()), "on memory 0x6000"), "an earlier wait that ends does not clear a later one");
+    }
+    {
+        QueueWaitScope first{GraphicsQueue, FlipLabel(), 0, state};
+        { QueueWaitScope second{GraphicsQueue, {0, 0x6000, true, false, 1, 1, 3}, 0, state}; }
+        Check(!Has(Describe(state, NowMs()), "graphics queue"), "an earlier wait that lost its slot does not bring it back");
+    }
+    Check(!Has(Describe(state, NowMs()), "queue"), "every finished wait leaves the report");
+
+    char small[48];
+    QueueWaitScope wait{ComputeQueue, {1, 0x10, true, false, 1, 1, 3}, 0, state};
+    DcpFaultWatch::Describe(state, NowMs(), small, sizeof(small));
+    Check(std::string(small).size() < sizeof(small), "a queue wait never overruns a small buffer");
+}
+
+// A GPU queue polls a label a CPU thread writes later; the report read meanwhile shows the wait, and nothing once met.
+void LiveQueueWait() {
+    State state;
+    std::atomic<std::uint32_t> label{0};
+    std::atomic<bool> waiting{false};
+    std::thread gpu([&] {
+        std::optional<QueueWaitScope> noted;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (label.load() != 1 && std::chrono::steady_clock::now() < deadline) {
+            if (!noted) {
+                noted.emplace(GraphicsQueue, QueueWaitInfo{0, 0x7000, true, false, 1, 0xffffffffu, 3}, label.load(), state);
+            } else {
+                noted->Saw(label.load());
+            }
+            waiting = true;
+            std::this_thread::yield();
+        }
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!waiting.load() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    const auto during = Describe(state, NowMs() + 3000);
+    Check(Has(during, "; graphics queue 0 waits") && Has(during, "on memory 0x7000: value 0x0 & 0xffffffff == 0x1"),
+          "a queue polling a label no one wrote is reported while it polls");
+    label = 1;
+    gpu.join();
+    Check(!Has(Describe(state, NowMs() + 3000), "queue"), "the wait leaves the report once the label is written");
+}
+
+void QueueWaitWiring() {
+    const auto live = Source("gpu/shadps4/video_core/amdgpu/liverpool.cpp");
+    const auto gfx = Between(live, "case PM4ItOpcode::WaitRegMem: {", "case PM4ItOpcode::IndirectBuffer:");
+    Check(Before(gfx, "NoteQueueWait(noted, *wait_reg_mem, regs.reg_array, DcpFaultWatch::GraphicsQueue,\n"
+                      "                                      GfxQueueId, true);",
+                 "vo_port->WaitVoLabel("),
+          "a graphics queue waiting for a flip label is noted before it sleeps");
+    const auto loop = Between(gfx, "while (!wait_reg_mem->Test(regs.reg_array)) {", "break;");
+    Check(Before(loop, "NoteQueueWait(", "YIELD_GFX();"), "a graphics queue spinning on WAIT_REG_MEM is noted");
+    const auto compute = Between(live, "Liverpool::Task Liverpool::ProcessCompute(", "case PM4ItOpcode::ReleaseMem:");
+    const auto asc = Between(compute, "case PM4ItOpcode::WaitRegMem: {", "break;");
+    Check(Before(asc, "NoteQueueWait(noted, *wait_reg_mem, regs.reg_array, DcpFaultWatch::ComputeQueue, vqid + 1, false);",
+                 "YIELD_ASC(vqid);"),
+          "a compute queue spinning on WAIT_REG_MEM is noted");
+    const auto watch = Source("gpu/shim/common/fault_watch.h");
+    Check(Has(Between(watch, "inline void Describe(", "} // namespace DcpFaultWatch"), "DescribeQueueWaits(state, now,"),
+          "the stall report's watch line carries the queue waits");
+}
+
 // The product tracks guest writes with signals on the faulting thread (SignalImpl) on Windows and Linux. The
 // userfaultfd variant serves every fault on one thread and would send the GPU command thread's own faults to it
 // as a command: it must stay unused until that is resolved.
@@ -235,6 +335,9 @@ int main() {
     SmallBuffer();
     LiveQueue();
     ConcurrentWaiters();
+    QueueWaits();
+    LiveQueueWait();
+    QueueWaitWiring();
     FaultPath();
     WatchWiring();
     PhotoReadbackPath();

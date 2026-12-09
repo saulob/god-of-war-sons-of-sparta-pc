@@ -183,7 +183,11 @@ run_suite "frame-stall" bash -c "
 run_suite "map-screenshots" bash -c "
     '$CXX' -std=c++20 -Wall -Wextra -Werror -O1 -pthread -I'$root/gpu/shim' -DSOS_SOURCE_DIR=$root \
         '$root/tests/map_screenshots_tests.cpp' -o '$tmp/map_screenshots_tests' &&
-    '$tmp/map_screenshots_tests'
+    '$tmp/map_screenshots_tests' &&
+    mkdir -p '$tmp/screenshot_save_user' &&
+    '$CC' -std=gnu11 -Wall -Wextra -O1 -pthread -I'$root/src' \
+        '$root/tests/screenshot_save_tests.c' '$root/src/runtime_savedata.c' -o '$tmp/screenshot_save_tests' &&
+    SOS_TEST_SAVE_DIR='$tmp/screenshot_save_user' '$tmp/screenshot_save_tests'
 "
 
 # 11. Launcher headless unit tests (linked against real built sos_launcher_core)
