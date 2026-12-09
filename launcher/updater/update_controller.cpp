@@ -95,14 +95,22 @@ void Log(const UpdateConfig& config, std::string_view text) {
   }
 }
 
-void CleanupStaleWorkspaces() {
+struct SweepResult {
+  size_t scanned = 0;
+  size_t removed = 0;
+};
+
+SweepResult SweepStaleWorkspaces(const UpdateConfig& config, const std::function<bool()>& cancelled) {
+  SweepResult result;
   std::error_code ec;
-  const std::filesystem::path root = std::filesystem::temp_directory_path(ec);
+  const std::filesystem::path root =
+      config.stale_workspace_root ? *config.stale_workspace_root : std::filesystem::temp_directory_path(ec);
   if (ec || root.empty()) {
-    return;
+    return result;
   }
   const auto cutoff = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24);
-  for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+  for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end && !cancelled(); it.increment(ec)) {
+    ++result.scanned;
     const std::string name = Utf8Path(it->path().filename());
     if (name.rfind("trg-update-", 0) != 0) {
       continue;
@@ -119,10 +127,31 @@ void CleanupStaleWorkspaces() {
     }
     if (modified < cutoff) {
       std::filesystem::remove_all(it->path(), ec);
+      ++result.removed;
       ec.clear();
     }
   }
+  return result;
 }
+
+// Housekeeping runs after the check so that neither the window nor the answer waits for the temporary folder.
+class StaleWorkspaceSweep {
+public:
+  StaleWorkspaceSweep(const UpdateConfig& config, trg::Task& task) : config_(config), task_(task) {}
+  StaleWorkspaceSweep(const StaleWorkspaceSweep&) = delete;
+  StaleWorkspaceSweep& operator=(const StaleWorkspaceSweep&) = delete;
+  ~StaleWorkspaceSweep() {
+    const auto begin = std::chrono::steady_clock::now();
+    const SweepResult result = SweepStaleWorkspaces(config_, [this] { return task_.cancelled(); });
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin);
+    Log(config_, "temporary folder swept: entries=" + std::to_string(result.scanned) +
+                     " removed=" + std::to_string(result.removed) + " duration_ms=" + std::to_string(elapsed.count()));
+  }
+
+private:
+  const UpdateConfig& config_;
+  trg::Task& task_;
+};
 
 std::string DownloadExtension(const std::string& asset_name) {
   const size_t dot = asset_name.rfind('.');
@@ -148,7 +177,6 @@ UpdateController::WorkspaceCleanup::~WorkspaceCleanup() {
 }
 
 UpdateController::UpdateController(UpdateConfig config) : config_(std::move(config)) {
-  CleanupStaleWorkspaces();
   snapshot_.current_version = config_.current_version;
   snapshot_.install_supported = config_.install_supported;
   snapshot_.install_unsupported_reason = config_.install_unsupported_reason;
@@ -191,6 +219,7 @@ void UpdateController::StartCheck(bool manual) {
   const SemanticVersion current = *current_version_;
   const std::shared_ptr<CheckOutcome> outcome = check_outcome_;
   const bool started = task_.Start("Checking for updates...", [config, current, outcome](trg::Task& task) {
+    const StaleWorkspaceSweep sweep(config, task);
     std::string json;
     std::string error;
     if (config.release_json_override) {

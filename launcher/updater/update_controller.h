@@ -55,6 +55,8 @@ struct UpdateConfig {
   std::string install_unsupported_reason;
   std::optional<std::filesystem::path> release_json_override;
   std::optional<std::string> sha256_override;
+  // Only the tests set it: the folder swept for old update workspaces instead of the system temporary folder.
+  std::optional<std::filesystem::path> stale_workspace_root;
   std::function<void(std::string_view)> log;
 };
 

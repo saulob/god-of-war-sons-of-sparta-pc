@@ -459,12 +459,18 @@ public:
         SDL_free(locales);
         SetExtraTranslation(&trophies::notice::PortugueseText);
         trg::SetTranslator(&TranslateLauncherText);
+        timed("locale");
         launcher_ = std::make_unique<trg::Launcher>(MakeConfig());
+        timed("launcher_config");
         if (!sos_recomplauncher_managed()) {
-            updater_ = std::make_unique<trg::update::UpdateController>(MakeUpdateConfig(InstallDir()));
+            timed("recomplauncher_check");
+            trg::update::UpdateConfig update_config = MakeUpdateConfig(InstallDir());
+            timed("updater_config");
+            updater_ = std::make_unique<trg::update::UpdateController>(std::move(update_config));
+            timed("updater_create");
             updater_->StartCheck();
+            timed("updater_start");
         }
-        timed("launcher_and_updater");
         Log("pages prepared:%s", step_times.c_str());
 
         probe_enabled_ = config_.check_graphics != nullptr;
