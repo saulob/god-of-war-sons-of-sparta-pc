@@ -60,7 +60,10 @@ static ABI int32_t save_mount(const Mount1'; New = '    return r ? ERR_INTERNAL 
 }
 static ABI int32_t save_mount(const Mount1' },
         @{ Name = 'sceSaveDataMount2 skips the diagnostic'; Old = 'return mount_logged(m->user,NULL,m->dir,'; New = 'return mount(m->user,NULL,m->dir,' },
-        @{ Name = 'sceSaveDataMount skips the diagnostic'; Old = 'return mount_logged(m->user,m->title ? m->title->data : NULL,'; New = 'return mount(m->user,m->title ? m->title->data : NULL,' }
+        @{ Name = 'sceSaveDataMount skips the diagnostic'; Old = 'return mount_logged(m->user,m->title ? m->title->data : NULL,'; New = 'return mount(m->user,m->title ? m->title->data : NULL,' },
+        @{ Name = 'an online guest run is committed'; Old = 'const int held=writable && writes_held();'; New = 'const int held=0;' },
+        @{ Name = 'an online guest run changes the save parameter'; Old = 'if (!writes_held()) write_param(slots[slot].meta,&p);'; New = 'write_param(slots[slot].meta,&p);' },
+        @{ Name = 'a held save fails the game'; Old = 'else if (held) backup_error=0;'; New = 'else if (held) backup_error=ERR_INTERNAL;' }
     )
     $detected = 0
     foreach ($mutation in $mutations) {

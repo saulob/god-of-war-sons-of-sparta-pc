@@ -43,11 +43,18 @@ typedef enum {
     SOS_ONLINE_GUEST_JOINING,
     SOS_ONLINE_GUEST_CONNECTING,
     SOS_ONLINE_GUEST_VIEWING,
+    SOS_ONLINE_GUEST_LEAVING,   // an invitation was accepted and this PC's own game is going back to its title
 } SosOnlineGuestPhase;
 
 SosOnlineGuestPhase runtime_online_guest_phase(void);
+// 1 when this PC's own game is past its title screen: accepting an invitation leaves it.
+int runtime_online_local_game_in_progress(void);
 // 1 while this PC shows the host's game instead of its own.
 int runtime_online_viewing(void);
+// 1 while this PC is a guest of another game: its own game must not write saves.
+int runtime_online_saves_held(void);
+// The overlay's online menu is open on this PC: a guest sends the host a released pad until it closes.
+void runtime_online_set_local_menu(int open);
 typedef enum {
     SOS_ONLINE_CHALLENGERS_NATIVE,
     SOS_ONLINE_CHALLENGERS_REMOTE_PENDING,
@@ -60,6 +67,8 @@ SosOnlineChallengers runtime_online_challengers(void);
 int runtime_online_host_state(void);
 // 1 while this guest watches the host's Select Challengers menu.
 int runtime_online_guest_waiting(void);
+// 1 from the first picture of the host's game until the host's first challenge starts or the session ends.
+int runtime_online_guest_awaiting_challenge(char *host, unsigned size);
 // Host side: the authenticated guest's name, once, when its controller is ready.
 int runtime_online_take_guest_ready(char *name, unsigned size);
 
@@ -76,6 +85,11 @@ void runtime_online_acknowledge_departure(unsigned id);
 
 // Host: queue a `pit.bind` ("bind") or `pit.close` ("close") of a native Pit run for the next pump. Any thread.
 void runtime_online_pit_request(const char *op, const char *run, const char *outcome);
+// Host, game thread: the game is leaving The Pit for good (main menu, or the Pit torn down). The remote controller is
+// released before this returns and the session ends.
+void runtime_online_pit_exit(void);
+// Host, game thread: the run's presentation is over and the game is at the Pit entrance.
+void runtime_online_pit_entrance(void);
 // Host: 1 while the online guest's controller is the second native player.
 int runtime_online_pit_guest(void);
 

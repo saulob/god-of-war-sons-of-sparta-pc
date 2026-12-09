@@ -52,7 +52,7 @@ cp "$root/tools/build.sh" "$root/tools/build-ffmpeg.sh" "$project/tools/"
 cp "$root/gpu/cmake/PinnedFFmpeg.cmake" "$project/gpu/cmake/"
 make_tarball "$deps/work/ffmpeg-9.9.9.tar.xz"
 write_pin() { # configure options
-    printf 'version 9.9.9\nurl https://example.invalid/ffmpeg.tar.xz\nsha256 %s\nconfigure %s\nlinux --enable-pthreads\n' \
+    printf 'version 9.9.9\nurl https://example.invalid/ffmpeg.tar.xz\nsha256 %s\nlicense LGPL version 2.1 or later\nconfigure %s\nlinux --enable-pthreads\n' \
         "$(sha256sum <"$deps/work/ffmpeg-9.9.9.tar.xz" | cut -d' ' -f1)" "$1" >"$project/gpu/ffmpeg.txt"
 }
 write_pin --first

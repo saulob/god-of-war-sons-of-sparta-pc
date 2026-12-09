@@ -5,6 +5,9 @@
 #define SOS_KEYS_H
 
 #include <stddef.h>
+#include <string.h>
+
+#include <SDL3/SDL_gamepad.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,7 +20,7 @@ typedef enum {
     SOS_KEY_L1, SOS_KEY_R1, SOS_KEY_L2, SOS_KEY_R2, SOS_KEY_L3, SOS_KEY_R3,
     SOS_KEY_DPAD_UP, SOS_KEY_DPAD_DOWN, SOS_KEY_DPAD_LEFT, SOS_KEY_DPAD_RIGHT,
     SOS_KEY_OPTIONS, SOS_KEY_TOUCHPAD_LEFT, SOS_KEY_TOUCHPAD_RIGHT,
-    SOS_KEY_HOTKEY_CHEATS_MENU, SOS_KEY_HOTKEY_WINDOW_MODE, SOS_KEY_HOTKEY_SKIP_DIALOGUE,
+    SOS_KEY_HOTKEY_CHEATS_MENU, SOS_KEY_HOTKEY_WINDOW_MODE, SOS_KEY_HOTKEY_SKIP_DIALOGUE, SOS_KEY_HOTKEY_ONLINE_MENU,
     SOS_KEY_COUNT
 } SosKeyAction;
 
@@ -28,6 +31,37 @@ typedef enum {
 #define SOS_SKIP_DIALOGUE_BUTTON_KEY "gamepad_skip_dialogue"
 #define SOS_SKIP_DIALOGUE_BUTTON_DEFAULT "north"
 
+/* The online menu's controller combination, one saved preset name. Index 0 is the default. */
+#define SOS_ONLINE_CHORD_KEY "controller_online_menu"
+
+typedef struct {
+    const char *name;
+    const char *label;
+    int first, second; /* gamepad buttons; -1 for Off */
+} SosPadChord;
+
+static const SosPadChord sos_online_chords[] = {
+    {"l3+r3", "L3 + R3", SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+    {"back+r3", "View / Back + R3", SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+    {"back+l3", "View / Back + L3", SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_LEFT_STICK},
+    {"l1+r3", "L1 + R3", SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_STICK},
+    {"r1+l3", "R1 + L3", SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_LEFT_STICK},
+    {"off", "Off", -1, -1},
+};
+
+#define SOS_ONLINE_CHORD_COUNT ((int)(sizeof(sos_online_chords) / sizeof(sos_online_chords[0])))
+
+/* -1 when the name is no preset. */
+static inline int sos_online_chord_from_name(const char *name) {
+    for (int i = 0; name && i < SOS_ONLINE_CHORD_COUNT; ++i)
+        if (!strcmp(name, sos_online_chords[i].name)) return i;
+    return -1;
+}
+
+static inline const SosPadChord *sos_online_chord(int index) {
+    return &sos_online_chords[index >= 0 && index < SOS_ONLINE_CHORD_COUNT ? index : 0];
+}
+
 typedef struct {
     const char *ini_key; /* the line in sons_of_sparta.ini */
     const char *label;   /* the launcher's row */
@@ -36,7 +70,7 @@ typedef struct {
 
 extern const SosKeyInfo sos_key_actions[SOS_KEY_COUNT];
 
-typedef struct { int scancode[SOS_KEY_COUNT]; int skip_dialogue_button; } SosKeyMap;
+typedef struct { int scancode[SOS_KEY_COUNT]; int skip_dialogue_button; int online_chord; } SosKeyMap;
 
 void sos_keys_defaults(SosKeyMap *map);
 

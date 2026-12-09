@@ -2,7 +2,7 @@
 # Packages the Linux x86_64 Release build into dist/SonsOfSpartaPC-v<version>-x86_64.AppImage (+ .sha256).
 # The Windows counterpart is dist/SonsOfSpartaPC-v<version>-windows-x64.zip (+ .sha256) built by tools/package.ps1.
 # Enforces Ubuntu 20.04 / glibc 2.31 baseline, DT_RPATH '$ORIGIN/../lib', usr/lib/compat fallback,
-# LGPL FFmpeg verification, forbidden-file & local-path scanning, pinned appimagetool 1.9.1 and
+# Pinned-licence FFmpeg verification, forbidden-file & local-path scanning, pinned appimagetool 1.9.1 and
 # reviewed static musl type-2 runtime SHA-256, and headless --appimage-extract round-trip verification.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -106,7 +106,7 @@ cp -R "$root/packaging/licenses/components" "$appdir/usr/share/doc/sons-of-spart
 cp -f "$root/gpu/VENDOR.txt" "$appdir/usr/share/doc/sons-of-sparta-pc/licenses/VENDOR.txt"
 
 mkdir -p "$appdir/usr/share/doc/sons-of-sparta-pc/licenses/ffmpeg"
-cp -f "$ff_prefix"/share/licenses/ffmpeg/{LICENSE.md,COPYING.LGPLv2.1,BUILD.txt} "$appdir/usr/share/doc/sons-of-sparta-pc/licenses/ffmpeg/"
+find "$ff_prefix/share/licenses/ffmpeg" -maxdepth 1 -type f ! -name 'dcp-*' -exec cp -f {} "$appdir/usr/share/doc/sons-of-sparta-pc/licenses/ffmpeg/" \;
 
 # Bundle non-host shared libraries (transitive ldd closure)
 echo "==> Collecting shared library closure"
@@ -150,11 +150,22 @@ while (( ${#queue[@]} > 0 )); do
     done < <(ldd "$cur" 2>/dev/null || true)
 done
 
-# Verify LGPL FFmpeg libraries
+# VA-API stays the host's, but the bundled FFmpeg is linked against it: stand-ins let the game start where it is missing.
+echo "==> Building the optional VA-API stand-ins"
+ffmpeg_libs=()
+for lib in "$appdir"/usr/lib/libav*.so.* "$appdir"/usr/lib/libsw*.so.*; do
+    [[ -f $lib ]] && ffmpeg_libs+=("$lib")
+done
+((${#ffmpeg_libs[@]} > 0)) || die 'no bundled FFmpeg libraries'
+bash "$root/tools/linux-optional-stubs.sh" "$appdir/usr/lib/optional" "${ffmpeg_libs[@]}"
+
+# FFmpeg libraries carry the licence gpu/ffmpeg.txt pins (never a GPL-3.0 build)
+ff_license=$(awk '{ gsub(/\r/, "") } $1=="license"{ $1=""; sub(/^ /, ""); print }' "$root/gpu/ffmpeg.txt")
+[[ -n $ff_license ]] || die 'gpu/ffmpeg.txt has no license'
 for fflib in "$appdir/usr/lib"/libav*.so.* "$appdir/usr/lib"/libsw*.so.*; do
     [[ -f $fflib ]] || continue
-    grep -aq 'LGPL version 2.1 or later' "$fflib" || die "$fflib is not LGPL 2.1+"
-    ! grep -aq -- '--enable-gpl' "$fflib" || die "$fflib has --enable-gpl"
+    grep -aqF -- "$ff_license" "$fflib" || die "$fflib is not $ff_license"
+    ! grep -aq 'version 3 or later' "$fflib" || die "$fflib is a version 3 build"
 done
 
 # License texts of the bundled shared libraries: the Ubuntu package that owns the library, or the
@@ -259,6 +270,18 @@ check_appdir() {
     [[ -f "$dir/usr/share/doc/sons-of-sparta-pc/licenses/THIRD-PARTY-LICENSES.txt" ]] || die "THIRD-PARTY-LICENSES.txt missing"
     [[ -f "$dir/usr/share/doc/sons-of-sparta-pc/licenses/components/Boost/LICENSE_1_0.txt" ]] || die "component license texts missing"
     [[ -s "$dir/usr/share/doc/sons-of-sparta-pc/licenses/SYSTEM-PACKAGES.txt" ]] || die "bundled-library license manifest missing"
+
+    local ffmpeg_lib needed_va
+    for ffmpeg_lib in "$dir"/usr/lib/libav*.so.* "$dir"/usr/lib/libsw*.so.*; do
+        [[ -f $ffmpeg_lib ]] || continue
+        while IFS= read -r needed_va; do
+            [[ -f "$dir/usr/lib/optional/${needed_va%.so.*}/$needed_va" ]] ||
+                die "$(basename -- "$ffmpeg_lib") needs $needed_va and the AppImage has no stand-in for it"
+            ! readelf -d "$dir/usr/lib/optional/${needed_va%.so.*}/$needed_va" | grep -q '(NEEDED)' ||
+                die "the $needed_va stand-in depends on another library"
+        done < <(readelf -d -W "$ffmpeg_lib" | awk '/\(NEEDED\)/ { gsub(/[\[\]]/, "", $5); if ($5 ~ /^libva(-drm)?\.so\./) print $5 }')
+    done
+    grep -q 'usr/lib/optional' "$dir/AppRun" || die "AppRun does not offer the optional stand-ins"
 
     local rpath_out
     rpath_out=$(readelf -d "$dir/usr/bin/sons_of_sparta")

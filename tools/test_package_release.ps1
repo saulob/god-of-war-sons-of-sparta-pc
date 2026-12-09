@@ -191,7 +191,10 @@ try {
     $positions = @('True Ultrawide Hor+', 'Up to 4K', 'High frame rates', 'The Pit of Agonies from the beginning', 'Local two-player co-op in The Pit', 'Unlock The Pit Early', 'Unlock Hermes Mode', 'Skip Intro', 'Xbox and PlayStation controllers', 'Automatic controller prompts' | ForEach-Object { $headline.IndexOf("- **$_") })
     Check (($positions -notcontains -1) -and ((($positions | Sort-Object) -join ',') -eq ($positions -join ','))) 'the highlights are in the requested order'
     Check ($headline -match '21:9 and 32:9' -and $headline -notmatch '16:10|4:3|5:4' -and $headline -match '30, 60 \(the original\), 90, \*\*120\*\*, 144, 165 or 240 FPS, or Unlimited' -and $headline -match 'Kratos and Deimos' -and $headline -match 'campaign stays single-player') 'True Ultrawide, frame rates and The Pit co-op are described exactly'
-    Check ($template -notmatch '(?i)\bonline\b|\blobb(y|ies)\b|\bfriends?\b|\brelay\b') 'it advertises nothing online'
+    $retired = '(?i)each PC runs its own game|no picture or sound is streamed|host-authoritative|state synchroni[sz]ation'
+    $notesOnline = $template -match '(?i)\bonline\b|\blobb(y|ies)\b|\bfriends?\b|\brelay\b|Remote Play'
+    if ($released -eq '0.1.2') { Check (-not $notesOnline) 'the notes of v0.1.2, released without online play, announce none' }
+    else { Check ($template -match 'Remote Play' -and $template -match '(?i)not (been )?validated' -and $template -notmatch $retired) "the v$released notes announce online co-op as Remote Play and say what is not validated" }
     $scan = Get-Section 'VirusTotal'
     Check ($scan.Contains('@VIRUSTOTAL_STATUS@') -and $template -notmatch '(?i)checked with VirusTotal|VirusTotal:\s*PENDING|\|\s*PENDING\s*\|') 'the scan status comes from the release run, never from the template'
     foreach ($row in @(@('@WINDOWS_ASSET@', 'WINDOWS_SHA256', 'WINDOWS'), @('@LINUX_ASSET@', 'LINUX_SHA256', 'LINUX'), @('sons_of_sparta.exe', 'WINDOWS_EXE_SHA256', 'WINDOWS_EXE'), @('trg-updater.exe', 'UPDATER_EXE_SHA256', 'UPDATER_EXE'))) {
@@ -203,6 +206,7 @@ try {
     $base = 'https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v@VERSION@/'
     Check ($downloads.Contains("($base@WINDOWS_ASSET@)") -and $downloads.Contains("($base@WINDOWS_ASSET@.sha256)") -and $downloads.Contains("($base@LINUX_ASSET@)") -and $downloads.Contains("($base@LINUX_ASSET@.sha256)") -and $downloads.Contains('**sons_of_sparta.exe**')) 'the downloads point at this repository and version'
     $groups = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $root 'tools\test.ps1') -Raw), "(?m)^    @\{ Name = '")).Count
+    if ($released -eq '0.1.2') { $groups = 95 }   # The gate that release ran; later versions count the current one.
     $validation = Get-Section 'Validation'; $limitations = Get-Section 'Known limitations'; $remaining = $groups - 1
     Check ($limitations -match 'Linux and Steam Deck remain experimental' -and $limitations -match 'runtime coverage is still more limited than on Windows' -and $validation -match "\b$groups groups\b" -and $validation -match "$remaining passed in the full run" -and $validation -match 'packaging group' -and $validation -match "all $groups groups have passed" -and $validation -notmatch "$groups of $groups groups") "the Linux status and the release gate of $groups groups are stated without claiming a single $groups of $groups run"
     Check ($validation -match 'PASS=17' -and $validation -match 'FAIL=0' -and $validation -match 'SKIPPED=4' -and $validation -match 'GLIBC 2\.30' -and $validation -match 'GLIBCXX 3\.4\.32' -and $validation -match 'CXXABI 1\.3\.13' -and $validation -match 'zero compiler warnings' -and $validation -match 'zero build errors') 'the Linux gate, required symbol versions, warnings and errors are stated'
@@ -221,7 +225,14 @@ try {
     Check ($readme.Contains('<a href="https://github.com/sponsors/saulob" target="_blank"><img src="https://img.shields.io/badge/GitHub%20Sponsors-Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="GitHub Sponsors"></a>')) 'the README has the GitHub Sponsors button'
     Check ($readme -match 'CUSA57767' -and $readme -match '1\.00' -and $readme -match '1\.01' -and $readme -match '\*\*The game itself is not included\*\*') 'the README names the supported builds and says the game is not included'
     Check ($readme -match '30, 60 \(Original, default\), 90, 120, 144, 165, 240 or Unlimited' -and $readme -match '21:9' -and $readme -match '32:9' -and $readme -match 'Kratos and Deimos') 'the README states the frame rates, True Ultrawide and The Pit co-op'
-    Check ($readme -notmatch '(?i)\bonline (co-?op|play|multiplayer)\b|\blobb(y|ies)\b') 'the README advertises nothing online'
+    $online = [regex]::Match($readme, '(?ms)^## Online play\r?\n(.*?)(?=^## |\z)').Groups[1].Value -replace '\s+', ' '
+    Check ($readme -match '- \*\*Online co-op via Remote Play\*\*' -and $online -match 'Online co-op via Remote Play' -and $online -match "host's PC runs the only game" -and $online -match 'guest receives') 'the README announces online co-op as Remote Play of the game the host runs'
+    Check ($online -match 'direct UDP' -and $online -match 'no public matchmaking and no relayed play' -and $online -match '\(docs/ONLINE\.md\)') 'it states the connection limits and links the online documentation'
+    Check ($online -match 'two instances on one Windows PC with the 1\.01 build' -and $online -match 'two separate computers, the 1\.00 build, Linux and Steam Deck has not been validated') 'it states what was validated and what was not'
+    Check (($released -eq '0.1.2') -eq ($online -match 'Starting with the next release')) 'it says online play is not in v0.1.2, and drops that note after it'
+    Check ($readme -notmatch $retired) 'it no longer describes the retired two-simulation online play'
+    $packaged = (Get-Content -LiteralPath (Join-Path $root 'packaging\README.txt') -Raw -Encoding UTF8) -replace '\s+', ' '
+    Check ($packaged -match 'Online co-op via Remote Play' -and $packaged -match 'Linux and Steam Deck are not validated' -and $packaged -notmatch $retired) 'the packaged README announces it with the same limits'
     foreach ($link in [regex]::Matches($readme, '\]\((?!https?://|#)([^)#]+)') | ForEach-Object { $_.Groups[1].Value }) {
         Check (Test-Path -LiteralPath (Join-Path $root $link)) "the README link $link exists"
     }

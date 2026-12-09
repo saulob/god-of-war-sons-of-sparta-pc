@@ -18,6 +18,14 @@ GENERIC = "GenericMiniMenu"
 SELECTOR = "UiScripts.MiniMenuButtonSelector"
 EVENT_SYSTEM = "UnityEngine.EventSystems.EventSystem"
 SELECTABLE = "UnityEngine.UI.Selectable"
+TITLE_STATE = "StateMachineStateTypes.UI.MainMenu.MainMenuState"
+RETURN_MODULE = "EventModules.EventModule_ReturnToMainMenu"
+RETURN_COROUTINE = "<Coroutine_ReturnToMainMenu>d__175"
+DIALOGUE = "PixelCrushers.DialogueSystem.DialogueManager"
+FADER = "UiScripts.ScreenFader"
+MANAGER = "PitModeManager"
+FIRSTPASS = "Assembly-CSharp-firstpass.dll"
+CORE = "UnityEngine.CoreModule.dll"
 SITES = (
     (MENU, "OnBeforeOpen", bytes.fromhex("55 48 89 e5 41 57")),
     (MENU, "OnBeforeClose", bytes.fromhex("55 48 89 e5 41 57")),
@@ -29,15 +37,23 @@ SITES = (
     (GENERIC, "<ToggleButtonInputEvents>g__OnRightButtonClick|65_2", bytes.fromhex("55 48 89 e5 53")),
     (PLAYER_SELECTION, "SetPlayerSelection", bytes.fromhex("55 48 89 e5 41 56"), 1),
     (EVENT_SYSTEM, "Update", bytes.fromhex("55 48 89 e5 41 57"), "UnityEngine.UI.dll"),
+    (PIT_MOUTH, "EnterState", bytes.fromhex("55 48 89 e5 41 57")),
+    (TITLE_STATE, "TickState", bytes.fromhex("55 48 89 e5 41 57")),
 )
 FUNCTIONS = (
-
     ("LEFT_BUTTON", GENERIC, "get_LeftButton"),
     ("RIGHT_BUTTON", GENERIC, "get_RightButton"),
     ("GET_INTERACTABLE", SELECTABLE, "get_interactable", "UnityEngine.UI.dll"),
     ("SET_INTERACTABLE", SELECTABLE, "set_interactable", "UnityEngine.UI.dll"),
     ("SELECT_VALID_BUTTON", GENERIC, "SelectValidButton"),
     ("FOCUSED_MENU", "Subsystems.MenuSubsystem", "get_FocusedMenu"),
+    ("DIALOGUE_INSTANCE", DIALOGUE, "get_instance", FIRSTPASS),
+    ("IS_PIT_MODE", MANAGER, "get_IsPitMode"),
+    ("DISPOSE_CHEST_VFX", "PitGameUtils", "DisposeChestVFX"),
+    ("REMOVE_PLAYERS", "PitPlayerUtils", "RemovePlayers"),
+    ("RETURN_TO_MAIN_MENU", RETURN_MODULE, "ReturnToMainMenu"),
+    ("IS_LOADING_LEVEL", "UnityEngine.Application", "get_isLoadingLevel", CORE),
+    ("ERASE_FADER", FADER, "Erase"),
 )
 
 
@@ -84,7 +100,9 @@ def site_table(build, index):
         begin, end = index.method_bounds(address)
         lines.append(f"        {{0x{begin:x}u, 0x{end:x}u, 0x{fnv64(body(index, address)):016x}ull}},")
     menu_subsystem = index.field_offset("MenuSystem.Menu", "menuSubsystem")
-    lines += ["    },", f"    0x{menu_subsystem:x}u,", "};"]
+    from pit_stats_sites import class_slot
+    manager_slot = class_slot(index, MANAGER, "get_CurrentRunScore")
+    lines += ["    },", f"    0x{menu_subsystem:x}u,", f"    0x{manager_slot:x}u,", "};"]
     check(index.enum_values("PlayerSelection") == {"OnePlayer": 0, "TwoPlayer": 1},
           f"{build}: native challenger enumeration changed")
     config = index.field_offset(GENERIC, "currentMiniMenuButtonConfig")
@@ -95,6 +113,8 @@ def site_table(build, index):
               bytes.fromhex("48 8b 70") + bytes([slot_offset]) in body(index, address),
               f"{build}: {slot} confirmation no longer uses its native button configuration")
     check_selection_path(build, index)
+    check_title_return(build, index)
+    check_pit_fade(build, index)
     prompts = [index.method_address(menu, "InitializeMiniMenu") for menu in (MENU, "SaveMiniMenu")]
     check(all(not begin <= p < end for begin, end in ranges for p in prompts),
           f"{build}: a lifecycle hook overlaps the controller glyph hook")
@@ -117,6 +137,62 @@ def site_table(build, index):
               f"{build}: the inlined IsPitMode store in {method} changed")
     check_scene(build)
     return "\n".join(lines)
+
+
+# The pause menu removes the Pit's players only in The Pit; ReturnToMainMenu with a live runner starts a Task that never reads
+# it and drops pending saves, waits for the save system and reloads the saves before it loads the title.
+def check_title_return(build, index):
+    coroutine = index.method_address(RETURN_COROUTINE, "MoveNext")
+    dispose = index.method_address("PitGameUtils", "DisposeChestVFX")
+    remove = index.method_address("PitPlayerUtils", "RemovePlayers")
+    leave = index.method_address(RETURN_MODULE, "ReturnToMainMenu")
+    code = body(index, coroutine)
+    calls = {target: at for at, target in relative_calls(code, coroutine, {dispose, remove, leave})}
+    check(len(calls) == 3 and calls[dispose] < calls[remove] < calls[leave],
+          f"{build}: the pause menu no longer returns through DisposeChestVFX, RemovePlayers and ReturnToMainMenu")
+    guard = code.find(bytes.fromhex("48 8b 87 b8 00 00 00 80 38 00"))
+    check(0 <= guard < calls[dispose] - coroutine, f"{build}: the Pit players are no longer removed only in Pit mode")
+    fallback = index.method_address(RETURN_MODULE, "ReturnToMainMenuFallback")
+    task = index.method_address(RETURN_MODULE, "Task_ReturnToMainMenu")
+    leave_code = body(index, leave)
+    check(bytes.fromhex("48 85 db") in leave_code and relative_calls(leave_code, leave, {fallback}) and
+          relative_calls(leave_code, leave, {task}), f"{build}: ReturnToMainMenu no longer picks its path by its runner")
+    task_code = body(index, task)
+    check(task_code.startswith(bytes.fromhex("55 48 89 e5 41 56 53 48 83 ec 70 4c 8b 35")) and
+          task_code[0x22:0x25] == bytes.fromhex("48 8d 3d"), f"{build}: Task_ReturnToMainMenu may read its runner")
+    step = index.method_address("<Task_ReturnToMainMenu>d__6", "MoveNext")
+    saves = [index.method_address("PS4Controller", "DropPendingNonCriticalSaves"),
+             index.method_address("PS4SaveData", "WaitForSaveSystemIdle"),
+             index.method_address("SaveSystem", "TryReloadingPlatformSaveData")]
+    order = {}
+    for at, target in relative_calls(body(index, step), step, set(saves)):
+        order.setdefault(target, at)
+    check(len(order) == 3 and order[saves[0]] < order[saves[1]] < order[saves[2]],
+          f"{build}: the main menu Task no longer drops pending saves, waits for the save system and reloads the saves")
+    tick = index.method_address(TITLE_STATE, "TickState")
+    for state in ("Intro", "WaitForInputPress", "TransitionToButtons", "Inactive", "GameModeSelection", "DifficultySelection"):
+        own = index.method_address(f"{TITLE_STATE}_{state}", "TickState")
+        check(relative_calls(body(index, own), own, {tick}), f"{build}: the title state {state} no longer ticks its base")
+
+
+# The Pit's transition fade outlives its scene: PitGameUtils.FadeToBlack keeps a DontDestroyOnLoad fader in PitModeManager's
+# ScreenFader, only a room's coroutine fades it out, and the game's next Pit start erases whatever fader is left.
+def check_pit_fade(build, index):
+    erase = index.method_address(FADER, "Erase")
+    start = index.method_address("PitMainMenu", "PitStartRoutine")
+    code = body(index, start)
+    check(len(relative_calls(code, start, {erase})) == 1 and bytes.fromhex("48 8b b8 08 01 00 00") in code and
+          bytes.fromhex("48 c7 80 08 01 00 00 00 00 00 00") in code,
+          f"{build}: the Pit start no longer erases and clears the fader its last run left")
+    fade = index.method_address("<FadeToBlack>d__33", "MoveNext")
+    kept = {index.method_address(FADER, "Init"), index.method_address(FADER, "DontDestroyOnLoad")}
+    fade_code = body(index, fade)
+    check(len({target for _, target in relative_calls(fade_code, fade, kept)}) == 2 and
+          bytes.fromhex("4c 89 b0 08 01 00 00") in fade_code,
+          f"{build}: the Pit's fade to black no longer keeps a scene-surviving fader in PitModeManager")
+    erase_code = body(index, erase)
+    check(bytes.fromhex("4c 8b 73 18") in erase_code and bytes.fromhex("c6 43 10 01") in erase_code,
+          f"{build}: ScreenFader.Erase no longer destroys its root object")
 
 
 def check_selection_path(build, index):
@@ -182,6 +258,7 @@ def main():
         f"    SosCheatSite sites[{len(SITES)}];",
         "    SosCheatFunction functions[PIT_FN_COUNT];",
         "    uint32_t menu_subsystem;",
+        "    uint32_t manager_slot;",
         "} SosPitOnlineBuild;",
         "",
     ]

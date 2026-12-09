@@ -77,6 +77,7 @@ void TestDefaults() {
     Check(v.overlay_scale == 100 && v.overlay_corner == 1 && v.graphics_card.empty(), "overlay and card defaults");
     Check(v.window_mode_key == SDL_SCANCODE_F11, "F11 is the window mode key");
     Check(v.menu_key == SDL_SCANCODE_F10, "F10 is the Cheats menu key");
+    Check(v.online_menu_key == SDL_SCANCODE_F9 && v.online_chord == 0, "F9 and L3 + R3 open the online menu");
 }
 
 void TestDisplaySettings() {
@@ -319,6 +320,11 @@ void TestWindowSettings() {
     Check(menu.menu_key == SDL_SCANCODE_F8, "the Cheats menu key is rebindable");
     const DcpSettings::Values& invalid = ReadValues("hotkey_cheats_menu = nonsense\n");
     Check(invalid.menu_key == SDL_SCANCODE_F10, "an unknown Cheats menu key keeps F10");
+    const DcpSettings::Values& online = ReadValues("hotkey_online_menu = f7\ncontroller_online_menu = l1+r3\n");
+    Check(online.online_menu_key == SDL_SCANCODE_F7 && online.online_chord == 3, "the online menu shortcuts are rebindable");
+    const DcpSettings::Values& unknown = ReadValues("hotkey_online_menu = nonsense\ncontroller_online_menu = a+b\n");
+    Check(unknown.online_menu_key == SDL_SCANCODE_F9 && unknown.online_chord == 0,
+          "unknown online menu shortcuts keep F9 and L3 + R3");
     const std::string overlay = Source("gpu/shim/dcp_overlay_generic.cpp");
     Check(Contains(overlay, "sos::cheats::MenuCloseHint(KeyLabel(DcpSettings::Get().menu_key))") &&
               Contains(overlay, "event.key.scancode == DcpSettings::Get().menu_key"),

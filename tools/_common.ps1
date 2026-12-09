@@ -551,8 +551,8 @@ function Sync-GpuDependencies {
     }
 }
 
-# FFmpeg for AvPlayer is built from gpu\ffmpeg.txt by tools\build-ffmpeg.sh (LGPL, the game's codecs only), never taken
-# from MSYS2, whose GPL-3.0-or-later build cannot ship with this GPL-2.0-only program.
+# FFmpeg is built from gpu\ffmpeg.txt by tools\build-ffmpeg.sh with the licence it pins, never taken from MSYS2, whose
+# GPL-3.0-or-later build cannot ship with this GPL-2.0-only program.
 function Read-FFmpegPin {
     $pin = @{}
     foreach ($line in Get-Content -LiteralPath (Join-Path $script:RepoRoot 'gpu\ffmpeg.txt')) {
@@ -560,7 +560,7 @@ function Read-FFmpegPin {
         $key, $value = $line -split '\s+', 2
         $pin[$key] = $value
     }
-    foreach ($key in 'version', 'url', 'sha256', 'configure') { if (-not $pin[$key]) { throw "gpu\ffmpeg.txt has no $key" } }
+    foreach ($key in 'version', 'url', 'sha256', 'license', 'configure') { if (-not $pin[$key]) { throw "gpu\ffmpeg.txt has no $key" } }
     return $pin
 }
 
@@ -589,16 +589,16 @@ function Sync-FFmpeg {
     return $prefix
 }
 
-# An FFmpeg DLL is the LGPL build: its licence string says so and its configuration has no --enable-gpl.
-function Test-LgplFFmpegDll([string]$Path) {
+# An FFmpeg DLL is the pinned build: it carries the licence gpu\ffmpeg.txt names, never a version 3 licence.
+function Test-PinnedFFmpegDll([string]$Path) {
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Path))
-    return $text.Contains('LGPL version 2.1 or later') -and -not $text.Contains('--enable-gpl')
+    return $text.Contains((Read-FFmpegPin).license) -and -not $text.Contains('version 3 or later')
 }
 
 # The FFmpeg DLLs sit beside the loader, as in a release; the build installs them from the pinned prefix.
 function Install-FFmpegRuntime([string]$Prefix, [string]$Directory) {
     foreach ($dll in Get-ChildItem -LiteralPath (Join-Path $Prefix 'bin') -Filter '*.dll' -File) {
-        if (-not (Test-LgplFFmpegDll $dll.FullName)) { Stop-Tool "$($dll.Name) is not the LGPL FFmpeg of gpu\ffmpeg.txt" }
+        if (-not (Test-PinnedFFmpegDll $dll.FullName)) { Stop-Tool "$($dll.Name) is not the FFmpeg of gpu\ffmpeg.txt" }
         $target = Join-Path $Directory $dll.Name
         if (-not (Test-Path -LiteralPath $target) -or (Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $dll.FullName).Hash) {
             Copy-Item -LiteralPath $dll.FullName -Destination $target -Force

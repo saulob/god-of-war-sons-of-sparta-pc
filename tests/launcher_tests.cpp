@@ -556,6 +556,7 @@ void TestSettings() {
         Check(managed.count(action.ini_key) == 1, std::string("managed key binding: ") + action.ini_key);
     }
     Check(managed.count(SOS_SKIP_DIALOGUE_BUTTON_KEY) == 1, "managed Skip Dialogue controller button");
+    Check(managed.count(SOS_ONLINE_CHORD_KEY) == 1, "managed online menu controller combination");
     Check(managed.count("asian_menu_buttons") == 0 && managed.count("local_coop") == 0, "no Asian Menu Buttons or co-op setting");
     for (const char* key : {kOnlineEnabledKey, kOnlineNameKey, kOnlineLobbyVisibleKey, kOnlineLobbyKey, kOnlineStunKey,
                             kOnlineUpnpKey, kOnlineUdpPortKey}) {
@@ -680,6 +681,39 @@ void TestSettings() {
               "one physical button, shown as Y, Triangle or both by prompt style");
         Check(CheatsMenuHelp("Press F10 while playing.", "F8") == "Press F8 while playing.",
               "the cheats help follows the Cheats menu hotkey");
+    }
+    {
+        LauncherSettings settings(file);
+        ResetKeys(settings);
+        Check(SavedKey(settings, SOS_KEY_HOTKEY_ONLINE_MENU) == SDL_SCANCODE_F9 && SavedOnlineChord(settings) == 0 &&
+                  std::string(sos_online_chords[0].label) == "L3 + R3",
+              "the online menu defaults to F9 and L3 + R3");
+        Check(PortHotkeyConflict(settings, SOS_KEY_HOTKEY_ONLINE_MENU, SDL_SCANCODE_F10) != nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_HOTKEY_CHEATS_MENU, SDL_SCANCODE_F9) != nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_HOTKEY_ONLINE_MENU, SDL_SCANCODE_SPACE) != nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_CROSS, SDL_SCANCODE_F9) != nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_CROSS, SDL_SCANCODE_W) == nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_HOTKEY_ONLINE_MENU, SDL_SCANCODE_F7) == nullptr,
+              "the online menu key is shared with no hotkey and no game control");
+        Check(IsValidSetting(SOS_ONLINE_CHORD_KEY, "back+r3") && IsValidSetting(SOS_ONLINE_CHORD_KEY, "off") &&
+                  !IsValidSetting(SOS_ONLINE_CHORD_KEY, "banana"),
+              "a saved controller combination is one of the presets");
+        Check(OnlineChordUses(0, SDL_GAMEPAD_BUTTON_LEFT_STICK) && !OnlineChordUses(0, SDL_GAMEPAD_BUTTON_NORTH) &&
+                  !OnlineChordUses(sos_online_chord_from_name("off"), SDL_GAMEPAD_BUTTON_LEFT_STICK),
+              "a combination knows its own buttons");
+        SetKey(settings, SOS_KEY_HOTKEY_ONLINE_MENU, SDL_SCANCODE_F7);
+        settings.Set(SOS_ONLINE_CHORD_KEY, "r1+l3");
+        Check(settings.Save(), "the online shortcuts save");
+        SosKeyMap map;
+        sos_keys_load(Utf8(file).c_str(), &map);
+        Check(map.scancode[SOS_KEY_HOTKEY_ONLINE_MENU] == SDL_SCANCODE_F7 &&
+                  map.online_chord == sos_online_chord_from_name("r1+l3") &&
+                  SavedOnlineChord(LauncherSettings(file)) == map.online_chord,
+              "the runtime and the launcher read the saved online shortcuts");
+        ResetKeys(settings);
+        Check(SavedKey(settings, SOS_KEY_HOTKEY_ONLINE_MENU) == SDL_SCANCODE_F9 && SavedOnlineChord(settings) == 0 &&
+                  settings.Save(),
+              "Reset Keys restores both online shortcuts");
     }
 
     {
@@ -1047,6 +1081,8 @@ void TestLauncherSource() {
     has("ControllerButtonRow(ui)", "Port hotkeys lists the Skip Dialogue controller button");
     has("action == SOS_KEY_HOTKEY_SKIP_DIALOGUE", "the controller button follows Window mode in Port hotkeys");
     has("PortHotkeyConflict(settings_, action, scancode)", "the port hotkeys refuse each other's keys");
+    has("OnlineChordRow(ui)", "Controls offers the online menu controller combination");
+    has("OnlineChordUses(SavedOnlineChord(settings_), button)", "Skip Dialogue refuses a button of the combination");
     has("CheatsMenuHelp(Tr(cheats::kLauncherHelp), menu_key)", "the Cheats page names the saved Cheats menu key");
     for (const char* label : {"ui.SponsorCard", "\"Game files\"", "\"Saves and settings\"", "\"Settings file\"", "\"Show settings file\"",
                               "\"Reset settings\"", "\"Reset all settings\"", "\"Diagnostics\"", "\"Detailed logging\"",

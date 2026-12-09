@@ -1,10 +1,18 @@
-# FFmpeg for AvPlayer, built by tools/build-ffmpeg.sh: LGPL-2.1-or-later with only what the game's
-# videos need (MP4; H.264, HEVC and AAC) and, on Windows, the Media Foundation H.264 encoder
-# of Online play's game stream. A distribution's full FFmpeg (MSYS2's is GPL-3.0-or-later) cannot ship with this
-# GPL-2.0-only program. The release tarball is signed by FFmpeg's release key FCF986EA15E6E293A5644F10B4322F04D67658D8.
+# FFmpeg for AvPlayer and Online play's game stream, built by tools/build-ffmpeg.sh: the game's videos (MP4; H.264,
+# HEVC and AAC) and the stream's H.264 encoders (NVENC, AMF and Media Foundation on Windows, NVENC and VA-API on Linux,
+# x264 everywhere) and hardware decoders. x264 makes the build GPL-2.0-or-later, which this GPL-2.0-only program can ship;
+# a distribution's full FFmpeg (MSYS2's is GPL-3.0-or-later) cannot. The release tarball is signed by FFmpeg's release
+# key FCF986EA15E6E293A5644F10B4322F04D67658D8. NVENC and AMF are loaded from the GPU driver at run time; VA-API needs the
+# system's libva.so.2 and libva-drm.so.2.
 version 8.1.3
 url https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz
 sha256 7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
-configure --disable-everything --disable-autodetect --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter --disable-debug --enable-shared --disable-static --enable-decoder=h264,hevc,aac --enable-parser=h264,hevc,aac --enable-demuxer=mov --enable-protocol=file
-windows --enable-w32threads --enable-mediafoundation --enable-d3d11va --enable-encoder=h264_mf --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip
-linux --enable-pthreads
+license GPL version 2 or later
+configure --disable-everything --disable-autodetect --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter --disable-debug --enable-shared --disable-static --enable-gpl --enable-decoder=h264,hevc,aac --enable-parser=h264,hevc,aac --enable-demuxer=mov --enable-protocol=file --enable-libx264 --enable-ffnvcodec --enable-nvenc --enable-encoder=libx264,h264_nvenc --pkg-config-flags=--static
+windows --enable-w32threads --enable-mediafoundation --enable-d3d11va --enable-amf --enable-encoder=h264_mf,h264_amf --enable-hwaccel=h264_d3d11va,h264_d3d11va2 --ar=llvm-ar --nm=llvm-nm --ranlib=llvm-ranlib --strip=llvm-strip
+linux --enable-pthreads --enable-vaapi --enable-encoder=h264_vaapi --enable-hwaccel=h264_vaapi
+# Build inputs: name, platforms, url, sha256. nv-codec-headers 11.1 needs NVIDIA driver 471.41 (Windows) / 470.57.02
+# (Linux); AMF headers 1.4.36 are FFmpeg 8.1's minimum.
+dep nvheaders windows,linux https://github.com/FFmpeg/nv-codec-headers/releases/download/n11.1.5.4/nv-codec-headers-11.1.5.4.tar.gz 3651b887e2ada1d71b579b3dea22a7fda74e44919cf70dcff79b5b17fadc2078
+dep amfheaders windows https://github.com/GPUOpen-LibrariesAndSDKs/AMF/releases/download/v1.4.36/AMF-headers-v1.4.36.tar.gz ec07ee21b820a73f5bae224e92fd3c492f52732d4885f0637f48189afdd87564
+dep x264 windows,linux https://code.videolan.org/videolan/x264/-/archive/b35605ace3ddf7c1a5d67a2eb553f034aef41d55/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.bz2 6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224

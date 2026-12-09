@@ -335,6 +335,7 @@ std::optional<ServerMessage> DecodeServerMessage(std::string_view text) {
     peer.lan = ReadStrings(root->Find("lan"));
     peer.public_ip = StringOf(root->Find("public_ip"));
     peer.public_port = PortOf(root->Find("public_port"));
+    peer.key = StringOf(root->Find("key"));
     if (peer.public_ip.empty()) peer.public_port = 0;
     if (const json::Value* list = root->Find("candidates"); list && list->IsArray()) {
       for (const json::Value& item : list->AsArray()) {
@@ -423,7 +424,8 @@ std::string EncodeMatchEndpoint(int seq, const std::string& room, const Endpoint
   }
   return WithRoom("match.endpoint", seq, room,
                   ",\"port\":" + std::to_string(e.port) + ",\"lan\":" + lan + mapped + ",\"candidates\":" + candidates +
-                      ",\"relay\":" + (e.relay ? "true" : "false"));
+                      ",\"relay\":" + (e.relay ? "true" : "false") +
+                      (e.key.empty() ? std::string() : ",\"key\":" + Quote(e.key)));
 }
 
 std::string EncodeMatchPick(int seq, const std::string& room, PickState pick, int character) {

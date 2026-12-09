@@ -2,7 +2,7 @@
 
 # God of War: Sons of Sparta - PC Port
 
-### The PS4 version of God of War: Sons of Sparta running natively on Windows, and experimentally on Linux and Steam Deck, with True Ultrawide, up to 4K, 240 fps, The Pit of Agonies DLC and its local co-op from the start, and the TRG launcher
+### The PS4 version of God of War: Sons of Sparta running natively on Windows, and experimentally on Linux and Steam Deck, with True Ultrawide, up to 4K, 240 fps, The Pit of Agonies DLC and its local co-op from the start, online co-op via Remote Play, and the TRG launcher
 
 [![Latest release](https://img.shields.io/github/v/release/saulob/god-of-war-sons-of-sparta-pc?style=for-the-badge&label=release&color=e0bb32&labelColor=07101f&include_prereleases&cacheSeconds=300)](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/saulob/god-of-war-sons-of-sparta-pc/total?style=for-the-badge&color=e0bb32&labelColor=07101f&cacheSeconds=300)](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases)
@@ -23,13 +23,14 @@
 - **High frame rates**: 30, 60 (Original, default), 90, 120, 144, 165, 240 or Unlimited frames per second, with drift-free frame pacing
 - **The Pit of Agonies from the beginning**: the game's own challenge mode, reachable without finishing the story first. See [The Pit of Agonies](#the-pit-of-agonies)
 - **Local two-player co-op in The Pit**: the original local co-op, with Kratos and Deimos on the same PC. The story campaign stays single-player
+- **Online co-op via Remote Play**: play The Pit with one invited friend; the host runs the game and streams it to the guest. Starting with the next release. See [Online play](#online-play)
 - **Unlock The Pit Early** and **Unlock Hermes Mode**: two independent launcher options, off by default, that open The Pit and the game's own Hermes Mode from the start. Your campaign save is never modified. See [Hermes Mode](#hermes-mode)
 - **Skip Intro**: skips the startup logos and video and continues to the title screen
 - **Skip Dialogue** advances one spoken line per confirm press and can briefly speed up supported cinematic timelines. See [Skip Dialogue](#skip-dialogue).
 - **Reveal Full Map** uncovers unexplored areas while keeping the game's real exploration progress. See [Reveal Full Map](#reveal-full-map).
 - **Cheats**: God Mode, Super Armor, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (up to 10x), Movement Speed, Jump Height and Pass Through Gates, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** (configurable under Controls > Port hotkeys) changes them for the current session only. See [Cheats](#cheats)
 - **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu, the Map and Region Report screens and The Pit
-- **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection
+- **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection. The cards are detected in the background, so the launcher stays responsive while the driver loads
 - **Display**: Windowed and Borderless Fullscreen (**F11** switches while playing), monitor selection, and the 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4 shapes
 - **Exit Game** in the title menu
 - **Local PS4 trophies** (`NPWR58134_00`, 36 trophies), offline on this PC, shown on the launcher's Trophies page, with an in-game notification (icon, name and grade) and chime that the page's **Trophy Notifications** settings control: on or off, position, duration, size, and the sound and its volume separately
@@ -40,7 +41,34 @@
 
 ## Online play
 
-The Pit's local co-op can be played with one invited friend over the internet, as remote local co-op: the host runs the game and streams its picture and sound, and the friend's controller plays the second character. The launcher's **Online** page holds the identity, friend code, friends, public Lobby and measured Connection test; in the Pit, `Y` / `Triangle` opens **Invite Friend**. Sessions are private, two seats, and never use public matchmaking. See [docs/ONLINE.md](docs/ONLINE.md) for the flow, the stream, the current limitations and the two-instance test commands against the production service.
+**Online co-op via Remote Play. Starting with the next release.**
+
+The Pit's two-player co-op can be played with one invited friend. It is **Remote Play of the original local co-op**: the
+host's PC runs the only game, with Kratos and Deimos exactly as in local co-op; the guest receives the host's picture and
+sound and sends its controller input back. Nothing is simulated on the guest's PC: accepting an invitation first returns
+the guest's own game to its title screen, where it stays for the whole session.
+
+1. Turn **Online play** On in the launcher's **Online** page (Off by default) on both PCs, run the **Connection test** and
+   add each other as friends.
+2. The host enters **The Pit** and, on **Select Challengers**, presses `Y` / `Triangle` or the online menu shortcut to
+   invite the friend.
+3. The guest accepts and sees the host's game. The host chooses **Two Challengers** and plays. A guest who accepts during
+   its own game is warned first: **unsaved progress is lost**, as with the game's own Return to Main Menu.
+
+- **Shortcuts**: `F9` on the keyboard or `L3 + R3` on the controller open the online menu. Both are configurable under
+  **Controls** in the launcher, and the in-game messages name the saved ones
+- **Session endings**: the session ends when a run ends or the host leaves The Pit, and both players can start another one
+  without restarting. **SESSION ENDED** is a normal or voluntary end; **HOST DISCONNECTED** is a crash or a lost
+  connection
+- **Saves and trophies**: while playing as a guest, your own saves are not written and your trophies do not unlock
+- **Leaderboards**: optional Pit boards and statistics, with their own participation setting; cheats are disabled while
+  Online play is On
+- **Requirements**: the same port version and supported game build on both PCs, and a direct UDP connection between them.
+  Sessions are private and have two seats; there is no public matchmaking and no relayed play
+- **Validated so far**: two instances on one Windows PC with the 1.01 build. Play between two separate computers, the
+  1.00 build, Linux and Steam Deck has not been validated, and neither has the return to the title screen on accepting
+
+See [docs/ONLINE.md](docs/ONLINE.md) for the full flow, the shortcuts, the session messages and the limitations.
 
 ## The Pit of Agonies
 
@@ -144,7 +172,9 @@ one works and its limits.
 ## What you need
 
 - Windows 10 or 11, 64-bit
-- **Or, experimental:** 64-bit Linux on x86-64, including the Steam Deck, with glibc 2.31 or newer (see [Linux and Steam Deck](#linux-and-steam-deck))
+- **Or, experimental:** 64-bit Linux on x86-64, including the Steam Deck, with glibc 2.31 or newer; the system's VA-API library (`libva.so.2`, `libva-drm.so.2`, installed with the graphics
+  drivers on SteamOS and desktop distributions) is optional and only enables hardware video encoding and decoding for
+  Online play (see [Linux and Steam Deck](#linux-and-steam-deck))
 - A graphics card and driver with **Vulkan 1.3**
 - An x86-64 processor with **AVX** and **POPCNT**: Intel Core 2nd generation (Sandy Bridge) or newer, or AMD FX or newer.
   **AVX2 is not required.** Processors without AVX are not supported. The game's PS4 code also uses MOVBE, BMI1, LZCNT, F16C and SSE4a; on a processor without

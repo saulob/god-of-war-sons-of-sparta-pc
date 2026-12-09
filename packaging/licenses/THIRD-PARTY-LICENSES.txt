@@ -68,10 +68,17 @@ FreeType                    FreeType License (FTL) / GPL-2.0.
 
 libpng & zlib               libpng License / zlib License.
 
-FFmpeg 8.1.3 (LGPL build)   LGPL-2.1-or-later. Configured without --enable-gpl (only MP4/MOV,
-                            H.264, HEVC, and AAC decoders for libSceAvPlayer). Built from the
-                            pinned upstream release tarball in gpu/ffmpeg.txt; license and build
+FFmpeg 8.1.3 (GPL build)    GPL-2.0-or-later (--enable-gpl for the statically linked x264).
+                            MP4/MOV, H.264, HEVC and AAC decoders for libSceAvPlayer and the
+                            H.264 encoders of Online play's game stream. Built from the pinned
+                            upstream release tarball in gpu/ffmpeg.txt; license and build
                             configuration are included in licenses/ffmpeg/.
+
+x264                        GPL-2.0-or-later. Linked statically into FFmpeg's libavcodec;
+                            pinned source in gpu/ffmpeg.txt, license in licenses/ffmpeg/.
+
+nv-codec-headers, AMF       MIT. Headers only, used by FFmpeg to load the NVIDIA and AMD
+headers                     drivers' encoders at run time; notices in licenses/ffmpeg/.
 
 
 ========================================================================

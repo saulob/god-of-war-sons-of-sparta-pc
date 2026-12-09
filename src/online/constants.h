@@ -9,8 +9,9 @@ namespace sos::online {
 inline constexpr int kProtocolVersion = 1;
 inline constexpr char kGameId[] = "sons-of-sparta-pc";
 inline constexpr char kImageId[] = "CUSA57767-1.00";
-// Both sides of a room must report the same image and build.
-inline constexpr int kBuildNumber = 1;
+// Both sides of a room must report the same image and build. 17: 1080p video and the end-of-session host state; 16: video with
+// Reed-Solomon parity; 15: the sealed host-guest channel; older streaming and two-simulation builds cannot join.
+inline constexpr int kBuildNumber = 17;
 inline constexpr char kServiceEnvVar[] = "SOS_LOBBY";
 inline constexpr char kDefaultServiceUrl[] = "wss://sons-of-sparta-bug-report.saulobenigno.workers.dev/lobby";
 inline constexpr char kDefaultStunServers[] = "stun.cloudflare.com:3478,stun.l.google.com:19302";

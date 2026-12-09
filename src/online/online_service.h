@@ -31,6 +31,9 @@ struct ServiceConfig {
   std::string platform;  // Windows or Linux
   std::vector<std::string> lan;  // this PC's own addresses, offered to a peer on the same network
   std::function<Identity()> identity;
+  // This player's X25519 public key (64 hex digits) for the room, published with the endpoint so the service can hand it
+  // to the other seat; empty when no peer channel is wanted.
+  std::function<std::string(const std::string& room)> peer_key;
   std::function<void(const std::string&)> log;
   ChannelFactory open_channel = OpenLobbyLink;
   std::string stun = net::kDefaultStunServers;
@@ -136,6 +139,7 @@ struct GamePeer {
   std::string name;
   Endpoint endpoint;
   bool relay = false;
+  std::string key;  // the key the service delivered for this seat; empty when it delivered none
 };
 
 // The player's connection to the online service: identity, friends, presence, one hidden session of up to 4 seats,
@@ -213,8 +217,13 @@ class OnlineService {
   // The seat a datagram from `from` belongs to, direct or relayed; -1 when none.
   int SeatOfEndpoint(const Endpoint& from) const;
 
+  // Leaves the room and waits, at most `seconds` of real time, for the service to answer.
+  bool LeaveForExit(double seconds);
+
   Snapshot snapshot() const;
   std::vector<std::string> TakeNotices();
+  // Host: the guest is being told the session ends, so its leaving is no news until this room is gone.
+  void ExpectRoomEnd();
   const std::string& url() const { return config_.url; }
 
  private:
@@ -343,6 +352,7 @@ class OnlineService {
   int seat_ = -1;
   int session_generation_ = 0;
   bool reopening_ = false;
+  bool room_ending_ = false;
   uint32_t relay_token_ = 0;
   std::string held_room_;  // a seat held across a lost connection, to resume
   double hold_deadline_ = 0;

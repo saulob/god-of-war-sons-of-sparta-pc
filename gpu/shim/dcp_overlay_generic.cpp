@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -33,6 +34,7 @@ extern "C" void runtime_pad_suppress(uint32_t buttons, unsigned milliseconds);
 #include "sos_pit_online.h"
 #include "sos_accent.h"
 #include "sos_cheat_menu.h"
+#include "sos_keys.h"
 #include "sos_online_menu.h"
 #ifdef _WIN32
 #include "dcp_renderer.h"
@@ -60,6 +62,7 @@ void SetNotice(const std::string& text, std::chrono::seconds shown = std::chrono
 }
 
 float base_scale = 1.0f;
+ImGuiStyle unscaled_style;
 std::chrono::steady_clock::time_point last_present{}, last_game_frame{};
 float frame_ms_avg = 0.0f;
 float last_interval_ms = 0.0f;
@@ -81,7 +84,7 @@ OnlineDialog online_dialog = OnlineDialog::None;
 bool viewer_menu_requested;
 bool online_focused = false;
 bool online_key_close = false;
-bool session_menu_waiting = false;
+bool session_confirm_leave = false;
 bool pad_in_use = false;
 int online_revealed = -1;
 menu::RowList online_rows;
@@ -90,7 +93,6 @@ std::string online_error;
 std::string incoming_id;
 int online_outcome_seen = 0;
 menu::InviteTracker invite_tracker;
-menu::GuestWait guest_wait;
 menu::DepartureNotice departure_notice;
 SosOnlineDeparture departure_kind = SOS_ONLINE_DEPARTURE_NONE;
 std::string departure_host;
@@ -109,7 +111,13 @@ sos::cheats::CloseGate online_close;
 sos::cheats::PadNav online_pad;
 sos::cheats::PadState online_pad_state;
 std::bitset<ImGuiKey_NamedKey_COUNT> online_pressed;
-constexpr int kOnlineInviteKey = SDL_SCANCODE_F9;
+// The configured combination, per controller. The game never sees the pair (runtime_pad.c), so it works with no
+// keyboard and no guide button, such as on a Steam Deck under Steam Input.
+struct PadCombo {
+    uint32_t held = 0;
+    sos::menu::Chord chord{3};
+};
+std::map<SDL_JoystickID, PadCombo> pad_combos;
 constexpr std::chrono::seconds kGuestReadyShown{8};
 
 struct Panel {
@@ -340,6 +348,22 @@ std::string KeyLabel(int scancode) {
     return name && *name ? name : "";
 }
 
+const SosPadChord& OnlineCombo() { return *sos_online_chord(DcpSettings::Get().online_chord); }
+
+// "F9 or L3 + R3", as configured.
+std::string OnlineShortcutText() {
+    std::string text = KeyLabel(DcpSettings::Get().online_menu_key);
+    if (OnlineCombo().first >= 0) text += std::string(" or ") + OnlineCombo().label;
+    return text;
+}
+
+// Empty once the host's challenge has started: until then the guest keeps seeing how to reach its own menu.
+std::string GuestHintText() {
+    char host[128] = {};
+    if (!runtime_online_guest_awaiting_challenge(host, sizeof(host))) return {};
+    return std::string(host) + "'s game. " + OnlineShortcutText() + " opens the online menu.";
+}
+
 sos::cheats::Box FpsBox() {
     const DcpOverlayBox::Rect r = PlacePanel(FrameCounterText().c_str(), DcpSettings::Get().overlay_corner).box.rect;
     return {r.x0, r.y0, r.x1, r.y1};
@@ -524,7 +548,7 @@ void BeginDialog(OnlineDialog dialog) {
 
 void CloseOnlinePopup() {
     viewer_menu_requested = false;
-    session_menu_waiting = false;
+    session_confirm_leave = false;
     online_open = false;
     online_dialog = OnlineDialog::None;
     online_focused = false;
@@ -792,6 +816,10 @@ Modal BuildModal(const sos::online::Snapshot& snapshot, const std::vector<sos::o
         const sos::online::Invite* invite = FindInvite(snapshot, incoming_id);
         modal.title = sos::Tr("PIT INVITATION");
         modal.subtitle = (invite ? invite->host_name : std::string()) + sos::Tr(" invited you to The Pit");
+        if (runtime_online_local_game_in_progress()) {
+            modal.notes.push_back(sos::Tr("Accepting returns your game to the title screen."));
+            modal.warning = sos::Tr("Unsaved progress will be lost.");
+        }
         modal.rows = {{sos::Tr("Accept"), "", true}, {sos::Tr("Decline"), "", true}};
         modal.hints = menu::FooterHints(device, sos::Tr("Choose"), sos::Tr("Decline"));
         modal.close_hint = 2;
@@ -800,7 +828,10 @@ Modal BuildModal(const sos::online::Snapshot& snapshot, const std::vector<sos::o
     case OnlineDialog::Joining: {
         const bool connecting = runtime_online_guest_phase() == SOS_ONLINE_GUEST_CONNECTING;
         modal.title = sos::Tr("THE PIT");
-        modal.subtitle = connecting ? sos::Tr("Connecting to the host's game...") : sos::Tr("Joining The Pit...");
+        const bool leaving = runtime_online_guest_phase() == SOS_ONLINE_GUEST_LEAVING && runtime_online_local_game_in_progress();
+        modal.subtitle = connecting ? sos::Tr("Connecting to the host's game...")
+                         : leaving  ? sos::Tr("Returning to the title screen...")
+                                    : sos::Tr("Joining The Pit...");
         if (snapshot.room && !snapshot.room->host_name.empty()) modal.notes.push_back(snapshot.room->host_name);
         modal.rows = {{sos::Tr("Cancel"), "", true}};
         modal.hints = {{menu::CloseName(device), sos::Tr("Cancel")}};
@@ -808,15 +839,14 @@ Modal BuildModal(const sos::online::Snapshot& snapshot, const std::vector<sos::o
         break;
     }
     case OnlineDialog::Session: {
-        modal.title = sos::Tr("THE PIT");
-        modal.corner = session_menu_waiting;
-        if (session_menu_waiting) {
-            modal.subtitle = sos::Tr("Waiting for ") + HostName(snapshot) + sos::Tr(" to start the challenge");
-            modal.rows = {{sos::Tr("Wait"), "", true}, {sos::Tr("Exit"), "", true}};
-            modal.hints = menu::FooterHints(device, sos::Tr("Choose"), sos::Tr("Wait"));
+        modal.title = sos::Tr("ONLINE SESSION");
+        if (session_confirm_leave) {
+            modal.subtitle = sos::Tr("Disconnect from ") + HostName(snapshot) + sos::Tr("'s game?");
+            modal.rows = {{sos::Tr("Disconnect"), "", true}, {sos::Tr("Cancel"), "", true}};
+            modal.hints = menu::FooterHints(device, sos::Tr("Choose"), sos::Tr("Cancel"));
         } else {
-            modal.subtitle = sos::Tr("Watching ") + HostName(snapshot) + sos::Tr("'s game");
-            modal.rows = {{sos::Tr("Back to the game"), "", true}, {sos::Tr("Leave session"), "", true}};
+            modal.subtitle = sos::Tr("Playing in ") + HostName(snapshot) + sos::Tr("'s game");
+            modal.rows = {{sos::Tr("Continue Playing"), "", true}, {sos::Tr("Disconnect"), "", true}};
             modal.hints = menu::FooterHints(device, sos::Tr("Choose"), sos::Tr("Back"));
         }
         modal.close_hint = 2;
@@ -872,11 +902,12 @@ void Dispatch(const menu::Result& result, const sos::online::Snapshot& snapshot,
         online_close.Request();
         break;
     case OnlineDialog::Session:
-        if (!close && result.row == 1) {
-            runtime_online_leave_session();
-        } else {
-            guest_wait.Dismiss();
+        if (!session_confirm_leave && !close && result.row == 1) {
+            session_confirm_leave = true;
+            online_rows = {};
+            break;
         }
+        if (session_confirm_leave && !close && result.row == 0) runtime_online_leave_session();
         online_close.Request();
         break;
     case OnlineDialog::Departure:
@@ -930,9 +961,13 @@ bool DeparturePending() {
     return runtime_online_departure(nullptr, 0, &id) != SOS_ONLINE_DEPARTURE_NONE && departure_notice.Unacknowledged(id);
 }
 
+bool JoiningPhase(SosOnlineGuestPhase phase) {
+    return phase == SOS_ONLINE_GUEST_LEAVING || phase == SOS_ONLINE_GUEST_JOINING || phase == SOS_ONLINE_GUEST_CONNECTING;
+}
+
 void ValidateOnlineDialog(SosOnlineGuestPhase phase) {
     if (!online_open) return;
-    const bool joining = phase == SOS_ONLINE_GUEST_JOINING || phase == SOS_ONLINE_GUEST_CONNECTING;
+    const bool joining = JoiningPhase(phase);
     bool valid = true;
     switch (online_dialog) {
     case OnlineDialog::Picker: valid = phase == SOS_ONLINE_GUEST_NONE && sos_pit_online_state() == SOS_PIT_SELECTING; break;
@@ -941,8 +976,7 @@ void ValidateOnlineDialog(SosOnlineGuestPhase phase) {
         break;
     case OnlineDialog::Joining: valid = joining; break;
     case OnlineDialog::Session:
-        valid = phase == SOS_ONLINE_GUEST_VIEWING && (viewer_menu_requested || guest_wait.panel);
-        if (valid && session_menu_waiting && !guest_wait.tooltip) valid = false;
+        valid = phase == SOS_ONLINE_GUEST_VIEWING && viewer_menu_requested;
         break;
     case OnlineDialog::Departure: valid = phase == SOS_ONLINE_GUEST_NONE; break;
     case OnlineDialog::None: valid = false; break;
@@ -951,17 +985,12 @@ void ValidateOnlineDialog(SosOnlineGuestPhase phase) {
 }
 
 void OpenWantedDialog(SosOnlineGuestPhase phase) {
-    if (phase == SOS_ONLINE_GUEST_JOINING || phase == SOS_ONLINE_GUEST_CONNECTING) {
+    if (JoiningPhase(phase)) {
         BeginDialog(OnlineDialog::Joining);
         return;
     }
-    if (phase == SOS_ONLINE_GUEST_VIEWING) {
-        if (guest_wait.panel) {
-            session_menu_waiting = true;
-            BeginDialog(OnlineDialog::Session);
-        }
-        return;
-    }
+    // A guest sees the host's own menus in the stream; its online menu opens only when asked for.
+    if (phase == SOS_ONLINE_GUEST_VIEWING) return;
     if (departure_notice.visible()) {
         BeginDialog(OnlineDialog::Departure);
         return;
@@ -977,19 +1006,16 @@ void OpenWantedDialog(SosOnlineGuestPhase phase) {
 
 void OnlineBanners() {
     std::string text;
-    if (guest_wait.tooltip) {
-        text = sos::Tr("Waiting for host ") + HostName(runtime_online_overlay_snapshot()) + "...";
-    } else if (!online_open && GuestReadyShown() && sos_pit_online_state() == SOS_PIT_SELECTING) {
+    if (!online_open && GuestReadyShown() && sos_pit_online_state() == SOS_PIT_SELECTING) {
         text = guest_ready_name + sos::Tr(" connected. Select Two Challengers to begin");
     } else if (!online_open && runtime_online_can_invite()) {
-        text = menu::InviteHintText(InviteGlyph());
+        text = menu::InviteHintText(InviteGlyph(), KeyLabel(DcpSettings::Get().online_menu_key));
     }
     if (!text.empty() && (!online_open || online_dialog == OnlineDialog::Session)) DrawBanner(text);
 }
 
 void OnlineFrame() {
     const SosOnlineGuestPhase phase = runtime_online_guest_phase();
-    guest_wait.Update(runtime_online_guest_waiting() != 0);
     char host[128] = {};
     unsigned id = 0;
     const SosOnlineDeparture kind = runtime_online_departure(host, sizeof(host), &id);
@@ -1003,17 +1029,19 @@ void OnlineFrame() {
     ValidateOnlineDialog(phase);
     if (!online_open && !loading && !StartupOverlayVisible() && !cheat_open) OpenWantedDialog(phase);
     if (online_open) OnlinePopup(runtime_online_overlay_snapshot());
+    runtime_online_set_local_menu(online_open ? 1 : 0);
     OnlineBanners();
 }
 
 bool OnlineActive() {
     const SosOnlineGuestPhase phase = runtime_online_guest_phase();
-    return online_open || runtime_online_can_invite() || guest_wait.tooltip || runtime_online_guest_waiting() ||
+    return online_open || runtime_online_can_invite() ||
            (phase != SOS_ONLINE_GUEST_NONE && phase != SOS_ONLINE_GUEST_VIEWING) || DeparturePending() ||
-           IncomingInviteVisible() || GuestReadyShown();
+           IncomingInviteVisible() || GuestReadyShown() || runtime_online_guest_awaiting_challenge(nullptr, 0);
 }
 
-// F9 and the controller's invite button: opens the picker or the guest's menu, or closes the one that is open.
+// The online menu key and combination, the controller's invite button and, for a guest, the guide button: opens the
+// picker or the guest's menu, or closes the one that is open.
 bool OnlineShortcutPressed() {
     if (cheat_open) return false;
     if (online_open) {
@@ -1021,12 +1049,7 @@ bool OnlineShortcutPressed() {
         return true;
     }
     if (runtime_online_guest_phase() == SOS_ONLINE_GUEST_VIEWING) {
-        if (guest_wait.tooltip) {
-            guest_wait.Reopen();
-            session_menu_waiting = true;
-        } else {
-            viewer_menu_requested = true;
-        }
+        viewer_menu_requested = true;
         BeginDialog(OnlineDialog::Session);
         return true;
     }
@@ -1043,6 +1066,7 @@ void CreateImGuiContext() {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     ImGui::StyleColorsDark();
+    unscaled_style = ImGui::GetStyle();
     ImFontConfig font_config;
     font_config.SizePixels = 18.0f;
     io.Fonts->AddFontDefault(&font_config);
@@ -1064,6 +1088,16 @@ std::vector<sos::trophies::notice::Rect> NotificationAvoid() {
     return rects;
 }
 
+// ScaleAllSizes truncates, so applying it to an already scaled style erodes the sizes down to zero.
+void ApplyScale(float scale) {
+    ImGuiStyle style = unscaled_style;
+    style.FontSizeBase = ImGui::GetStyle().FontSizeBase;
+    style.ScaleAllSizes(scale);
+    style.FontScaleMain = scale;
+    ImGui::GetStyle() = style;
+    base_scale = scale;
+}
+
 bool BeginPresent() {
     const auto now = std::chrono::steady_clock::now();
     const float ms = std::chrono::duration<float, std::milli>(now - last_present).count();
@@ -1079,11 +1113,7 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     io.DisplaySize = ImVec2(float(width), float(height));
     io.DeltaTime = last_interval_ms > 0.0f && last_interval_ms < 1000.0f ? last_interval_ms / 1000.0f : 1.0f / 60.0f;
     const float scale = std::max(float(height) / 1080.0f, 0.75f);
-    if (std::abs(scale - base_scale) > 0.01f) {
-        ImGui::GetStyle().ScaleAllSizes(scale / base_scale);
-        ImGui::GetStyle().FontScaleMain = scale;
-        base_scale = scale;
-    }
+    if (std::abs(scale - base_scale) > 0.01f) ApplyScale(scale);
     DcpTrophyOverlay::PrepareTextures();
     frame_panels.clear();
     new_frame();
@@ -1109,10 +1139,16 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     if (background_total && !loading) {
         BackgroundLoading();
     }
+    const int notice_corner = DcpOverlayBox::NoticeCorner(DcpSettings::Get().overlay_corner);
+    const Panel* above = startup_visible && notice_corner == 0 ? &startup : nullptr;
+    Panel hint{};
+    if (const std::string text = GuestHintText(); !text.empty()) {
+        hint = PlacePanel(text.c_str(), notice_corner, above);
+        DrawPanel(hint, text.c_str());
+        above = &hint;
+    }
     if (NoticeShown()) {
-        const int corner = DcpOverlayBox::NoticeCorner(DcpSettings::Get().overlay_corner);
-        DrawPanel(PlacePanel(notice_text.c_str(), corner, startup_visible && corner == 0 ? &startup : nullptr),
-                  notice_text.c_str());
+        DrawPanel(PlacePanel(notice_text.c_str(), notice_corner, above), notice_text.c_str());
     }
     OnlineFrame();
     if (cheat_open) {
@@ -1204,7 +1240,8 @@ bool HandleEvent(const SDL_Event& event) {
             return true;
         }
         if (down) pad_in_use = false;
-        if (event.key.scancode == kOnlineInviteKey && down && !event.key.repeat && OnlineShortcutPressed()) return true;
+        if (event.key.scancode == DcpSettings::Get().online_menu_key && down && !event.key.repeat && OnlineShortcutPressed())
+            return true;
         if (online_open && event.key.scancode == DcpSettings::Get().window_mode_key) return false;
         if (online_open) {
             if (const ImGuiKey key = KeyFromSdl(event.key.key); key != ImGuiKey_None) io.AddKeyEvent(key, down);
@@ -1225,7 +1262,19 @@ bool HandleEvent(const SDL_Event& event) {
     case SDL_EVENT_GAMEPAD_BUTTON_UP: {
         const bool down = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
         if (down) pad_in_use = true;
+        if (const SosPadChord& combo = OnlineCombo();
+            event.gbutton.button == combo.first || event.gbutton.button == combo.second) {
+            PadCombo& state = pad_combos[event.gbutton.which];
+            const uint32_t bit = event.gbutton.button == combo.first ? 1u : 2u;
+            state.held = down ? (state.held | bit) : (state.held & ~bit);
+            if (state.chord.Poll(state.held) && OnlineShortcutPressed()) return true;
+        }
         if (event.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH && down && !online_open && OpenOnlinePopup()) {
+            return true;
+        }
+        // The guide button is no game button, so a guest's own menu never takes one from player 2.
+        if (event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE && runtime_online_viewing()) {
+            if (down) OnlineShortcutPressed();
             return true;
         }
         if (const uint32_t bit = PadBitOf(event.gbutton.button)) {
@@ -1243,6 +1292,7 @@ bool HandleEvent(const SDL_Event& event) {
     case SDL_EVENT_GAMEPAD_REMOVED:
         pad_state.Remove(event.gdevice.which);
         online_pad_state.Remove(event.gdevice.which);
+        pad_combos.erase(event.gdevice.which);
         return false;
     case SDL_EVENT_MOUSE_MOTION: {
         if (!cheat_open && !online_open) {

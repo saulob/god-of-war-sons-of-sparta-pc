@@ -33,6 +33,9 @@ int left_sessions;
 bool seat_occupied;
 bool decline_removes_invite = true;
 bool host_waiting;
+bool local_game_in_progress;
+bool challenge_started;
+int local_menu_open;
 std::string ready_name;
 SosOnlineDeparture departure_kind_stub = SOS_ONLINE_DEPARTURE_NONE;
 std::string departure_host_stub;
@@ -112,6 +115,7 @@ int sos_pad_kind_current() { return pad_kind; }
 int runtime_online_can_invite() { return pit_state == SOS_PIT_SELECTING && !seat_occupied; }
 int runtime_online_gameplay_active() { return pit_state == SOS_PIT_PLAYING; }
 int runtime_online_viewing() { return guest_phase == SOS_ONLINE_GUEST_VIEWING; }
+void runtime_online_set_local_menu(int open) { local_menu_open = open; }
 int runtime_online_invite(const char* player) {
     invited_friend = player;
     ++invite_presses;
@@ -130,6 +134,7 @@ int runtime_online_decline_invite(const char* invite) {
     return 1;
 }
 SosOnlineGuestPhase runtime_online_guest_phase() { return guest_phase; }
+int runtime_online_local_game_in_progress() { return local_game_in_progress; }
 int runtime_online_leave_session() {
     ++left_sessions;
     guest_phase = SOS_ONLINE_GUEST_NONE;
@@ -137,6 +142,11 @@ int runtime_online_leave_session() {
     return 1;
 }
 int runtime_online_guest_waiting() { return guest_phase == SOS_ONLINE_GUEST_VIEWING && host_waiting; }
+int runtime_online_guest_awaiting_challenge(char* out, unsigned size) {
+    if (guest_phase != SOS_ONLINE_GUEST_VIEWING || challenge_started) return 0;
+    if (out && size) std::snprintf(out, size, "SauloA");
+    return 1;
+}
 int runtime_online_take_guest_ready(char* out, unsigned size) {
     if (ready_name.empty()) return 0;
     std::snprintf(out, size, "%s", ready_name.c_str());
@@ -240,10 +250,11 @@ void ResetOnlineState() {
     service_snapshot.invited.clear();
     guest_phase = SOS_ONLINE_GUEST_NONE;
     host_waiting = false;
+    local_game_in_progress = false;
+    challenge_started = false;
     seat_occupied = false;
     pit_state = SOS_PIT_INACTIVE;
     departure_kind_stub = SOS_ONLINE_DEPARTURE_NONE;
-    guest_wait = {};
     guest_ready_until = 0;
     content_region = {};
     Frames(3);
@@ -289,7 +300,7 @@ void PlacementTests() {
     for (const auto kind : {SOS_PAD_XBOX, SOS_PAD_PLAYSTATION5}) {
         pad_kind = kind;
         Frames(2);
-        const std::string text = menu::InviteHintText(InviteGlyph());
+        const std::string text = menu::InviteHintText(InviteGlyph(), KeyLabel(DcpSettings::Get().online_menu_key));
         Check(text == (kind == SOS_PAD_XBOX ? "Y  Invite Friend  (F9)" : "Triangle  Invite Friend  (F9)"),
               "the hint names the configured controller's button");
     }
@@ -530,70 +541,218 @@ void IncomingTests() {
     ResetOnlineState();
 }
 
-void GuestWaitTests() {
+void LeavingTitleTests() {
+    ResetOnlineState();
+    service_snapshot.connection = sos::online::Connection::kOnline;
+    service_snapshot.invites = {MakeInvite("inv-7", "SauloA")};
+    Frames(2);
+    Modal modal = BuildModal(service_snapshot, {});
+    Check(modal.notes.empty() && modal.warning.empty(), "an invitation at the title warns about nothing");
+    local_game_in_progress = true;
+    modal = BuildModal(service_snapshot, {});
+    Check(modal.notes.size() == 1 && modal.notes[0] == "Accepting returns your game to the title screen." &&
+              modal.warning == "Unsaved progress will be lost.",
+          "an invitation during a game warns before it is accepted");
+
+    const int left = left_sessions;
+    service_snapshot.invites.clear();
+    guest_phase = SOS_ONLINE_GUEST_LEAVING;
+    Frames(3);
+    Check(online_open && online_dialog == OnlineDialog::Joining && CapturesInput(),
+          "leaving the local game keeps the joining dialog");
+    Check(BuildModal(service_snapshot, {}).subtitle == "Returning to the title screen...",
+          "the dialog says the game is returning to its title");
+    local_game_in_progress = false;
+    Check(BuildModal(service_snapshot, {}).subtitle == "Joining The Pit...", "at the title it says it is joining");
+    Check(Tap(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE), "Escape is consumed while leaving");
+    Frames(3);
+    Check(left_sessions == left + 1 && !online_open && !CapturesInput(), "the entry can be cancelled before any room exists");
+    ResetOnlineState();
+}
+
+void GuestSessionMenuTests() {
     ResetOnlineState();
     const int base = left_sessions;
     service_snapshot.connection = sos::online::Connection::kOnline;
-    guest_phase = SOS_ONLINE_GUEST_VIEWING;
-    Frames(2);
-    Check(!online_open && !CapturesInput() && !guest_wait.tooltip, "a guest whose host is not choosing challengers sees no guest UI");
     service_snapshot.room = sos::online::RoomView{};
     service_snapshot.room->seats.resize(2);
     service_snapshot.room->seats[0].name = "SauloA";
     service_snapshot.room->host_name = "SauloA";
+    guest_phase = SOS_ONLINE_GUEST_VIEWING;
     host_waiting = true;
-    last_banner = {};
-    Frames(2);
-    Check(guest_wait.tooltip && online_open && online_dialog == OnlineDialog::Session && session_menu_waiting,
-          "waiting for the host opens the guest's Wait and Exit options");
-    Check(online_rows.count() == 2 && online_rows.selected() == 0, "Wait is selected by default");
-    Check(!last_banner.empty(), "the waiting tooltip is drawn above the native title");
-    Check(!DrewDefaultButtonColour(), "the waiting options draw no default Dear ImGui button colours");
-    Check(last_modal.rows.size() == 2, "Wait and Exit are two rows");
-    Check(CapturesInput(), "the open options take the guest's input so nothing reaches the host");
-    Check(Tap(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE), "Escape is consumed by the options");
     Frames(3);
-    Check(!online_open && guest_wait.tooltip && !guest_wait.panel && left_sessions == base && guest_phase == SOS_ONLINE_GUEST_VIEWING,
-          "Escape returns to waiting without leaving the session");
-    Check(!CapturesInput(), "the guest's input flows again while it only waits");
-    Check(HandleEvent(Key(SDL_SCANCODE_F9, SDLK_F9)), "F9 reopens the options while waiting");
+    Check(!online_open && !CapturesInput() && local_menu_open == 0,
+          "a guest sees the host's own menus in the stream: no panel opens by itself, even in Select Challengers");
+
+    Check(HandleEvent(Key(SDL_SCANCODE_F9, SDLK_F9)), "F9 opens the guest's online menu");
     Frames(2);
-    Check(online_open && online_dialog == OnlineDialog::Session && online_rows.selected() == 0, "the options reopen with Wait selected");
-    Check(Tap(SDL_SCANCODE_RETURN, SDLK_RETURN), "Enter on Wait is consumed");
+    Modal shown = BuildModal(service_snapshot, {});
+    Check(online_open && online_dialog == OnlineDialog::Session && shown.title == "ONLINE SESSION", "the menu is ONLINE SESSION");
+    Check(shown.rows.size() == 2 && shown.rows[0].label == "Continue Playing" && shown.rows[1].label == "Disconnect",
+          "Continue Playing and Disconnect are its rows");
+    Check(local_menu_open == 1, "while the menu is open the host's player 2 gets a released pad");
+    Check(!DrewDefaultButtonColour(), "the menu draws no default Dear ImGui button colours");
+    Check(Tap(SDL_SCANCODE_RETURN, SDLK_RETURN), "Enter on Continue Playing is consumed");
+    Frames(3);
+    Check(!online_open && left_sessions == base && guest_phase == SOS_ONLINE_GUEST_VIEWING && local_menu_open == 0,
+          "Continue Playing closes the menu, keeps the session and gives player 2 back");
+
+    Check(PadTap(SDL_GAMEPAD_BUTTON_GUIDE), "the guide button opens the menu and is consumed");
     Frames(2);
-    Check(!online_open && left_sessions == base && guest_phase == SOS_ONLINE_GUEST_VIEWING && guest_wait.tooltip,
-          "choosing Wait keeps the connection and the tooltip");
-    Check(HandleEvent(Key(SDL_SCANCODE_F9, SDLK_F9)), "F9 opens the options again");
+    Check(online_open && online_dialog == OnlineDialog::Session, "the guide button reaches the same menu");
+    Check(PadTap(SDL_GAMEPAD_BUTTON_EAST) && !online_open && left_sessions == base, "Xbox B closes the menu without leaving");
     Frames(2);
-    Check(PadTap(SDL_GAMEPAD_BUTTON_DPAD_DOWN) && online_rows.selected() == 1, "D-pad Down selects Exit");
-    Check(PadTap(SDL_GAMEPAD_BUTTON_EAST) && !online_open && left_sessions == base, "Xbox B cancels without leaving");
+
+    {   // L3 + R3 reaches the same menu without a keyboard or a guide button (Steam Deck under Steam Input).
+        const auto stick = [](uint8_t button, bool down, SDL_JoystickID which) {
+            SDL_Event event = Pad(button, down);
+            event.gbutton.which = which;
+            return event;
+        };
+        Check(!Press(stick(SDL_GAMEPAD_BUTTON_LEFT_STICK, true, 7)) && !online_open, "L3 alone opens nothing and is not consumed");
+        Check(Press(stick(SDL_GAMEPAD_BUTTON_RIGHT_STICK, true, 7)), "R3 completing the pair is consumed");
+        Frames(2);
+        Check(online_open && online_dialog == OnlineDialog::Session, "L3 + R3 opens the guest's online menu");
+        Press(stick(SDL_GAMEPAD_BUTTON_LEFT_STICK, false, 7));
+        Press(stick(SDL_GAMEPAD_BUTTON_RIGHT_STICK, false, 7));
+        Frames(2);
+        Check(online_open && online_dialog == OnlineDialog::Session, "letting the pair go leaves the menu open");
+        Press(stick(SDL_GAMEPAD_BUTTON_LEFT_STICK, true, 7));
+        Press(stick(SDL_GAMEPAD_BUTTON_RIGHT_STICK, true, 7));
+        Frames(3);
+        Check(!online_open && left_sessions == base, "a second L3 + R3 closes the menu without leaving");
+        Press(stick(SDL_GAMEPAD_BUTTON_LEFT_STICK, false, 7));
+        Press(stick(SDL_GAMEPAD_BUTTON_RIGHT_STICK, false, 7));
+        Frames(2);
+        Press(stick(SDL_GAMEPAD_BUTTON_LEFT_STICK, true, 1));
+        Press(stick(SDL_GAMEPAD_BUTTON_RIGHT_STICK, true, 2));
+        Frames(2);
+        Check(!online_open, "L3 on one controller and R3 on another is no pair");
+        Press(stick(SDL_GAMEPAD_BUTTON_LEFT_STICK, false, 1));
+        Press(stick(SDL_GAMEPAD_BUTTON_RIGHT_STICK, false, 2));
+        const bool start = PadTap(SDL_GAMEPAD_BUTTON_START);
+        const bool back = PadTap(SDL_GAMEPAD_BUTTON_BACK);
+        Check(!start && !back && !online_open, "Start and Back are not consumed and open nothing");
+        Frames(2);
+    }
 
     HandleEvent(Key(SDL_SCANCODE_F9, SDLK_F9));
     Frames(2);
     Tap(SDL_SCANCODE_DOWN, SDLK_DOWN);
-    Check(online_rows.selected() == 1, "Down selects Exit");
-    Check(Press(Key(SDL_SCANCODE_RETURN, SDLK_RETURN)), "Enter on Exit is consumed");
+    Check(online_rows.selected() == 1, "Down selects Disconnect");
+    Tap(SDL_SCANCODE_RETURN, SDLK_RETURN);
+    Frames(2);
+    shown = BuildModal(service_snapshot, {});
+    Check(online_open && shown.rows.size() == 2 && shown.rows[0].label == "Disconnect" && left_sessions == base,
+          "Disconnect asks for a confirmation first");
+    Check(Tap(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE), "Escape cancels the confirmation");
+    Frames(3);
+    Check(!online_open && left_sessions == base && guest_phase == SOS_ONLINE_GUEST_VIEWING, "cancelling keeps the session");
+
+    HandleEvent(Key(SDL_SCANCODE_F9, SDLK_F9));
+    Frames(2);
+    Tap(SDL_SCANCODE_DOWN, SDLK_DOWN);
+    Tap(SDL_SCANCODE_RETURN, SDLK_RETURN);
+    Frames(2);
+    Check(Press(Key(SDL_SCANCODE_RETURN, SDLK_RETURN)), "Enter on the confirmed Disconnect is consumed");
     Frames(2);
     Press(Key(SDL_SCANCODE_RETURN, SDLK_RETURN, false));
     Frames(3);
-    Check(left_sessions == base + 1 && guest_phase == SOS_ONLINE_GUEST_NONE && !CapturesInput() && !guest_wait.tooltip,
-          "Exit leaves the session and restores the guest's own menu");
+    Check(left_sessions == base + 1 && guest_phase == SOS_ONLINE_GUEST_NONE && !CapturesInput() && local_menu_open == 0,
+          "Disconnect leaves the session and gives the guest its own game back");
     Check(departure_kind_stub == SOS_ONLINE_DEPARTURE_NONE && !departure_notice.visible(), "leaving on purpose reports no host disconnection");
+    Check(!PadTap(SDL_GAMEPAD_BUTTON_GUIDE) && !online_open, "outside a session the guide button belongs to nobody here");
+    ResetOnlineState();
+}
+
+void StyleScaleTests() {
+    ResetOnlineState();
+    bool exact = true;
+    for (int cycle = 0; cycle < 8; ++cycle) {
+        for (const int height : {720, 1080, 1620, 2430}) {
+            frame_width = height * 16 / 9;
+            frame_height = height;
+            Frame();
+            ImGuiStyle expected;
+            expected.ScaleAllSizes(std::max(float(height) / 1080.0f, 0.75f));
+            const ImGuiStyle& style = ImGui::GetStyle();
+            exact = exact && style.WindowBorderHoverPadding == expected.WindowBorderHoverPadding &&
+                    style.WindowPadding.x == expected.WindowPadding.x && style.FramePadding.y == expected.FramePadding.y &&
+                    style.ItemSpacing.x == expected.ItemSpacing.x && style.ScrollbarSize == expected.ScrollbarSize;
+        }
+    }
+    Check(exact, "the style sizes depend only on the current size, however often it changed (100, 150 and 225 percent)");
+    frame_width = 1280;
+    frame_height = 720;
+}
+
+void GuestHintAndShortcutTests() {
+    ResetOnlineState();
+    guest_phase = SOS_ONLINE_GUEST_VIEWING;
+    const std::string defaults = "SauloA's game. F9 or L3 + R3 opens the online menu.";
+    const std::pair<int, int> sizes[] = {{1280, 720}, {1920, 1080}, {2880, 1620}, {4320, 2430}};
+    for (const auto& [width, height] : sizes) {
+        frame_width = width;
+        frame_height = height;
+        Frames(2);
+        Check(GuestHintText() == defaults && OnlineActive() && frame_panels.size() == 1 && frame_panels[0].x0 >= 0 &&
+                  frame_panels[0].y0 >= 0 && frame_panels[0].x1 <= float(width) && frame_panels[0].y1 <= float(height),
+              "the guest's menu hint is drawn inside the window at every size");
+    }
+    frame_width = 1280;
+    frame_height = 720;
+    Frames(600);
+    Check(frame_panels.size() == 1 && GuestHintText() == defaults, "the hint has no display timeout");
+    challenge_started = true;
+    Frames(2);
+    Check(GuestHintText().empty() && frame_panels.empty(), "the host's challenge starting removes the hint");
+    challenge_started = false;
+    Frames(2);
+    guest_phase = SOS_ONLINE_GUEST_NONE;
+    Frames(2);
+    Check(GuestHintText().empty() && frame_panels.empty(), "the session ending removes the hint");
 
     guest_phase = SOS_ONLINE_GUEST_VIEWING;
-    host_waiting = true;
-    Frames(3);
-    Check(online_open && guest_wait.tooltip, "a new wait offers the options again");
-    host_waiting = false;
-    Frames(3);
-    Check(!online_open && !guest_wait.tooltip && !CapturesInput(), "the tooltip and options vanish when the host starts the challenge");
-    Check(guest_phase == SOS_ONLINE_GUEST_VIEWING, "the guest keeps watching and plays through the remote controller");
-    Check(HandleEvent(Key(SDL_SCANCODE_F9, SDLK_F9)) && online_dialog == OnlineDialog::Session && !session_menu_waiting,
-          "the ordinary session menu is still reachable during play");
+    const auto button = [](uint8_t which_button, bool down) {
+        SDL_Event event = Pad(which_button, down);
+        event.gbutton.which = 7;
+        return event;
+    };
+    DcpSettings::Get().online_menu_key = SDL_SCANCODE_F7;
+    DcpSettings::Get().online_chord = sos_online_chord_from_name("back+r3");
     Frames(2);
-    Check(online_rows.count() == 2 && Tap(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE), "Escape closes the session menu");
+    Check(GuestHintText() == "SauloA's game. F7 or View / Back + R3 opens the online menu.", "the hint names the configured shortcuts");
+    Check(!Press(Key(SDL_SCANCODE_F9, SDLK_F9)) && !online_open, "the old key no longer opens the menu");
+    Check(Press(Key(SDL_SCANCODE_F7, SDLK_F7)), "the configured key is consumed");
+    Frames(2);
+    Check(online_open && online_dialog == OnlineDialog::Session, "the configured key opens the menu");
+    Tap(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE);
     Frames(3);
-    Check(!online_open && left_sessions == base + 1, "closing the session menu does not leave");
+    Press(button(SDL_GAMEPAD_BUTTON_LEFT_STICK, true));
+    Press(button(SDL_GAMEPAD_BUTTON_RIGHT_STICK, true));
+    Frames(2);
+    Check(!online_open, "the default pair no longer opens the menu");
+    Press(button(SDL_GAMEPAD_BUTTON_LEFT_STICK, false));
+    Press(button(SDL_GAMEPAD_BUTTON_RIGHT_STICK, false));
+    Check(!Press(button(SDL_GAMEPAD_BUTTON_BACK, true)) && !online_open, "one button of the pair is not consumed");
+    Check(Press(button(SDL_GAMEPAD_BUTTON_RIGHT_STICK, true)), "the configured pair is consumed");
+    Frames(2);
+    Check(online_open && online_dialog == OnlineDialog::Session, "the configured pair opens the menu");
+    Press(button(SDL_GAMEPAD_BUTTON_BACK, false));
+    Press(button(SDL_GAMEPAD_BUTTON_RIGHT_STICK, false));
+    Tap(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE);
+    Frames(3);
+
+    DcpSettings::Get().online_chord = sos_online_chord_from_name("off");
+    Check(GuestHintText() == "SauloA's game. F7 opens the online menu.", "with the pair off the hint names the key alone");
+    Press(button(SDL_GAMEPAD_BUTTON_BACK, true));
+    Press(button(SDL_GAMEPAD_BUTTON_RIGHT_STICK, true));
+    Frames(2);
+    Check(!online_open, "with the pair off no combination opens the menu");
+    Press(button(SDL_GAMEPAD_BUTTON_BACK, false));
+    Press(button(SDL_GAMEPAD_BUTTON_RIGHT_STICK, false));
+    DcpSettings::Get().online_menu_key = SDL_SCANCODE_F9;
+    DcpSettings::Get().online_chord = 0;
     ResetOnlineState();
 }
 
@@ -613,9 +772,10 @@ void DepartureTests() {
           "the host's disconnection is announced once the guest is back in its own menu");
     Check(departure_host == "SauloA" && departure_kind == SOS_ONLINE_DEPARTURE_LEFT, "the host's name and reason are kept");
     const menu::DepartureText left = menu::DepartureLines(menu::DepartureKind::Left, "SauloA");
-    Check(left.title == "HOST DISCONNECTED" && left.line1 == "SauloA left the session" &&
-              left.line2 == "You have been returned to the main menu",
+    Check(left.title == "SESSION ENDED" && left.line1 == "SauloA left the session" &&
+              left.line2 == "Your own game is back, and you can accept a new invitation",
           "a host that left is described as having left");
+    Check(BuildModal(service_snapshot, {}).title == "SESSION ENDED", "a normal end is never shown as a disconnection");
     Check(menu::DepartureLines(menu::DepartureKind::Lost, "SauloA").line1.find("left") == std::string::npos,
           "a lost connection does not claim the host left");
     Check(!DrewDefaultButtonColour() && last_modal.rows.size() == 1, "the notice has a single OK row and no default buttons");
@@ -638,6 +798,7 @@ void DepartureTests() {
     departure_id_stub = 2;
     Frames(2);
     Check(online_dialog == OnlineDialog::Departure, "a later disconnection is announced again");
+    Check(BuildModal(service_snapshot, {}).title == "HOST DISCONNECTED", "a lost host is shown as disconnected");
     const menu::Rect ok = last_modal.rows[0];
     HandleEvent(MouseMove(CentreX(ok), (ok.y0 + ok.y1) * 0.5f));
     Frames(2);
@@ -909,7 +1070,10 @@ int RunOnlineOverlayTests() {
     PickerTests();
     LayoutTests();
     IncomingTests();
-    GuestWaitTests();
+    LeavingTitleTests();
+    GuestSessionMenuTests();
+    StyleScaleTests();
+    GuestHintAndShortcutTests();
     DepartureTests();
     TrophyNoticeTests();
 

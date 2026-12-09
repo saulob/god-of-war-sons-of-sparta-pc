@@ -398,22 +398,21 @@ size_t Sender::pending() const {
     return queue_.Pending();
 }
 
-void Sender::Step() {
-    std::vector<Inbox> taken;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        taken.swap(inbox_);
-    }
+void Sender::Persist() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (inbox_.empty()) return;
     const uint64_t now = now_ms_();
-    if (!taken.empty()) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (Inbox& item : taken) {
-            if (item.open) queue_.Open(std::move(item.event), now);
-            else queue_.Finish(std::move(item.event), now);
-        }
-        if (!queue_.Save()) std::printf("Pit Telemetry: the waiting results could not be saved\n");
+    for (Inbox& item : inbox_) {
+        if (item.open) queue_.Open(std::move(item.event), now);
+        else queue_.Finish(std::move(item.event), now);
     }
-    Deliver(now);
+    inbox_.clear();
+    if (!queue_.Save()) std::printf("Pit Telemetry: the waiting results could not be saved\n");
+}
+
+void Sender::Step() {
+    Persist();
+    Deliver(now_ms_());
 }
 
 void Sender::Deliver(uint64_t now) {

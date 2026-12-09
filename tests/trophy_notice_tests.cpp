@@ -595,8 +595,9 @@ void TestIntegration() {
     const std::string runtime_audio = ReadAll(source / "src" / "runtime_audio.c");
     CHECK(!Contains(runtime_audio, "trophy") && !Contains(runtime_audio, "SoundPlayer"));
     const std::string vulkan_presenter = ReadAll(source / "gpu" / "shadps4" / "video_core" / "renderer_vulkan" / "vk_presenter.cpp");
-    const size_t capture = vulkan_presenter.find("stream_capture.Record(");
-    CHECK(capture != std::string::npos && vulkan_presenter.find("frame->image, frame->width", capture) != std::string::npos);
+    const size_t capture = vulkan_presenter.find("stream_capture.Begin(");
+    const size_t present = vulkan_presenter.find("void Presenter::Present(Frame* frame");
+    CHECK(capture != std::string::npos && capture < present && vulkan_presenter.find("stream_capture", present) == std::string::npos);
 }
 
 } // namespace

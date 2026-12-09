@@ -561,6 +561,23 @@ void TestSender() {
         sender.Step();
         Check(sent.size() == before && sender.pending() == 0, "without consent nothing is queued or sent");
     }
+    // A game closed while a delivery is still in flight keeps the real result, never an interrupted one.
+    {
+        const fs::path closing = Fresh("sender_exit") / t::kQueueFile;
+        t::Sender sender(t::Queue(closing, "ABCD-2345"), transport, "0.1.3", [&] { return now; }, t::Consent{true});
+        const size_t before = sent.size();
+        const std::string last = "55555555555555555555555555555555";
+        sender.Started(SampleRun(last.c_str(), PIT_OUTCOME_UNKNOWN));
+        sender.Step();
+        sender.Finished(SampleRun(last.c_str(), PIT_OUTCOME_CLEAR));
+        sender.Persist();
+        sender.Persist();
+        t::Queue queue(closing, "ABCD-2345");
+        Check(queue.Load(now, t::Consent{true}) == 0 && queue.Pending() == 1 && queue.entries().size() == 1 &&
+                  queue.entries()[0].event["outcome"].as_string() == "clear",
+              "the result is on disk once");
+        Check(sent.size() == before, "writing it out sends nothing");
+    }
     const Json trophy = t::TrophyJson(t::NewEventId(), "NPWR58134_00", 3, 4, 0, PIT_ATTEMPT_CHEAT_USED, "0.1.3");
     Check(!trophy["eligible"].as_bool() && trophy["grade"].as_string() == "bronze", "a trophy earned after cheats does not rank");
 }

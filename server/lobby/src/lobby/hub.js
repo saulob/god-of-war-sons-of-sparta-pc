@@ -1060,6 +1060,7 @@ export class Hub {
         ...(ep.publicPort ? { public_ip: ep.publicIp, public_port: ep.publicPort } : {}),
         candidates: sameNetwork ? ep.candidates : ep.candidates.filter((c) => ipv4Kind(c.ip) === 'public'),
         same_network: sameNetwork, relay: ep.relay,
+        ...(ep.key ? { key: ep.key } : {}),
       };
     };
     for (const other of rows) {

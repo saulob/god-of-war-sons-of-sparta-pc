@@ -70,8 +70,10 @@ struct Values {
     std::atomic<double> display_refresh_hz{0.0};
     // The guest vblank and the flips shown (driver.cpp). 0: Unlimited.
     std::atomic<int> frame_rate{60};
-    // Port hotkeys as SDL scancodes (dcp_keys.h): the Cheats menu and the window mode switch.
-    std::atomic<int> menu_key{SDL_SCANCODE_F10}, window_mode_key{SDL_SCANCODE_F11};
+    // Port hotkeys as SDL scancodes (dcp_keys.h): the Cheats menu, the window mode switch and the online menu.
+    std::atomic<int> menu_key{SDL_SCANCODE_F10}, window_mode_key{SDL_SCANCODE_F11}, online_menu_key{SDL_SCANCODE_F9};
+    // The online menu's controller combination: an index into sos_online_chords (sos_keys.h).
+    std::atomic<int> online_chord{0};
     // Trophy notifications (src/trophies/trophy_notice.h); the overlay reads them every frame.
     std::atomic<bool> trophy_notifications{true}, trophy_sound{true};
     std::atomic<int> trophy_position{0}, trophy_duration{5}, trophy_size{100}, trophy_volume{70};

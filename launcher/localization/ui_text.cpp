@@ -19,6 +19,12 @@ const char* Translation(std::string_view text) {
     if (text == kPortHotkeysHelp)
         return "Clique em um atalho e pressione a nova tecla ou botão do controle. Esc ou Voltar cancela.";
     if (text == kHotkeyTakenHelp) return "%s já é o atalho de %s. Escolha outra tecla.";
+    if (text == kControllerShortcutsLabel) return "Atalhos do controle";
+    if (text == kOnlineChordLabel) return "Menu online (controle)";
+    if (text == kOnlineChordHelp)
+        return "Segure os dois botões para abrir ou fechar o menu online durante o jogo. O jogo não recebe a combinação.";
+    if (text == kChordTakenHelp) return "%s contém o botão de Pular diálogos. Escolha outra combinação.";
+    if (text == kButtonTakenHelp) return "Esse botão faz parte da combinação do menu online (%s). Escolha outro.";
     if (text == "Triangle") return "Triângulo";
     if (text == kRevealFullMapLabel) return "Revelar mapa completo";
     if (text == kRevealFullMapHelp)

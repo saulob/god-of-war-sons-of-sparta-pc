@@ -300,6 +300,18 @@ int runtime_pad_slot_human(int slot) {
     if (slot==0) return 1;
     return slot>0 && slot<MAX_PADS && slots[slot].gamepad;
 }
+/* The online menu's combination belongs to the overlay from the moment both are held until both are released, so a
+ * half release never reaches the game. */
+static bool online_chord_active(int slot, SDL_Gamepad *g, const SosPadChord *chord) {
+    static bool latched[MAX_PADS];
+    const bool bound=chord->first>=0;
+    const bool first=bound && SDL_GetGamepadButton(g,(SDL_GamepadButton)chord->first);
+    const bool second=bound && SDL_GetGamepadButton(g,(SDL_GamepadButton)chord->second);
+    if (first && second) latched[slot]=true;
+    else if (!first && !second) latched[slot]=false;
+    return latched[slot];
+}
+
 static void sample_host(int slot, PadData *d) {
     memset(d,0,sizeof(*d));
     d->left_x=d->left_y=d->right_x=d->right_y=128;
@@ -329,14 +341,14 @@ static void sample_host(int slot, PadData *d) {
         d->buttons|=tap;
     }
     if (g) {
-        /* L3 and R3 together belong to the Options menu: the game never sees the pair. */
-        const bool chord=SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_LEFT_STICK) && SDL_GetGamepadButton(g,SDL_GAMEPAD_BUTTON_RIGHT_STICK);
+        const SosPadChord *online=sos_online_chord(keys.online_chord);
+        const bool chord=online_chord_active(slot,g,online);
         const int kind=pad_kind_of(g);
         const bool playstation=kind==SOS_PAD_PLAYSTATION4 || kind==SOS_PAD_PLAYSTATION5;
         for (size_t i=0;i<pad_map.count;++i) {
             const int source=pad_map.entries[i].source;
             if (playstation && back_is_touchpad && source==SDL_GAMEPAD_BUTTON_BACK && pad_map.entries[i].ps==BTN_TOUCHPAD) continue;
-            if (chord && (source==SDL_GAMEPAD_BUTTON_LEFT_STICK || source==SDL_GAMEPAD_BUTTON_RIGHT_STICK)) continue;
+            if (chord && (source==online->first || source==online->second)) continue;
             if (SDL_GetGamepadButton(g,(SDL_GamepadButton)source)) d->buttons|=pad_map.entries[i].ps;
         }
         const uint32_t mapped=d->buttons;
@@ -524,7 +536,7 @@ static int skip_dialogue_held(void) {
     const int key=keys.scancode[SOS_KEY_HOTKEY_SKIP_DIALOGUE];
     const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
     if (k && key>SDL_SCANCODE_UNKNOWN && key!=keys.scancode[SOS_KEY_HOTKEY_CHEATS_MENU] &&
-        key!=keys.scancode[SOS_KEY_HOTKEY_WINDOW_MODE] && k[key]) return 1;
+        key!=keys.scancode[SOS_KEY_HOTKEY_WINDOW_MODE] && key!=keys.scancode[SOS_KEY_HOTKEY_ONLINE_MENU] && k[key]) return 1;
     SDL_Gamepad *g=slots[0].gamepad;
     return g && keys.skip_dialogue_button>SDL_GAMEPAD_BUTTON_INVALID &&
            keys.skip_dialogue_button<SDL_GAMEPAD_BUTTON_COUNT &&

@@ -6,7 +6,7 @@
   SonsOfSpartaPC-v<version>-x86_64.AppImage (+ .sha256) built by tools/package-linux.sh.
   Builds CMake Release (build\cmake\clang64-release), verifies PE metadata (GUI subsystem 2, ProductVersion ==
   CMakeLists.txt VERSION), splits debug symbols to dist\<name>-symbols\, resolves transitive DLL imports via
-  llvm-objdump, verifies LGPL FFmpeg, collects all third-party and MSYS2 licenses, scans for forbidden files,
+  llvm-objdump, verifies the pinned FFmpeg, collects all third-party and MSYS2 licenses, scans for forbidden files,
   magic bytes, local machine paths (ASCII & UTF-16LE), DEBUG_SAULO, and updater-protected paths. The release
   stage is dist\<name>\, kept after packaging; dist\<name>.zip (+ .zip.sha256) is written from that exact folder and
   re-extracted to verify every file. Never publishes anything.
@@ -223,8 +223,8 @@ function Test-ReleaseFolder([string]$Folder, [string]$Version, [string]$Objdump)
         }
 
         if ($extLower -eq '.dll' -and ($nameLower -like 'av*.dll' -or $nameLower -like 'sw*.dll')) {
-            if (-not (Test-LgplFFmpegDll $f.FullName)) {
-                $problems.Add("FFmpeg DLL is not the pinned LGPL build: $rel")
+            if (-not (Test-PinnedFFmpegDll $f.FullName)) {
+                $problems.Add("FFmpeg DLL is not the pinned build: $rel")
             }
         }
 
@@ -419,9 +419,8 @@ try {
     if (Test-Path -LiteralPath $ffmpegLicSrc) {
         $ffmpegLicDst = Join-Path $licensesDir 'ffmpeg'
         New-Item -ItemType Directory -Force -Path $ffmpegLicDst | Out-Null
-        foreach ($lf in 'LICENSE.md', 'COPYING.LGPLv2.1', 'BUILD.txt') {
-            $p = Join-Path $ffmpegLicSrc $lf
-            if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $ffmpegLicDst $lf) -Force }
+        foreach ($lf in Get-ChildItem -LiteralPath $ffmpegLicSrc -File | Where-Object Name -notlike 'dcp-*') {
+            Copy-Item -LiteralPath $lf.FullName -Destination (Join-Path $ffmpegLicDst $lf.Name) -Force
         }
     }
 

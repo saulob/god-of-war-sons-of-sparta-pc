@@ -57,6 +57,8 @@ void runtime_log_flush(void);
 void runtime_log_mark_clean_exit(void);
 void runtime_log_mark_crash(void);
 void runtime_log_finalize(void);
+// runtime_online.cpp
+void runtime_online_leave(void);
 // startup_phase.c
 void sos_startup_phase(const char* phase);
 const char* sos_startup_phase_current(void);
@@ -261,6 +263,7 @@ extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
         }
         sos_startup_phase("runtime window closed");
         LOG_INFO(Frontend, "Window closed by user");
+        runtime_online_leave();
         dcpgpu_touch_release(); // Gamescope touch mode back to each root: no destructor runs after _Exit
         runtime_log_mark_clean_exit();
         runtime_log_finalize();

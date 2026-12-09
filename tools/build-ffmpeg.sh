@@ -16,8 +16,11 @@ prefix=$(to_unix "${1:?usage: tools/build-ffmpeg.sh [--check] PREFIX [WORK]}")
 prefix=$(realpath -m -- "$prefix")
 pin=$root/gpu/ffmpeg.txt
 field() { awk -v key="$1" '{ gsub(/\r/, "") } $1 == key { $1 = ""; sub(/^ /, ""); print }' "$pin"; }
-version=$(field version) url=$(field url) sha256=$(field sha256)
+version=$(field version) url=$(field url) sha256=$(field sha256) license=$(field license)
 [[ -n $version && $url == https://* && $sha256 =~ ^[0-9a-f]{64}$ ]] || die "$pin needs version, an https url and sha256"
+[[ -n $license ]] || die "$pin needs the license FFmpeg's configure must report"
+jobs=${FFMPEG_JOBS:-4}
+[[ $jobs =~ ^[1-9][0-9]?$ ]] || die "FFMPEG_JOBS must be 1-99: $jobs"
 case $(uname -s) in
     MINGW*|MSYS*) platform=windows ;;
     Linux) platform=linux ;;
@@ -57,14 +60,26 @@ else
     work=$(mktemp -d)
     trap '[[ $work == /*/* ]] && rm -rf -- "$work"' EXIT
 fi
+fetch() { # url sha256 file
+    if ! echo "$2  $3" | sha256sum -c --status - 2>/dev/null; then
+        echo "Fetching $1"
+        curl -fsSL --retry 3 -o "$3.part" "$1"
+        echo "$2  $3.part" | sha256sum -c --status - ||
+            { rm -f "$3.part"; die "$1 does not match the SHA-256 in gpu/ffmpeg.txt"; }
+        mv -f "$3.part" "$3"
+    fi
+}
 tarball=$work/ffmpeg-$version.tar.xz
-if ! echo "$sha256  $tarball" | sha256sum -c --status - 2>/dev/null; then
-    echo "Fetching FFmpeg $version"
-    curl -fsSL --retry 3 -o "$tarball.part" "$url"
-    echo "$sha256  $tarball.part" | sha256sum -c --status - ||
-        { rm -f "$tarball.part"; die "$url does not match the SHA-256 in gpu/ffmpeg.txt"; }
-    mv -f "$tarball.part" "$tarball"
-fi
+fetch "$url" "$sha256" "$tarball"
+# dep NAME PLATFORMS URL SHA256: the build inputs of this platform, fetched beside FFmpeg's tarball.
+declare -A dep_file=()
+while read -r name platforms dep_url dep_sha256; do
+    [[ ,$platforms, == *,"$platform",* ]] || continue
+    [[ $name =~ ^[a-z0-9]+$ && $dep_url == https://* && $dep_sha256 =~ ^[0-9a-f]{64}$ ]] ||
+        die "$pin has a malformed dep line for $name"
+    dep_file[$name]=$work/$name-${dep_sha256:0:16}.tar
+    fetch "$dep_url" "$dep_sha256" "${dep_file[$name]}"
+done < <(awk '{ gsub(/\r/, "") } $1 == "dep" { $1 = ""; sub(/^ /, ""); print }' "$pin")
 # A scanner can briefly hold files of an interrupted build: retry the removal, then stop rather than mix old and new sources.
 discard() {
     local attempt
@@ -84,13 +99,50 @@ tar -xJf "$tarball" -C "$src" --strip-components=1
 [[ -f $src/configure && -f $src/LICENSE.md ]] || die "$tarball did not extract into $src"
 cd "$work/build"
 
+# The inputs reach FFmpeg's configure through the environment: its arguments are stored in the libraries.
+dep_prefix=$work/build/deps
+dep_native=$dep_prefix
+[[ $platform == windows ]] && dep_native=$(cygpath -m "$dep_prefix")
+dep_notices=$work/build/dep-notices
+mkdir -p "$dep_prefix/include" "$dep_prefix/lib/pkgconfig" "$dep_notices"
+first_comment() { awk '/\/\*/ { on = 1 } on { print } on && /\*\// { exit }' "$1"; }
+for name in "${!dep_file[@]}"; do
+    dir=$work/build/$name
+    mkdir -p "$dir"
+    tar -xf "${dep_file[$name]}" -C "$dir" --strip-components=1
+    case $name in
+        nvheaders)
+            make -C "$dir" install PREFIX="$dep_native" >/dev/null
+            first_comment "$dir/include/ffnvcodec/nvEncodeAPI.h" >"$dep_notices/nv-codec-headers.txt" ;;
+        amfheaders)
+            cp -R "$dir/AMF" "$dep_prefix/include/"
+            first_comment "$dir/AMF/core/Version.h" >"$dep_notices/AMF-headers.txt" ;;
+        x264)
+            x264_options=(--prefix="$dep_native" --enable-static --enable-pic --disable-cli --disable-opencl --bit-depth=8
+                --chroma-format=420 --disable-avs --disable-swscale --disable-lavf --disable-ffms --disable-gpac --disable-lsmash)
+            if [[ $platform == windows ]]; then
+                x264_options+=(--host=x86_64-w64-mingw32)
+                export AR=llvm-ar RANLIB=llvm-ranlib STRIP=llvm-strip
+            fi
+            (cd "$dir" && CC=$cc ./configure "${x264_options[@]}" >configure.log 2>&1) ||
+                { tail -40 "$dir/configure.log" >&2; die 'x264 configure failed'; }
+            make -C "$dir" -j"$jobs" >"$dir/make.log" 2>&1 || { tail -40 "$dir/make.log" >&2; die 'x264 build failed'; }
+            make -C "$dir" install-lib-static >/dev/null 2>&1 || die 'x264 install failed'
+            cp -f "$dir/COPYING" "$dep_notices/x264-COPYING.txt" ;;
+        *) die "gpu/ffmpeg.txt names an unknown dep: $name" ;;
+    esac
+done
+# MSYS2 converts this POSIX list for the Windows pkgconf; the .pc files already hold Windows paths.
+export PKG_CONFIG_PATH="$dep_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export CPATH="$dep_native/include" LIBRARY_PATH="$dep_native/lib"
+
 echo "Building FFmpeg $version ($platform) into $prefix"
 # The libraries carry their configure line and source file names. Sources in ./src make configure use the relative
 # path "src", and a neutral prefix keeps the install folder out of them.
 src/configure --prefix=/ffmpeg --cc="$cc" "${options[@]}" >configure.log 2>&1 ||
     { tail -40 configure.log >&2; die 'FFmpeg configure failed'; }
-grep -qx 'License: LGPL version 2.1 or later' configure.log || die 'FFmpeg was not configured as LGPL 2.1 or later'
-make -j"$(nproc)" >make.log 2>&1 || { tail -40 make.log >&2; die 'FFmpeg build failed'; }
+grep -qxF "License: $license" configure.log || die "FFmpeg was not configured as $license"
+make -j"$jobs" >make.log 2>&1 || { tail -40 make.log >&2; die 'FFmpeg build failed'; }
 make install DESTDIR="$work/install" >install.log 2>&1 || { tail -20 install.log >&2; die 'FFmpeg install failed'; }
 staged=$work/install/ffmpeg
 # pkgconf and clang are Windows programs there: they need the prefix as S:/...
@@ -102,6 +154,9 @@ if [[ $platform == windows ]]; then
 fi
 sed -i "s|=/ffmpeg|=$pc_prefix|g" "$staged"/lib/pkgconfig/libav*.pc "$staged"/lib/pkgconfig/libsw*.pc
 ! grep -qE '(=|-[IL])/ffmpeg(/|$)' "$staged"/lib/pkgconfig/*.pc || die 'pkg-config files still name /ffmpeg'
+# Static x264 is inside libavcodec: its build folder is only a leftover of the private link flags.
+sed -i -e "s|-L$dep_native/lib||g" -e "s|-I$dep_native/include||g" "$staged"/lib/pkgconfig/*.pc
+! grep -qF -- "$work" "$staged"/lib/pkgconfig/*.pc || die 'pkg-config files name the build folder'
 built=()
 for lib in "$staged"/bin/av*.dll "$staged"/bin/sw*.dll "$staged"/lib/*.dll.a "$staged"/lib/libav*.so.* "$staged"/lib/libsw*.so.*; do
     [[ -f $lib && ! -L $lib ]] || continue
@@ -114,6 +169,8 @@ done
 licenses=$staged/share/licenses/ffmpeg
 mkdir -p "$licenses"
 cp -f "$src/LICENSE.md" "$src/COPYING.LGPLv2.1" "$licenses/"
+if [[ $license == GPL* ]]; then cp -f "$src/COPYING.GPLv2" "$licenses/"; fi
+cp -f "$dep_notices"/* "$licenses/" 2>/dev/null || true
 printf '%s\n%s\n' "FFmpeg $version, $url (SHA-256 $sha256)" "./configure ${options[*]}" >"$licenses/BUILD.txt"
 (cd "$staged" && sha256sum -- "${built[@]}") >"$licenses/dcp-libs.sha256"
 printf '%s' "$expected" >"$licenses/dcp-build.stamp"

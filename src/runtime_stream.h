@@ -34,7 +34,7 @@ int runtime_stream_guest_start(uint32_t session, RuntimeStreamSend send, Runtime
 void runtime_stream_guest_stop(void);
 RuntimeStreamState runtime_stream_guest_state(void);
 /* Why the stream failed, empty otherwise. */
-const char *runtime_stream_failure(void);
+void runtime_stream_failure(char *out, size_t size);
 
 /* The game's own output, from runtime_audio.c: interleaved stereo s16 at 48 kHz. `music` is any port but the main one. */
 int runtime_stream_audio_wanted(void);

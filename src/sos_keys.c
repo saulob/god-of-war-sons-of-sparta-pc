@@ -32,6 +32,7 @@ const SosKeyInfo sos_key_actions[SOS_KEY_COUNT] = {
     {"hotkey_cheats_menu", "Cheats menu", SDL_SCANCODE_F10},
     {"hotkey_window_mode", "Window mode", SDL_SCANCODE_F11},
     {"hotkey_skip_dialogue", "Skip Dialogue", SDL_SCANCODE_G},
+    {"hotkey_online_menu", "Online menu", SDL_SCANCODE_F9},
 };
 
 /* SDL's own names for the buttons a shortcut may use, saved as they are so a later SDL keeps reading them. */
@@ -111,6 +112,7 @@ const char *sos_key_name(int scancode, char *buffer, size_t size) {
 void sos_keys_defaults(SosKeyMap *map) {
     for (int i=0;i<SOS_KEY_COUNT;++i) map->scancode[i]=sos_key_actions[i].default_scancode;
     map->skip_dialogue_button=sos_pad_button_from_name(SOS_SKIP_DIALOGUE_BUTTON_DEFAULT);
+    map->online_chord=0;
 }
 
 int sos_keys_apply(SosKeyMap *map, const char *ini_key, const char *value) {
@@ -118,6 +120,12 @@ int sos_keys_apply(SosKeyMap *map, const char *ini_key, const char *value) {
         const int button=sos_pad_button_from_name(value);
         if (button<0) return 0;
         map->skip_dialogue_button=button;
+        return 1;
+    }
+    if (!strcmp(ini_key,SOS_ONLINE_CHORD_KEY)) {
+        const int chord=sos_online_chord_from_name(value);
+        if (chord<0) return 0;
+        map->online_chord=chord;
         return 1;
     }
     for (int i=0;i<SOS_KEY_COUNT;++i) {

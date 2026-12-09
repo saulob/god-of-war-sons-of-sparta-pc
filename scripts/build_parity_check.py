@@ -239,7 +239,8 @@ def check_pit_online(gate, builds, sources):
         entries = re.findall(r"\{0x[0-9a-f]+u, (\d+), (\d+), -1, ([01]),", sites)
         lifecycle = [("6", "6", "0")] * 4 + [("5", "5", "0"), ("5", "5", "1")]
         selection = [("5", "5", "0"), ("5", "5", "0"), ("6", "6", "0"), ("6", "6", "0")]
-        gate.check(entries == lifecycle + selection, f"{key}: Pit Online is missing a complete lifecycle entry")
+        returns = [("6", "6", "0")] * 2  # the Pit entrance and the title screen
+        gate.check(entries == lifecycle + selection + returns, f"{key}: Pit Online is missing a complete lifecycle entry")
     default = re.search(r'kImageId\[\] = "([^"]+)"', sources["src/online/constants.h"])
     gate.check(default is not None and default.group(1) in keys, "the Online default build must be supported")
 
@@ -257,7 +258,7 @@ def check_pit_stats(gate, builds, sources):
     for key, size, sites in profiles:
         gate.check(int(size, 16) == sizes.get(key), f"{key}: Pit statistics image size")
         entries = re.findall(r"\{0x[0-9a-f]+u, (\d+), (\d+), -1, 0,", sites)
-        gate.check(len(entries) == 13, f"{key}: Pit statistics is missing a lifecycle, score, death or revive entry")
+        gate.check(len(entries) == 14, f"{key}: Pit statistics is missing a lifecycle, score, death, revive or main menu entry")
         shapes.add(tuple(entries))
     gate.check(len(shapes) <= 1, "Pit statistics entries differ in shape between builds")
 

@@ -15,8 +15,10 @@
 #include <vector>
 
 #include "dcp_stream.h"
+#include "dcp_stream_wait.h"
 #include "online/stream_protocol.h"
 #include "runtime_stream.h"
+#include "stream_drain.h"
 
 using Clock = std::chrono::steady_clock;
 
@@ -37,7 +39,8 @@ struct Link {
     std::deque<std::vector<uint8_t>> to_guest;
     std::atomic<int> loss_percent{0};
     std::atomic<bool> cut{false};
-    std::atomic<uint64_t> sent_to_guest{0}, dropped{0}, to_host{0};
+    std::atomic<uint64_t> sent_to_guest{0}, dropped{0}, to_host{0}, bytes_to_guest{0};
+    uint64_t delivered = 0;
     std::mt19937 rng{7};
 } link;
 
@@ -53,11 +56,11 @@ extern "C" void runtime_audio_viewer_put(const int16_t* stereo, uint32_t frames)
 }
 
 static int HostSends(void*, const uint8_t* data, size_t size) {
-    if (link.cut) return 1;
-    ++link.sent_to_guest;
     const auto type = sos::online::stream::TypeOf(data, size);
     {
         std::lock_guard lock(link.mutex);
+        if (link.cut) return 1;
+        ++link.sent_to_guest;
         const bool video = type == sos::online::stream::PacketType::kVideo;
         if (video && link.loss_percent > 0 && int(link.rng() % 100) < link.loss_percent) {
             ++link.dropped;
@@ -65,6 +68,7 @@ static int HostSends(void*, const uint8_t* data, size_t size) {
         }
         link.to_guest.emplace_back(data, data + size);
     }
+    link.bytes_to_guest += size;
     return 1;
 }
 
@@ -80,6 +84,7 @@ static size_t GuestReceives(void*, uint8_t* buffer, size_t capacity) {
     if (link.to_guest.empty()) return 0;
     const auto datagram = std::move(link.to_guest.front());
     link.to_guest.pop_front();
+    ++link.delivered;
     const size_t size = std::min(capacity, datagram.size());
     std::memcpy(buffer, datagram.data(), size);
     return size;
@@ -138,18 +143,22 @@ struct Stats {
 struct Run {
     uint64_t frames = 0, pictures = 0, bad_index = 0;
     uint64_t last_serial = 0;
+    std::vector<ShownPicture> shown;
     Stats latency_ms;
     bool saw_live = false;
     double live_after = 0;
 };
 
 static std::vector<double> submitted(65536, 0.0);
+static std::mutex submit_mutex;
+static std::atomic<uint64_t> submitted_frames{0};
 static uint32_t index = 0;
 
 // Runs the host's present loop (60 submissions a second) and the guest's present loop (60 polls a second) for `seconds`.
-static Run Drive(double seconds, bool audio) {
+// Both stand for vblanks, so they wait with the product's own timer: sleep_for rounds up to the system tick.
+static Run Drive(double seconds, bool audio, uint64_t on_screen = 0) {
     Run run;
-    std::vector<uint8_t> frame;
+    run.last_serial = on_screen;
     std::thread feeder;
     std::atomic<bool> stop{false};
     if (audio) {
@@ -170,18 +179,33 @@ static Run Drive(double seconds, bool audio) {
             }
         });
     }
+    std::thread host([&] {
+        std::vector<uint8_t> frame;
+        DcpStream::Waiter waiter;
+        double next = Now();
+        while (!stop) {
+            if (DcpStream::HostWantsFrame()) {
+                uint32_t width = 0, height = 0;
+                DcpStream::HostNoteSource(1920, 1080);
+                DcpStream::HostCaptureSize(width, height);
+                const uint32_t frame_index = index++;
+                Scene(frame, width, height, frame_index);
+                {
+                    std::lock_guard lock(submit_mutex);
+                    submitted[frame_index & 0xffff] = Now();
+                }
+                DcpStream::HostSubmitFrame(frame.data(), width, height, width * 4);
+                ++submitted_frames;
+            }
+            next += 1.0 / 60.0;
+            const double wait = next - Now();
+            if (wait > 0) waiter.SleepFor(wait);
+        }
+    });
     const double start = Now();
     double next = start;
+    DcpStream::Waiter waiter;
     while (Now() - start < seconds) {
-        if (DcpStream::HostWantsFrame()) {
-            uint32_t width = 0, height = 0;
-            DcpStream::HostCaptureSize(width, height);
-            Scene(frame, width, height, index);
-            submitted[index & 0xffff] = Now();
-            DcpStream::HostSubmitFrame(frame.data(), width, height, width * 4);
-            ++run.frames;
-            ++index;
-        }
         if (auto picture = DcpStream::GuestPicture()) {
             if (picture->serial != run.last_serial) {
                 run.last_serial = picture->serial;
@@ -191,21 +215,42 @@ static Run Drive(double seconds, bool audio) {
                     run.live_after = Now() - start;
                 }
                 const int shown = ReadIndex(*picture);
-                if (submitted[size_t(shown)] > 0) run.latency_ms.Add((Now() - submitted[size_t(shown)]) * 1000.0);
+                double sent = 0;
+                {
+                    std::lock_guard lock(submit_mutex);
+                    sent = submitted[size_t(shown)];
+                }
+                const double at = Now();
+                run.shown.push_back({sent, at, shown});
+                if (sent > 0) run.latency_ms.Add((at - sent) * 1000.0);
                 else ++run.bad_index;
             }
         }
         next += 1.0 / 60.0;
         const double wait = next - Now();
-        if (wait > 0) std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+        if (wait > 0) waiter.SleepFor(wait);
     }
     stop = true;
+    host.join();
     if (feeder.joinable()) feeder.join();
+    run.frames = submitted_frames.exchange(0);
     return run;
 }
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    {
+        DcpStream::Waiter waiter;
+        std::vector<double> waits;
+        for (int i = 0; i < 101; ++i) {
+            const double started = Now();
+            waiter.SleepFor(0.001);
+            waits.push_back((Now() - started) * 1000.0);
+        }
+        std::sort(waits.begin(), waits.end());
+        std::printf("pacing wait of 1 ms: p50 %.2f ms, p95 %.2f ms, max %.2f ms\n", waits[50], waits[95], waits.back());
+        Check(waits[50] < 4.0, "a 1 ms pacing wait does not fall back to the 15.6 ms system tick");
+    }
     Check(!DcpStream::HostWantsFrame() && !DcpStream::GuestLive() && !DcpStream::GuestPicture(), "idle engines capture and show nothing");
     Check(runtime_stream_host_state() == RUNTIME_STREAM_IDLE && runtime_stream_guest_state() == RUNTIME_STREAM_IDLE, "idle states");
     Check(!runtime_stream_audio_wanted(), "no audio is tapped before a guest watches");
@@ -215,18 +260,30 @@ int main() {
         Check(!DcpStream::HostWantsFrame(), "the host waits for the guest before capturing");
         Check(runtime_stream_guest_start(0x1234, GuestSends, GuestReceives, nullptr) == 1, "the guest's engine starts");
         Check(viewer_opened == 1, "the guest takes over the audio output");
+        const uint64_t wire_before = link.bytes_to_guest;
         const Run run = Drive(6.0, true);
+        const double wire_mbps = double(link.bytes_to_guest - wire_before) * 8.0 / 1e6 / 6.0;
         Check(run.saw_live && runtime_stream_guest_state() == RUNTIME_STREAM_LIVE && DcpStream::GuestLive(), "the guest goes live");
         Check(runtime_stream_host_state() == RUNTIME_STREAM_LIVE, "the host's stream is live");
         Check(run.live_after < 6.0, "the first picture arrives within seconds (the encoder opens first)");
         Check(run.pictures > 100 && run.bad_index == 0, "the guest shows a steady stream of the host's own frames");
+        Check(run.pictures * 100 >= run.frames * 85, "the guest presents at least 85 percent of the frames the host captured");
+        Check(wire_mbps >= 20.0 * 1.2 * 0.85 && wire_mbps <= 20.0 * 1.2 * 1.15,
+              "the wire carries the 20 Mbit/s video with its 20 percent parity, no more and no less");
         Check(run.latency_ms.Percentile(0.5) < 400.0, "capture to display stays well below half a second");
-        std::printf("measured on this machine over in-memory datagrams, 1280x720 at 60 fps (encoder: see the log above):\n");
+        const auto first = DcpStream::GuestPicture();
+        int shown_width = 0, shown_height = 0;
+        DcpStream::GuestPictureSize(shown_width, shown_height);
+        Check(first && first->width == 1920 && first->height == 1080 && shown_width == 1920 && shown_height == 1080,
+              "a healthy path streams the game's own 1080p, with no bars and no reduction to 720p");
+        Check(DcpStream::GuestShownFrames() >= run.pictures, "the guest counts the new pictures it takes for display");
+        std::printf("measured on this machine over in-memory datagrams, 1920x1080 at 60 fps (encoder: see the log above):\n");
         std::printf("  first picture %.2f s after the guest started\n", run.live_after);
         std::printf("  %llu frames captured, %llu pictures shown\n", static_cast<unsigned long long>(run.frames),
                     static_cast<unsigned long long>(run.pictures));
-        std::printf("  capture to display ms: mean %.1f  p50 %.1f  p95 %.1f  max %.1f  (includes the %.0f ms playout delay)\n",
-                    run.latency_ms.Mean(), run.latency_ms.Percentile(0.5), run.latency_ms.Percentile(0.95), run.latency_ms.Max(), 90.0);
+        std::printf("  capture to display ms: mean %.1f  p50 %.1f  p95 %.1f  max %.1f  (includes the adaptive playout delay, now %.1f ms)\n",
+                    run.latency_ms.Mean(), run.latency_ms.Percentile(0.5), run.latency_ms.Percentile(0.95), run.latency_ms.Max(),
+                    DcpStream::GuestPlayoutDelayMs());
         Check(runtime_stream_audio_wanted(), "the host taps the game's audio once the guest watches");
         {
             std::lock_guard lock(audio_mutex);
@@ -241,29 +298,58 @@ int main() {
                     static_cast<unsigned long long>(link.sent_to_guest.load()), static_cast<unsigned long long>(link.to_host.load()));
     }
 
+    uint64_t on_screen = 0;
+    int index_on_screen = -1;
     {   // Loss: pictures keep coming, every one of them real, and the rate control reacts.
         link.loss_percent = 5;
         const Run run = Drive(5.0, false);
         link.loss_percent = 0;
+        std::printf("  5%% loss: %llu pictures shown, %llu corrupted, capture to display p50 %.1f ms p95 %.1f ms, %llu datagrams dropped\n",
+                    static_cast<unsigned long long>(run.pictures), static_cast<unsigned long long>(run.bad_index),
+                    run.latency_ms.Percentile(0.5), run.latency_ms.Percentile(0.95), static_cast<unsigned long long>(link.dropped.load()));
         Check(run.pictures > 30 && run.bad_index == 0, "pictures keep arriving under 5 percent loss, none of them corrupted");
         Check(link.dropped > 2, "video datagrams were actually dropped");
-        std::printf("  5%% loss: %llu pictures shown, capture to display p50 %.1f ms p95 %.1f ms, %llu datagrams dropped\n",
-                    static_cast<unsigned long long>(run.pictures), run.latency_ms.Percentile(0.5), run.latency_ms.Percentile(0.95),
-                    static_cast<unsigned long long>(link.dropped.load()));
         const Run after = Drive(5.0, false);
         Check(after.pictures > 30, "the stream is healthy again after the loss");
+        on_screen = after.last_serial;
+        index_on_screen = after.shown.back().index;
     }
 
     {   // A stalled path: nothing is delivered for a while, then everything resumes without a restart and without a backlog.
-        link.cut = true;
-        const Run quiet = Drive(1.5, false);
-        link.cut = false;
+        const double delay_ms = DcpStream::GuestPlayoutDelayMs();
+        const uint64_t shown_before = DcpStream::GuestShownFrames();
+        uint64_t in_flight = 0, delivered_before = 0;
+        double cut_at = 0;
         {
             std::lock_guard lock(link.mutex);
-            link.to_guest.clear();
+            link.cut = true;
+            cut_at = Now();
+            in_flight = link.to_guest.size();
+            delivered_before = link.delivered;
         }
+        const Run quiet = Drive(1.5, false, on_screen);
+        const uint64_t shown_during = DcpStream::GuestShownFrames() - shown_before;
+        bool nothing_new_received = false;
+        {
+            std::lock_guard lock(link.mutex);
+            nothing_new_received = link.delivered - delivered_before == in_flight && link.to_guest.empty();
+            link.cut = false;
+        }
+        double oldest = 0, newest = 0, last = 0;
+        for (const ShownPicture& picture : quiet.shown) {
+            const double age = (cut_at - picture.captured) * 1000.0;
+            oldest = std::max(oldest, age);
+            newest = newest > 0 ? std::min(newest, age) : age;
+            last = (picture.shown - cut_at) * 1000.0;
+        }
+        std::printf("  cut with %.0f ms playout delay: %zu buffered pictures shown, captured %.0f to %.0f ms before it, last shown %.0f ms after it\n",
+                    delay_ms, quiet.shown.size(), newest, oldest, last);
         const Run back = Drive(4.0, false);
-        Check(quiet.pictures < 10, "nothing new is shown while the path is cut");
+        Check(nothing_new_received, "the guest receives nothing but what was already in flight at the cut");
+        Check(shown_during == quiet.pictures, "every picture counted during the cut was taken from the buffer once");
+        const char* violation = DrainViolation(quiet.shown, cut_at, index_on_screen);
+        if (violation) std::fprintf(stderr, "drain: %s\n", violation);
+        Check(quiet.bad_index == 0 && !violation, "the buffer drains only what it held at the cut, then the picture holds");
         Check(back.pictures > 60 && runtime_stream_guest_state() == RUNTIME_STREAM_LIVE, "the stream resumes by itself");
         Check(back.latency_ms.Percentile(0.5) < 400.0, "no delay accumulated during the interruption");
     }

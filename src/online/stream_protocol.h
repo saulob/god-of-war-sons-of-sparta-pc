@@ -1,6 +1,6 @@
 // The host's game stream: video and audio datagrams from seat 0 to the guest, and the guest's reports back. Everything is
-// bounded before it is used and carries no addresses, pointers or code. Video is H.264 access units split into fragments;
-// audio is 48 kHz stereo PCM in chunks of at most 256 frames.
+// bounded before it is used and carries no addresses, pointers or code. Video is H.264 access units split into data
+// fragments plus Reed-Solomon parity fragments; audio is 48 kHz stereo PCM in chunks of at most 256 frames.
 #pragma once
 
 #include <cstddef>
@@ -12,12 +12,17 @@ namespace sos::online::stream {
 
 inline constexpr uint8_t kMagic0 = 'S';
 inline constexpr uint8_t kMagic1 = 'V';
-inline constexpr uint8_t kVersion = 1;
+inline constexpr uint8_t kVersion = 2;
 inline constexpr size_t kMaxDatagram = 1200;
-inline constexpr size_t kVideoHeaderBytes = 28;
+inline constexpr size_t kVideoHeaderBytes = 31;
 inline constexpr size_t kMaxVideoPayload = kMaxDatagram - kVideoHeaderBytes;
-inline constexpr size_t kMaxFragments = 256;
-inline constexpr size_t kMaxFrameBytes = kMaxFragments * kMaxVideoPayload;
+inline constexpr size_t kMaxFragments = 256;  // data and parity together
+inline constexpr size_t kMaxDataFragments = 200;
+inline constexpr size_t kMaxFrameBytes = kMaxDataFragments * kMaxVideoPayload;
+inline constexpr unsigned kParityPercent = 20;
+
+// Parity fragments sent with a frame of `data` fragments: a fifth of them, at least one.
+inline constexpr size_t ParityFor(size_t data) { return (data * kParityPercent + 99) / 100; }
 inline constexpr uint16_t kMaxDimension = 3840;
 inline constexpr uint16_t kMinDimension = 64;
 
@@ -36,8 +41,10 @@ struct VideoFragment {
   uint32_t session = 0;
   uint16_t stream = 0;
   uint32_t frame = 0;
-  uint16_t index = 0;
-  uint16_t count = 0;
+  uint16_t index = 0;    // data fragments first, then parity
+  uint16_t count = 0;    // data fragments
+  uint8_t parity = 0;    // parity fragments
+  uint16_t tail = 0;     // payload bytes of the last data fragment; every other fragment carries kMaxVideoPayload
   bool key = false;
   Codec codec = Codec::kH264;
   uint16_t width = 0;

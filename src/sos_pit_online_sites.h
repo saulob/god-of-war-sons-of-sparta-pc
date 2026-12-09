@@ -11,15 +11,23 @@ enum {
     PIT_FN_SET_INTERACTABLE,
     PIT_FN_SELECT_VALID_BUTTON,
     PIT_FN_FOCUSED_MENU,
+    PIT_FN_DIALOGUE_INSTANCE,
+    PIT_FN_IS_PIT_MODE,
+    PIT_FN_DISPOSE_CHEST_VFX,
+    PIT_FN_REMOVE_PLAYERS,
+    PIT_FN_RETURN_TO_MAIN_MENU,
+    PIT_FN_IS_LOADING_LEVEL,
+    PIT_FN_ERASE_FADER,
     PIT_FN_COUNT,
 };
 
 typedef struct {
     const char *build;
     uint64_t image_size;
-    SosCheatSite sites[10];
+    SosCheatSite sites[12];
     SosCheatFunction functions[PIT_FN_COUNT];
     uint32_t menu_subsystem;
+    uint32_t manager_slot;
 } SosPitOnlineBuild;
 
 static const SosPitOnlineBuild kPitOnlineBuild_1_00 = {
@@ -35,6 +43,8 @@ static const SosPitOnlineBuild kPitOnlineBuild_1_00 = {
         {0x48dbcc0u, 5, 5, -1, 0, {0x55, 0x48, 0x89, 0xe5, 0x53}, {0x48dbcc0u, 0x48dbcf0u}, 0x453953525f9cb939ull},
         {0x4be5b90u, 6, 6, -1, 0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56}, {0x4be5b90u, 0x4be5eb0u}, 0xdd65f616054d726cull},
         {0x94b0d40u, 6, 6, -1, 0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57}, {0x94b0d40u, 0x94b1230u}, 0xc767624f91edf5c3ull},
+        {0x4bbcca0u, 6, 6, -1, 0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57}, {0x4bbcca0u, 0x4bbd260u}, 0x2cfd30f67b955f26ull},
+        {0x4be6790u, 6, 6, -1, 0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57}, {0x4be6790u, 0x4be68a0u}, 0x2467253c1f61cc43ull},
     },
     {
         {0x48d5920u, 0x48d5930u, 0x7b03ad95401e035full},
@@ -43,8 +53,16 @@ static const SosPitOnlineBuild kPitOnlineBuild_1_00 = {
         {0x9490a70u, 0x9490de0u, 0x5e9ddab36f788d3full},
         {0x48d86e0u, 0x48d9080u, 0xff3ba54a499121a9ull},
         {0x50ec8c0u, 0x50ec910u, 0x4d79cb7ef73d9cc4ull},
+        {0x3f7d520u, 0x3f7d6f0u, 0x155420cce4bb956cull},
+        {0x497f650u, 0x497f6c0u, 0x225b66ca6934256aull},
+        {0x4974690u, 0x4974aa0u, 0xa80f79ac4443f79cull},
+        {0x49853e0u, 0x4985d10u, 0xb7ea5f9049ef3797ull},
+        {0x4822870u, 0x4822a30u, 0xd24c3deb449d9a61ull},
+        {0x9037e50u, 0x9037ea0u, 0xf85dd08618136769ull},
+        {0x4fde4f0u, 0x4fde780u, 0xc4ee8f7e0f3cc148ull},
     },
     0xc0u,
+    0x9bbf810u,
 };
 
 static const SosPitOnlineBuild kPitOnlineBuild_1_01 = {
@@ -60,6 +78,8 @@ static const SosPitOnlineBuild kPitOnlineBuild_1_01 = {
         {0x48e24f0u, 5, 5, -1, 0, {0x55, 0x48, 0x89, 0xe5, 0x53}, {0x48e24f0u, 0x48e2520u}, 0x453953525f9cb939ull},
         {0x4bec370u, 6, 6, -1, 0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x56}, {0x4bec370u, 0x4bec690u}, 0x2f3d7cb6e52e9b19ull},
         {0x94c8230u, 6, 6, -1, 0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57}, {0x94c8230u, 0x94c8720u}, 0x276171cdd85ad5ccull},
+        {0x4bc3480u, 6, 6, -1, 0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57}, {0x4bc3480u, 0x4bc3a40u}, 0xba348df91e6017e9ull},
+        {0x4becf70u, 6, 6, -1, 0, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57}, {0x4becf70u, 0x4bed080u}, 0x8f59684a1f29d71dull},
     },
     {
         {0x48dc150u, 0x48dc160u, 0x7b03ad95401e035full},
@@ -68,8 +88,16 @@ static const SosPitOnlineBuild kPitOnlineBuild_1_01 = {
         {0x94a7f60u, 0x94a82d0u, 0xfdcf4a4228a280f6ull},
         {0x48def10u, 0x48df8b0u, 0x7297ae1c7c43a0c2ull},
         {0x50f6d10u, 0x50f6d60u, 0x91ead491ad80fbc7ull},
+        {0x3f819c0u, 0x3f81b90u, 0xb422f15326e7a86full},
+        {0x4985e80u, 0x4985ef0u, 0x11a6d43dc608ae68ull},
+        {0x497aec0u, 0x497b2d0u, 0x8b7e94f543817ddbull},
+        {0x498bc10u, 0x498c540u, 0x3ba52c6b6cec305cull},
+        {0x4828ba0u, 0x4828d60u, 0xc5301db42c9dc543ull},
+        {0x904f330u, 0x904f380u, 0x8b0cf156f02a35faull},
+        {0x4fe6650u, 0x4fe68e0u, 0x565d53bf8889635full},
     },
     0xc0u,
+    0x9bbfa70u,
 };
 
 static const SosPitOnlineBuild *const kPitOnlineBuilds[] = {

@@ -23,6 +23,8 @@ int fail_write_at = -1, writes;
 std::vector<PitTelemetryRun> finished;
 int ids;
 uint64_t clock_ms = 10'000;
+int pit_exits;
+size_t results_at_exit;
 
 void Check(bool ok, const char* what) {
     ++checks;
@@ -238,9 +240,11 @@ void Run(const SosPitStatsBuild& build, const std::filesystem::path& fixture) {
     invoke(PIT_STATS_RUN_SETUP, 0x10, 0x20);
     invoke(PIT_STATS_STATE_MACHINE_DISABLE, 0x10, 0x20);
     Check(finished.back().outcome == PIT_OUTCOME_UNKNOWN, "leaving The Pit without an outcome is unknown");
+    Check(pit_exits == 1 && results_at_exit == finished.size(), "the Pit torn down ends the online session, after the result");
     invoke(PIT_STATS_RUN_SETUP, 0x10, 0x20);
     invoke(PIT_STATS_INITIAL_SETUP, 0x10, 0x20);
     Check(finished.back().outcome == PIT_OUTCOME_UNKNOWN && finished.size() == 5, "the lobby reset closes an open run once");
+    Check(pit_exits == 1, "a lobby reset inside The Pit ends no session");
     // Deaths and revives from the game's own events, attributed by the player slot the instance list gives.
     pit_telemetry_set_death_tracking(1);
     Fill(native, build, 1, 0);
@@ -274,11 +278,28 @@ void Run(const SosPitStatsBuild& build, const std::filesystem::path& fixture) {
     invoke(PIT_STATS_RUN_SETUP, 0x10, 0x20);
     invoke(PIT_STATS_DEFEAT, 0x10, 0x20);
     Check(!finished.back().agonies_known, "a list larger than its array is not read");
+    const size_t before = finished.size();
+    Fill(native, build, 1, 350);
+    invoke(PIT_STATS_RUN_SETUP, 0x10, 0x20);
+    from[PIT_RET_ROOM_CLEAR](50, 0);
+    invoke(PIT_STATS_MAIN_MENU, 0x10, 0x20);
+    Check(finished.size() == before + 1 && finished.back().outcome == PIT_OUTCOME_QUIT && finished.back().score == 350 &&
+              finished.back().rooms_cleared == 1 && finished.back().deaths[0] == 0 && finished.back().timing_known,
+          "Return to Main Menu is a quit with the run's own score and rooms");
+    Check(pit_exits == 2 && results_at_exit == finished.size(), "and ends the online session after the result");
+    invoke(PIT_STATS_STATE_MACHINE_DISABLE, 0x10, 0x20);
+    invoke(PIT_STATS_MAIN_MENU, 0x10, 0x20);
+    Check(finished.size() == before + 1 && pit_exits == 4, "with no run open nothing more is recorded");
     std::printf("%s: %d hooks executed on the real method entries\n", build.build, int(PIT_STATS_SITE_COUNT));
     std::memset(image + build.manager_slot, 0, 8);
 }
 
 } // namespace
+
+extern "C" void runtime_online_pit_exit() {
+    ++pit_exits;
+    results_at_exit = finished.size();
+}
 
 extern "C" SosCheatWrite __real_sos_cheat_detour_write(const SosCheatDetour* detour, int install);
 extern "C" SosCheatWrite __wrap_sos_cheat_detour_write(const SosCheatDetour* detour, int install) {
@@ -294,6 +315,7 @@ int main(int argc, char** argv) {
     pit_telemetry_set_probes(&probes);
     for (const SosPitStatsBuild* build : kPitStatsBuilds) {
         pit_telemetry_reset();
+        pit_exits = 0;
         Run(*build, std::filesystem::path(argv[1]) / (std::string(build->build) + ".stats"));
     }
     std::printf("pit statistics native tests: %d checks passed\n", checks);

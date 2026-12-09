@@ -150,7 +150,7 @@ bool DecodeHostState(const uint8_t* data, size_t size, uint32_t* session, uint32
   Reader in(data, size);
   DecodeError error = DecodeError::kNone;
   if (!ReadHeader(in, PacketType::kHostState, *session, *seq, *state, &error)) return false;
-  return in.AtEnd() && *state <= 2;
+  return in.AtEnd() && *state <= kHostSessionEnded;
 }
 
 }  // namespace sos::online::pit

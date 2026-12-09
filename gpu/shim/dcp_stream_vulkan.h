@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The Vulkan side of the game stream. Host: the final game image (after post processing, before the overlay and the
-// notices) is scaled into a capture image of the stream's size and read back without waiting for the GPU. Guest: the
-// received picture is uploaded and shown in place of the local game's frame.
+// The Vulkan side of the game stream. Host: the game's own image, at the size of the game and never of the window, goes
+// through the post-process pass into a capture image of the stream's size, before any overlay or notice, and is read back
+// without waiting for the GPU. Guest: the received picture is uploaded and shown in place of the local game's frame.
 #pragma once
 
 #include <array>
 #include <vector>
 
 #include "common/types.h"
+#include "dcp_stream_capture.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
 #include <vk_mem_alloc.h>
@@ -23,40 +24,50 @@ bool EightBit(vk::Format format, bool& swap_red_blue);
 
 class Capture {
 public:
-    // Hands the newest finished readback to the encoder. Called every present, never waits.
+    struct Target {
+        vk::Image image;
+        vk::ImageView view;
+        u32 width{};
+        u32 height{};
+    };
+
+    // Hands every finished readback to the encoder, oldest first. Never waits.
     void Harvest(Vulkan::Scheduler& scheduler, VmaAllocator allocator);
-    // Records the capture of `source` (in TransferSrcOptimal) into `cmd`. False when no slot is free or the format cannot be
-    // streamed; the frame is then simply not captured.
-    bool Record(vk::CommandBuffer cmd, VmaAllocator allocator, vk::Format format, vk::Image source, u32 source_width,
-                u32 source_height, Vulkan::Scheduler& scheduler);
+    // Prepares the capture of one game frame at the size the stream profile asks for. On true `target` is a colour attachment
+    // of `format` (layout ColorAttachmentOptimal) for the caller to draw the frame into; false when this frame is not
+    // captured (no free slot, or a format that cannot be streamed).
+    bool Begin(vk::CommandBuffer cmd, vk::Device device, VmaAllocator allocator, vk::Format format,
+               Vulkan::Scheduler& scheduler, Target& target);
+    // Reads `target` back into the slot of Begin. The caller drew it with the layout left at General.
+    void End(vk::CommandBuffer cmd);
     // `tick` is the scheduler tick of the submission that holds the recorded copy.
     void Submitted(u64 tick);
-    void Destroy(VmaAllocator allocator, Vulkan::Scheduler& scheduler);
+    void Destroy(vk::Device device, VmaAllocator allocator, Vulkan::Scheduler& scheduler);
 
 private:
     struct Slot {
         VkBuffer buffer{};
         VmaAllocation allocation{};
         void* mapped{};
-        u64 tick{};
-        bool pending{};
         bool swap{};
         u32 width{};
         u32 height{};
     };
     static constexpr size_t kSlots = 3;
 
-    bool Ensure(VmaAllocator allocator, vk::Format format, u32 width, u32 height, Vulkan::Scheduler& scheduler);
-    void Release(VmaAllocator allocator, Vulkan::Scheduler& scheduler);
+    bool Ensure(vk::Device device, VmaAllocator allocator, vk::Format format, u32 width, u32 height,
+                Vulkan::Scheduler& scheduler);
+    void Release(vk::Device device, VmaAllocator allocator, Vulkan::Scheduler& scheduler);
 
     VkImage image_{};
     VmaAllocation image_allocation_{};
+    vk::ImageView view_{};
     vk::Format format_{};
     u32 width_{};
     u32 height_{};
     std::array<Slot, kSlots> slots_{};
-    Slot* current_{};
-    std::vector<uint8_t> swapped_;
+    DcpStreamCapture::SlotRing<kSlots> ring_;
+    size_t current_{DcpStreamCapture::SlotRing<kSlots>::kNone};
     bool format_logged_{};
 };
 

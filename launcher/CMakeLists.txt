@@ -82,7 +82,7 @@ sos_embed_page_icons("${PROJECT_SOURCE_DIR}/assets/launcher/icons")
 add_dependencies(sos_launcher_core sos_page_icons)
 target_sources(sos_launcher_core PRIVATE ${SOS_PAGE_ICON_SOURCE})
 
-add_library(sos_launcher STATIC bug_report_page.cpp host.cpp integrity_badge.cpp launcher.cpp leaderboard_page.cpp my_reports.cpp online_client.cpp online_page.cpp
+add_library(sos_launcher STATIC bug_report_page.cpp gpu_probe_process.cpp host.cpp integrity_badge.cpp launcher.cpp leaderboard_page.cpp my_reports.cpp online_client.cpp online_page.cpp
     online_settings.cpp online_view.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp trophy_page.cpp update_config.cpp
     updater/github_release.cpp updater/sha256.cpp updater/third_party/miniz/miniz.c
     updater/update_controller.cpp updater/update_http.cpp updater/update_job.cpp updater/update_paths.cpp

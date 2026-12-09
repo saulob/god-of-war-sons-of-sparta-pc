@@ -210,6 +210,7 @@ int runtime_online_active(void);
 /* The effective Online play setting, even while the service is connecting or unreachable. */
 int runtime_online_play_enabled(void);
 int runtime_online_viewing(void);
+int runtime_online_saves_held(void);
 /* The process is ending: the session and the lobby link are left cleanly (a second at most), so the friend sees the
  * player go at once instead of after the lobby's grace period. */
 void runtime_online_leave(void);
@@ -286,6 +287,10 @@ void runtime_savedata_report(void);
 enum { RUNTIME_SAVEDATA_MOUNTED, RUNTIME_SAVEDATA_WRITING };
 typedef void (*RuntimeSavedataObserver)(const char *title, const char *dir, int event, int existed, const char *path);
 void runtime_savedata_set_observer(RuntimeSavedataObserver observer);
+/* While held() is true no save of this PC is written: a guest plays another PC's game. */
+void runtime_savedata_set_write_gate(int (*held)(void));
+/* 1 while a save is mounted for writing: holding saves now would discard it at unmount. */
+int runtime_savedata_writing(void);
 /* OrbisSaveDataParam (1328 bytes) of a save directory of the current title. */
 #define RUNTIME_SAVE_PARAM_SIZE 1328
 int runtime_savedata_param(int32_t user, const char *dir, void *param);
@@ -298,6 +303,8 @@ void runtime_history_dump(void);
 /* Name of a guest thread handle, or NULL when it is not a live thread. */
 const char *runtime_thread_name(void *handle);
 uint64_t runtime_memory_flexible_available(void);
+/* Bytes of direct and flexible memory the game holds now. */
+void runtime_memory_usage(uint64_t *direct, uint64_t *flexible);
 /* Guest signal state of one thread (FreeBSD sigset layout: bit sig-1 of 128). Accessed atomically. */
 typedef struct RuntimeThreadSignals {
     uint32_t mask[4];

@@ -14,6 +14,12 @@ inline constexpr char kSkipDialogueButtonLabel[] = "Skip Dialogue (controller)";
 inline constexpr char kPressButtonHelp[] = "Press a button...  (Back cancels)";
 inline constexpr char kPortHotkeysHelp[] = "Click a shortcut, then press the new key or controller button. Esc or Back cancels.";
 inline constexpr char kHotkeyTakenHelp[] = "%s is already the %s hotkey. Choose another key.";
+inline constexpr char kControllerShortcutsLabel[] = "Controller shortcuts";
+inline constexpr char kOnlineChordLabel[] = "Online menu (controller)";
+inline constexpr char kOnlineChordHelp[] =
+    "Hold both buttons to open or close the online menu while playing. The game does not receive the pair.";
+inline constexpr char kChordTakenHelp[] = "%s holds the Skip Dialogue button. Choose another combination.";
+inline constexpr char kButtonTakenHelp[] = "That button is part of the online menu combination (%s). Choose another one.";
 
 inline constexpr char kRevealFullMapLabel[] = "Reveal Full Map";
 inline constexpr char kRevealFullMapHelp[] =

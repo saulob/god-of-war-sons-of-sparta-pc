@@ -1,5 +1,6 @@
 #include "online/stream_protocol.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace sos::online::stream {
@@ -74,6 +75,8 @@ std::optional<Packet> Done(DecodeError* error, Packet&& packet) {
   return std::move(packet);
 }
 
+size_t MaxParityFor(size_t data) { return std::min(kMaxFragments - data, ParityFor(kMaxDataFragments)); }
+
 bool ValidSize(uint16_t width, uint16_t height) {
   return width >= kMinDimension && height >= kMinDimension && width <= kMaxDimension && height <= kMaxDimension;
 }
@@ -109,6 +112,8 @@ std::vector<uint8_t> Encode(const VideoFragment& f) {
   out.Put(f.count);
   out.Put(static_cast<uint8_t>(f.key ? 1 : 0));
   out.Put(static_cast<uint8_t>(f.codec));
+  out.Put(f.parity);
+  out.Put(f.tail);
   out.Put(f.width);
   out.Put(f.height);
   out.Put(f.capture_ms);
@@ -170,14 +175,17 @@ std::optional<VideoFragment> DecodeVideo(const uint8_t* data, size_t size, Decod
   VideoFragment f;
   uint8_t flags = 0, codec = 0;
   if (!in.Get(f.session) || !in.Get(f.stream) || !in.Get(f.frame) || !in.Get(f.index) || !in.Get(f.count) ||
-      !in.Get(flags) || !in.Get(codec) || !in.Get(f.width) || !in.Get(f.height) || !in.Get(f.capture_ms)) {
+      !in.Get(flags) || !in.Get(codec) || !in.Get(f.parity) || !in.Get(f.tail) || !in.Get(f.width) || !in.Get(f.height) ||
+      !in.Get(f.capture_ms)) {
     return Fail<VideoFragment>(error, DecodeError::kTruncated);
   }
   const size_t payload = in.Left();
-  if (flags > 1 || codec != static_cast<uint8_t>(Codec::kH264) || f.count == 0 || f.count > kMaxFragments ||
-      f.index >= f.count || payload == 0 || payload > kMaxVideoPayload || !ValidSize(f.width, f.height)) {
+  if (flags > 1 || codec != static_cast<uint8_t>(Codec::kH264) || f.count == 0 || f.count > kMaxDataFragments ||
+      f.parity > MaxParityFor(f.count) || f.index >= size_t(f.count) + f.parity || f.tail == 0 || f.tail > kMaxVideoPayload ||
+      !ValidSize(f.width, f.height)) {
     return Fail<VideoFragment>(error, DecodeError::kBadValue);
   }
+  if (payload != (f.index == f.count - 1 ? size_t(f.tail) : kMaxVideoPayload)) return Fail<VideoFragment>(error, DecodeError::kBadValue);
   f.key = flags == 1;
   f.codec = Codec::kH264;
   f.payload.resize(payload);

@@ -59,8 +59,8 @@ inline bool LoadCustomSound(const std::string& path_utf8, Sound& out) {
 
 class SoundPlayer {
 public:
-    // `may_init_audio`: the launcher starts SDL audio itself; the game only plays when its runtime already did (no
-    // audio stays silent).
+    // `may_init_audio`: the launcher starts SDL audio itself and its SDL_Quit releases it; the game only plays when its
+    // runtime already did (no audio stays silent). No subsystem is ever quit here, as this also runs in the game.
     explicit SoundPlayer(bool may_init_audio) : may_init_(may_init_audio) {}
     ~SoundPlayer() { Close(); }
     SoundPlayer(const SoundPlayer&) = delete;
@@ -83,10 +83,6 @@ public:
             SDL_DestroyAudioStream(stream_);
             stream_ = nullptr;
         }
-        if (owns_audio_) {
-            SDL_QuitSubSystem(SDL_INIT_AUDIO);
-            owns_audio_ = false;
-        }
         sound_ = {};
         failed_ = false;
     }
@@ -99,12 +95,9 @@ private:
         if (failed_) {
             return false;
         }
-        if (!SDL_WasInit(SDL_INIT_AUDIO)) {
-            if (!may_init_ || !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-                failed_ = true;
-                return false;
-            }
-            owns_audio_ = true;
+        if (!SDL_WasInit(SDL_INIT_AUDIO) && (!may_init_ || !SDL_InitSubSystem(SDL_INIT_AUDIO))) {
+            failed_ = true;
+            return false;
         }
         if (custom_.empty() || !LoadCustomSound(custom_, sound_)) {
             sound_ = BuiltInSound();
@@ -122,7 +115,6 @@ private:
     }
 
     bool may_init_;
-    bool owns_audio_ = false;
     bool failed_ = false;
     std::string custom_;
     Sound sound_;

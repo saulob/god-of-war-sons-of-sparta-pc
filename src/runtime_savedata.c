@@ -105,8 +105,19 @@ typedef struct { uint32_t type; int32_t error; int32_t user; uint64_t announced;
 static SaveEvent events[4];
 static unsigned event_head, event_count;
 static RuntimeSavedataObserver observer;
+static int (*write_held)(void);
 
 void runtime_savedata_set_observer(RuntimeSavedataObserver next) { observer=next; }
+void runtime_savedata_set_write_gate(int (*held)(void)) { write_held=held; }
+static int writes_held(void) { return write_held && write_held(); }
+
+int runtime_savedata_writing(void) {
+    int writing=0;
+    pthread_mutex_lock(&lock);
+    for (int i=0;i<SLOTS;++i) writing|=slots[i].used && slots[i].writable;
+    pthread_mutex_unlock(&lock);
+    return writing;
+}
 
 void runtime_savedata_configure(const char *title) {
     if (title && *title) snprintf(title_id,sizeof(title_id),"%s",title);
@@ -451,7 +462,10 @@ static int32_t umount(const MountPoint *point,int with_backup) {
     snprintf(name,sizeof(name),"%s",slots[slot].name);
     snprintf(title,sizeof(title),"%s",slots[slot].title);
     int committed=0, pending=0;
-    if (writable) {
+    const int held=writable && writes_held();
+    if (held) {
+        remove_tree(slots[slot].work);
+    } else if (writable) {
         if (observer) observer(title,name,RUNTIME_SAVEDATA_WRITING,1,slots[slot].work);
         committed=commit(host,slots[slot].work);
         pending=committed>0;
@@ -463,6 +477,7 @@ static int32_t umount(const MountPoint *point,int with_backup) {
     if (with_backup) {
         backup_progress=0;
         if (committed<0) backup_error=ERR_INTERNAL;
+        else if (held) backup_error=0;
         else {
             if (pending && recover(host)) backup_error=ERR_INTERNAL;
             else {
@@ -477,7 +492,8 @@ static int32_t umount(const MountPoint *point,int with_backup) {
     }
     pthread_mutex_unlock(&lock);
     printf("Runtime: save data unmounted from %s\n",point->data);
-    if (writable) {
+    if (held) printf("Save: '%s' not written: this run belonged to an online host\n",name);
+    else if (writable) {
         if (committed==0) printf("Save: '%s' written\n",name);
         else if (committed>0) printf("Save: '%s' written; its folder is swapped in at the next mount\n",name);
         else printf("Save: '%s' could not be written; the previous save is kept\n",name);
@@ -528,7 +544,7 @@ static ABI int32_t save_set_param(const MountPoint *point, uint32_t type, const 
     case 4: if (size<4) goto bad; memcpy(&p.user_param,buffer,4); break;
     default: goto bad;
     }
-    write_param(slots[slot].meta,&p);
+    if (!writes_held()) write_param(slots[slot].meta,&p);
     pthread_mutex_unlock(&lock);
     return 0;
 bad:
@@ -544,7 +560,7 @@ static ABI int32_t save_icon(const MountPoint *point, const Icon *icon) {
     if (slot>=0 && !slots[slot].writable) r=ERR_BAD_MOUNTED;
     else if (slot>=0) {
         char path[700]; snprintf(path,sizeof(path),"%s/icon0.png",slots[slot].meta);
-        r=write_file_atomic(path,icon->buffer,icon->data_size<icon->buffer_size ? icon->data_size : icon->buffer_size) ? ERR_INTERNAL : 0;
+        r=writes_held() ? 0 : write_file_atomic(path,icon->buffer,icon->data_size<icon->buffer_size ? icon->data_size : icon->buffer_size) ? ERR_INTERNAL : 0;
     }
     pthread_mutex_unlock(&lock);
     return r;
@@ -854,6 +870,7 @@ static int32_t memory_io(uint32_t slot, void *buffer, uint64_t size, int64_t off
     if (!buffer || offset<0) return ERR_PARAMETER;
     pthread_mutex_lock(&lock);
     if (!memory[slot].size) { pthread_mutex_unlock(&lock); return ERR_MEMORY_NOT_READY; }
+    if (write && writes_held()) { pthread_mutex_unlock(&lock); return 0; }
     if (!write) {
         if ((uint64_t)offset>=memory[slot].size) size=0;
         else if ((uint64_t)offset+size>memory[slot].size) size=memory[slot].size-(uint64_t)offset;

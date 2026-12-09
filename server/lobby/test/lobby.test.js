@@ -390,6 +390,42 @@ test('the service relays a binary gameplay frame between the two seats only', as
   }
 });
 
+test('a seat publishes a peer key that only the other seat of its room receives, with the sender identity', async () => {
+  const context = await serverAndClients(3);
+  try {
+    const [a, b, c] = context.clients;
+    const alpha = await hello(a, 'Alpha');
+    const bravo = await hello(b, 'Bravo');
+    await hello(c, 'Charlie');
+    await a.call('friends.add', { code: bravo.player });
+    await b.call('friends.accept', { player: alpha.player });
+    const host = await a.call('room.host', { capacity: 2 });
+    const invite = await a.call('invite.send', { player: bravo.player });
+    await b.event('invite.received');
+    await b.call('invite.accept', { invite: invite.invite });
+    const hostKey = 'a'.repeat(64);
+    const guestKey = '0123456789abcdef'.repeat(4);
+    for (const bad of ['', 'A'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), 'g'.repeat(64), 7, null]) {
+      const reply = await a.call('match.endpoint', { room: host.room.room, port: 7201, key: bad });
+      assert.equal(reply.code, 'bad_request', `key ${String(bad).slice(0, 8)} is refused`);
+    }
+    await a.call('match.endpoint', { room: host.room.room, port: 7201, key: hostKey });
+    await b.call('match.endpoint', { room: host.room.room, port: 7202, key: guestKey });
+    const toGuest = await b.event('match.peer', (e) => e.seat === 0 && e.key === hostKey);
+    assert.equal(toGuest.player, alpha.player);
+    const toHost = await a.event('match.peer', (e) => e.seat === 1 && e.key === guestKey);
+    assert.equal(toHost.player, bravo.player);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(c.events.filter((e) => e.ev === 'match.peer').length, 0, 'a client outside the room learns no key');
+
+    await b.call('match.endpoint', { room: host.room.room, port: 7202 });
+    const keyless = await a.event('match.peer', (e) => e.seat === 1 && e.key === undefined);
+    assert.equal(keyless.key, undefined, 'an endpoint without a key introduces none');
+  } finally {
+    await closeAll(context);
+  }
+});
+
 test('the dashboard aliases serve the same Sons page and authenticate the same aggregate counters', async () => {
   const context = await serverAndClients(1);
   try {

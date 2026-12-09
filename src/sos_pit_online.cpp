@@ -19,12 +19,72 @@ const SosPitOnlineBuild* g_build;
 uintptr_t g_image;
 uint64_t g_restricted_menu;
 bool g_restore_left, g_focused_two;
+std::atomic<uint32_t> g_title_ticks{0};
+std::atomic<bool> g_watching{false}, g_loading{false}, g_return_requested{false}, g_return_failed{false},
+    g_leftover_fade{false};
+bool g_fade_erased;
+
+// IL2CPP class and UnityEngine.Object layouts, PitModeManager.ScreenFader and ScreenFader.rootObject.
+constexpr size_t kClassStatics = 0xb8, kClassReady = 0xe0, kNativeObject = 0x10;
+constexpr size_t kManagerFader = 0x108, kFaderRoot = 0x18;
 
 // IL2CPP methods are SysV and take a trailing MethodInfo*, which these non-generic methods ignore.
 template <typename Return, typename... Args>
 Return Call(int function, Args... args) {
     using Native = Return (SOS_CHEAT_SYSV *)(Args..., const void*);
     return reinterpret_cast<Native>(g_image + g_build->functions[function].begin)(args..., nullptr);
+}
+
+template <typename T>
+T Read(uint64_t address) {
+    T value{};
+    if (address) std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(T));
+    return value;
+}
+
+bool Alive(uint64_t object) {
+    return object && Read<uint64_t>(object + kNativeObject) != 0;
+}
+
+// The pause menu's own steps. The runner only has to be alive: with it the game takes its save-safe Task, and without
+// one it would take a bare scene load that waits for no save, which is refused here.
+void ReturnToTitle() {
+    const uint64_t runner = Call<uint64_t>(PIT_FN_DIALOGUE_INSTANCE);
+    if (!Alive(runner)) {
+        g_return_failed = true;
+        std::printf("[ONLINE-LOCAL] return to title refused: no live runner for the game's save-safe path\n");
+        return;
+    }
+    const bool pit = Call<bool>(PIT_FN_IS_PIT_MODE);
+    if (pit) {
+        Call<void>(PIT_FN_DISPOSE_CHEST_VFX);
+        Call<void>(PIT_FN_REMOVE_PLAYERS);
+    }
+    g_fade_erased = false;
+    g_leftover_fade = true;
+    std::printf("[ONLINE-LOCAL] returning to title pit=%d\n", pit);
+    Call<void>(PIT_FN_RETURN_TO_MAIN_MENU, runner);
+}
+
+// A Pit transition's fader survives the scene load and would leave the title black. The game's next Pit start erases it;
+// this does the same and reports the title only once Unity has destroyed its root.
+bool TitleUncovered() {
+    const uint64_t klass = Read<uint64_t>(g_image + g_build->manager_slot);
+    const uint64_t statics = klass && Read<int32_t>(klass + kClassReady) ? Read<uint64_t>(klass + kClassStatics) : 0;
+    const uint64_t fader = statics ? Read<uint64_t>(statics + kManagerFader) : 0;
+    if (fader && Alive(Read<uint64_t>(fader + kFaderRoot))) {
+        if (!g_fade_erased) {
+            g_fade_erased = true;
+            Call<void>(PIT_FN_ERASE_FADER, fader);
+            std::printf("[ONLINE-LOCAL] erased the Pit fade left over the title\n");
+        }
+        return false;
+    }
+    if (fader) {
+        const uint64_t cleared = 0;
+        std::memcpy(reinterpret_cast<void*>(statics + kManagerFader), &cleared, sizeof(cleared));
+    }
+    return true;
 }
 
 uint64_t MenuOwner() {
@@ -142,6 +202,23 @@ int SOS_CHEAT_SYSV ModeConfirmed(SosCheatContext* context, SosCheatVector*) {
 
 int SOS_CHEAT_SYSV EventTick(SosCheatContext*, SosCheatVector*) {
     UpdateSelection();
+    if (g_watching.load()) g_loading = Call<bool>(PIT_FN_IS_LOADING_LEVEL);
+    if (g_return_requested.exchange(false)) ReturnToTitle();
+    return 0;
+}
+
+int SOS_CHEAT_SYSV PitEntrance(SosCheatContext*, SosCheatVector*) {
+    runtime_online_pit_entrance();
+    return 0;
+}
+
+// MainMenuState.TickState, which every state of the title screen runs.
+int SOS_CHEAT_SYSV TitleTick(SosCheatContext*, SosCheatVector*) {
+    if (g_leftover_fade.load()) {
+        if (!TitleUncovered()) return 0;
+        g_leftover_fade = false;
+    }
+    g_title_ticks.fetch_add(1);
     return 0;
 }
 
@@ -190,9 +267,10 @@ int sos_pit_online_install(uint8_t* image, uint64_t size, const char* build_key,
             return report("a native Pit call target does not match");
         }
     }
-    constexpr std::array<SosCheatHandler, 10> handlers = {
+    constexpr std::array<SosCheatHandler, 12> handlers = {
         MenuOpening, MenuClosing, MenuDisabled, ChallengeStarted, ChallengeEnded, ChallengeDisabled,
         LeftConfirmed, RightConfirmed, ModeConfirmed, EventTick,
+        PitEntrance, TitleTick,
     };
     static_assert(handlers.size() == std::extent_v<decltype(build->sites)>);
     constexpr size_t capacity = SOS_CHEAT_STUB_SIZE;
@@ -225,4 +303,27 @@ int sos_pit_online_install(uint8_t* image, uint64_t size, const char* build_key,
 
 SosPitOnlineState sos_pit_online_state(void) {
     return g_state.load();
+}
+
+uint32_t sos_pit_online_title_ticks(void) {
+    return g_title_ticks.load();
+}
+
+void sos_pit_online_watch_game(int on) {
+    if (on) g_return_failed = false;
+    else g_return_requested = false;
+    g_loading = false;
+    g_watching = on != 0;
+}
+
+int sos_pit_online_loading(void) {
+    return g_loading.load();
+}
+
+void sos_pit_online_return_to_title(void) {
+    g_return_requested = true;
+}
+
+int sos_pit_online_return_failed(void) {
+    return g_return_failed.load();
 }

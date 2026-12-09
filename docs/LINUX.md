@@ -15,7 +15,9 @@ found.
 
 - Compiler: Clang (C11 / C++23), CMake 3.24+, Ninja
 - Libraries: SDL3, Vulkan loader/headers, VulkanMemoryAllocator, FreeType, libpng, zlib, OpenSSL (libssl/libcrypto), fmt, Boost headers, tsl::robin_map, Zydis, libxxhash, glslang
-- Video decoder: LGPL-2.1-or-later FFmpeg 8.1.3, always built from `gpu/ffmpeg.txt` by `tools/build-ffmpeg.sh` into `cache/deps/ffmpeg` and never taken from `/usr/local` or the distribution — never a GPL-3.0 distribution build
+- Video: GPL-2.0-or-later FFmpeg 8.1.3 with static x264, always built from `gpu/ffmpeg.txt` by `tools/build-ffmpeg.sh` into `cache/deps/ffmpeg` and never taken from `/usr/local` or the distribution — never a GPL-3.0 distribution build. It decodes the game's videos and encodes Online play's game stream (VA-API, NVENC, x264)
+- Build packages for that FFmpeg: `nasm`, `libva-dev` (VA-API 1.x); nv-codec-headers and x264 are fetched by `tools/build-ffmpeg.sh` from the pinned URLs and SHA-256 in `gpu/ffmpeg.txt`
+- Runtime: the host's `libva.so.2` and `libva-drm.so.2` are optional and never bundled (a bundled libva would miss the host's VA-API driver). The bundled FFmpeg is linked against them, so the AppImage carries an empty stand-in for each (`usr/lib/optional`, built by `tools/linux-optional-stubs.sh`) that `AppRun` offers to the loader only for a library the host lacks: the game, its videos and offline play start, VA-API reports no device, and Online play uses x264 and software decoding. NVENC is loaded from the NVIDIA driver only when present
 - Packaging tools: `patchelf`, `readelf`, `objcopy`, `rsync`, pinned `appimagetool 1.9.1`, and the pinned static musl type-2 AppImage runtime (`patches/appimage-runtime/baseline.env`)
 
 ## Building & Headless Tests
@@ -106,6 +108,13 @@ preflight, the settings save, the launcher teardown, the runtime handoff, Vulkan
 swapchain, module registration, guest entry and first present. A stage that runs past its budget is reported by a
 `Stage watchdog:` line at 1x, 2x, 4x and 8x the budget; the watchdog never stops the game. Launcher input events and
 focus changes are logged a few times each (`Launcher input:`).
+
+The launcher asks Vulkan for the graphics cards in a separate headless process of the same program, so a driver that is
+slow, hangs or crashes does not freeze or take down the window. The `graphics probe` line reports how it ended and the
+time spent loading Vulkan, creating the instance and reading the cards; `pages prepared:` reports the time of each step
+before the window is shown. A probe is ended after 15 seconds. PLAY waits for a probe that is still running. The launcher
+window never loads the Vulkan driver itself: if that process cannot be started (`graphics probe not_started`), the
+launcher says so, keeps PLAY closed and tries again at the next PLAY.
 
 A fatal signal (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT) writes one `CRASH: signal` report with the startup phase,
 the last completed stage, the faulting thread (`Crash: thread <tid> (<name>)`, a guest thread by its guest name), the

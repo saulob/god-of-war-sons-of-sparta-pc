@@ -169,11 +169,23 @@ std::string ControllerButtonDisplayName(int button, int prompt_style) {
     return Tr(name);
 }
 
+int SavedOnlineChord(const trg::SettingsStore& settings) {
+    const int saved = sos_online_chord_from_name(settings.Get(SOS_ONLINE_CHORD_KEY).c_str());
+    return saved >= 0 ? saved : 0;
+}
+
+bool OnlineChordUses(int chord, int button) {
+    const SosPadChord* const combo = sos_online_chord(chord);
+    return button >= 0 && (combo->first == button || combo->second == button);
+}
+
 const char* PortHotkeyConflict(const trg::SettingsStore& settings, SosKeyAction action, int scancode) {
     if (action < SOS_KEY_FIRST_HOTKEY) {
-        return nullptr;
+        return SavedKey(settings, SOS_KEY_HOTKEY_ONLINE_MENU) == scancode
+                   ? sos_key_actions[SOS_KEY_HOTKEY_ONLINE_MENU].label
+                   : nullptr;
     }
-    for (int other = SOS_KEY_FIRST_HOTKEY; other < SOS_KEY_COUNT; ++other) {
+    for (int other = action == SOS_KEY_HOTKEY_ONLINE_MENU ? 0 : SOS_KEY_FIRST_HOTKEY; other < SOS_KEY_COUNT; ++other) {
         if (other != action && SavedKey(settings, static_cast<SosKeyAction>(other)) == scancode) {
             return sos_key_actions[other].label;
         }
@@ -203,6 +215,7 @@ void ResetKeys(trg::SettingsStore& settings) {
         settings.Set(sos_key_actions[action].ini_key, DefaultKeyName(static_cast<SosKeyAction>(action)));
     }
     settings.Set(SOS_SKIP_DIALOGUE_BUTTON_KEY, DefaultButtonName());
+    settings.Set(SOS_ONLINE_CHORD_KEY, sos_online_chords[0].name);
 }
 
 } // namespace sos

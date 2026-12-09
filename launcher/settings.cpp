@@ -115,6 +115,7 @@ std::span<const ManagedSetting> ManagedSettings() {
             all.push_back({action.ini_key, default_names.back()});
         }
         all.push_back({SOS_SKIP_DIALOGUE_BUTTON_KEY, SOS_SKIP_DIALOGUE_BUTTON_DEFAULT});
+        all.push_back({SOS_ONLINE_CHORD_KEY, sos_online_chords[0].name});
         return all;
     }();
     return settings;
@@ -127,6 +128,9 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     };
     if (key == SOS_SKIP_DIALOGUE_BUTTON_KEY) {
         return sos_pad_button_from_name(std::string(value).c_str()) >= 0;
+    }
+    if (key == SOS_ONLINE_CHORD_KEY) {
+        return sos_online_chord_from_name(std::string(value).c_str()) >= 0;
     }
     if (std::any_of(std::begin(sos_key_actions), std::end(sos_key_actions),
                     [&](const SosKeyInfo& action) { return key == action.ini_key; })) {

@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "../src/runtime_online.cpp"
+#include "online/stream_liveness.h"
 #include "sos_pit_online_sites.h"
 
 namespace {
@@ -38,6 +39,8 @@ struct Calls {
     std::vector<std::vector<uint8_t>> host_packets;
 } calls;
 
+int result_flushes = 0;
+
 template <typename R, typename... Args>
 void StubTarget(uint8_t* where, R (SOS_CHEAT_SYSV *call)(Args...)) {
     std::array<uint8_t, 12> code{0x48, 0xb8};
@@ -62,6 +65,26 @@ void SOS_CHEAT_SYSV SelectValid(uint64_t, bool argument, const void*) {
 }
 uint64_t SOS_CHEAT_SYSV FocusedMenu(void*, const void*) { return menu_focus; }
 
+struct GameStub {
+    std::array<uint64_t, 4> runner{0, 0, 1, 0};
+    bool runner_alive = true, in_pit = false, loading = false, saving = false;
+    int vfx = 0, players = 0, returns = 0, erased = 0;
+    uint64_t returned_with = 0;
+} game;
+
+uint64_t SOS_CHEAT_SYSV DialogueRunner(const void*) {
+    return game.runner_alive ? reinterpret_cast<uint64_t>(game.runner.data()) : 0;
+}
+bool SOS_CHEAT_SYSV InPit(const void*) { return game.in_pit; }
+void SOS_CHEAT_SYSV DisposeVfx(const void*) { ++game.vfx; }
+void SOS_CHEAT_SYSV RemovePlayers(const void*) { ++game.players; }
+void SOS_CHEAT_SYSV ReturnToMenu(uint64_t runner, const void*) {
+    ++game.returns;
+    game.returned_with = runner;
+}
+bool SOS_CHEAT_SYSV Loading(const void*) { return game.loading; }
+void SOS_CHEAT_SYSV EraseFader(uint64_t, const void*) { ++game.erased; }
+
 int fail_write_at = -1;
 int writes;
 
@@ -74,6 +97,7 @@ void Check(bool ok, const char* condition) {
 }
 
 void SessionTests(const std::function<void(bool)>& set_menu, const std::function<void(bool)>& set_playing);
+void TitleEntryTests(const std::function<void()>& title_tick, const std::function<void()>& ui_tick, uint8_t* manager_slot);
 
 void Run(const SosPitOnlineBuild& build, const std::filesystem::path& fixture) {
     for (const auto& site : build.sites) {
@@ -112,6 +136,9 @@ void Run(const SosPitOnlineBuild& build, const std::filesystem::path& fixture) {
         input.read(reinterpret_cast<char*>(image + target.begin), target.end - target.begin);
         Check(input.good(), "read the fingerprinted native call target");
     }
+    uint8_t* manager_slot = image + build.manager_slot;
+    Check(VirtualAlloc(image + (build.manager_slot & ~4095u), 4096, MEM_COMMIT, PAGE_READWRITE) != nullptr,
+          "commit the Pit manager class slot");
     uint8_t* stubs = image + stub_offset;
     Check(VirtualAlloc(stubs, SOS_PIT_ONLINE_STUB_BYTES, MEM_COMMIT, PAGE_EXECUTE_READWRITE) != nullptr,
           "commit the lifecycle stubs");
@@ -187,6 +214,13 @@ void Run(const SosPitOnlineBuild& build, const std::filesystem::path& fixture) {
     stub(PIT_FN_SET_INTERACTABLE, SetInteractable);
     stub(PIT_FN_SELECT_VALID_BUTTON, SelectValid);
     stub(PIT_FN_FOCUSED_MENU, FocusedMenu);
+    stub(PIT_FN_DIALOGUE_INSTANCE, DialogueRunner);
+    stub(PIT_FN_IS_PIT_MODE, InPit);
+    stub(PIT_FN_DISPOSE_CHEST_VFX, DisposeVfx);
+    stub(PIT_FN_REMOVE_PLAYERS, RemovePlayers);
+    stub(PIT_FN_RETURN_TO_MAIN_MENU, ReturnToMenu);
+    stub(PIT_FN_IS_LOADING_LEVEL, Loading);
+    stub(PIT_FN_ERASE_FADER, EraseFader);
     Check(!runtime_online_can_invite(), "no menu, no invitation shortcut");
 
     std::array<uint8_t, 0x200> menu{};
@@ -268,8 +302,13 @@ void Run(const SosPitOnlineBuild& build, const std::filesystem::path& fixture) {
     invoke(0, 0x100);
     Check(runtime_online_can_invite(), "reopening the native menu after teardown restores the shortcut");
     invoke(1, 0x100);
+    g_pit_entrance = false;
+    invoke(10, 0x600);
+    Check(g_pit_entrance, "the native Pit entrance state marks the return to The Pit");
     SessionTests([&](bool open) { invoke(open ? 0 : 1, 0x77); },
                  [&](bool playing) { invoke(playing ? 3 : 4, 0x88); });
+    invoke(1, 0x77);
+    TitleEntryTests([&] { invoke(11, 0x99); }, [&] { invoke(9, 0x100); }, manager_slot);
     Check(VirtualFree(image, 0, MEM_RELEASE) != 0, "release the test fixture pages");
     std::printf("%s: real detour, rollback, Win64-to-SysV call, selection and lifecycle verified\n", build.build);
 }
@@ -289,9 +328,11 @@ sos::online::Snapshot Seated(int seat, bool guest_present = true, RoomState stat
     room.seats[0].seat = 0;
     room.seats[0].state = SeatState::kConnected;
     room.seats[0].name = "Host";
+    room.seats[0].player = "HOST-0001";
     room.seats[1].seat = 1;
     room.seats[1].state = guest_present ? SeatState::kConnected : SeatState::kEmpty;
     room.seats[1].name = "Guest";
+    if (guest_present) room.seats[1].player = "GUES-0001";
     snapshot.room = room;
     return snapshot;
 }
@@ -300,13 +341,13 @@ std::vector<sos::online::GamePeer> Peers(int seat, bool relay) {
     sos::online::GamePeer peer;
     peer.seat = seat;
     peer.relay = relay;
+    peer.key = "09" + std::string(62, '0');
     return {peer};
 }
 
 void ResetCalls() {
     ResetSync();
     calls = Calls{};
-    g_input_lost = false;
     g_relay_refused = false;
     physical_second = false;
     g_inbox.clear();
@@ -331,7 +372,292 @@ pit::Pad Pad(uint32_t buttons, uint8_t left_x = 128) {
     return pad;
 }
 
+// The lobby service as the exit and invite paths see it: it seats a host with its guest and answers a leave.
+struct FakeLobby : sos::online::LobbyChannel {
+    struct State {
+        std::deque<sos::online::ChannelEvent> incoming;
+        std::vector<std::string> sent;
+        bool answer_leave = true;
+        int seat = 0;
+        size_t At(const char* op) const {
+            size_t at = 0;
+            while (at < sent.size() && sent[at].find(std::string("\"") + op + "\"") == std::string::npos) ++at;
+            return at;
+        }
+        int Count(const char* op) const {
+            int count = 0;
+            for (const std::string& text : sent) count += text.find(std::string("\"") + op + "\"") != std::string::npos;
+            return count;
+        }
+    };
+    std::shared_ptr<State> state;
+    explicit FakeLobby(std::shared_ptr<State> shared) : state(std::move(shared)) {
+        state->incoming.push_back({sos::online::ChannelEvent::Kind::kOpen, {}});
+    }
+    bool Poll(sos::online::ChannelEvent& out) override {
+        if (state->incoming.empty()) return false;
+        out = state->incoming.front();
+        state->incoming.pop_front();
+        return true;
+    }
+    void Send(const std::string& text) override {
+        state->sent.push_back(text);
+        const size_t at = text.find("\"seq\":");
+        if (at == std::string::npos) return;
+        const std::string reply = "{\"re\":" + std::to_string(std::atoi(text.c_str() + at + 6)) + ",\"code\":\"ok\"";
+        const auto answer = [&](const std::string& more) {
+            state->incoming.push_back({sos::online::ChannelEvent::Kind::kText, reply + more + "}"});
+        };
+        if (text.find("\"hello\"") != std::string::npos) answer(",\"capabilities\":{\"pit_telemetry\":1}");
+        if (text.find("\"room.leave\"") != std::string::npos && state->answer_leave) answer("");
+        if (text.find("\"room.host\"") != std::string::npos) {
+            answer(",\"seat\":" + std::to_string(state->seat) + ",\"room\":{\"room\":\"room-A\",\"capacity\":2,\"players\":2,\"state\":\"open\",\"seats\":["
+                   "{\"seat\":0,\"player\":\"HOST-0001\",\"name\":\"Host\",\"state\":\"connected\"},"
+                   "{\"seat\":1,\"player\":\"GUES-0001\",\"name\":\"Guest\",\"state\":\"connected\"}]}");
+        }
+    }
+    void Close() override {}
+};
+
+std::unique_ptr<OnlineService> HostedService(const std::shared_ptr<FakeLobby::State>& lobby) {
+    sos::online::ServiceConfig config;
+    config.url = "ws://lobby.test";
+    config.upnp = false;
+    config.identity = [] {
+        sos::online::Identity identity;
+        identity.token = std::string(64, 'a');
+        identity.player_id = "HOST-0001";
+        return identity;
+    };
+    config.open_channel = [lobby](const std::string&) { return std::make_unique<FakeLobby>(lobby); };
+    auto service = std::make_unique<OnlineService>(std::move(config));
+    service->Apply({true, "Host", false, false, false});
+    service->Update(1.0);
+    service->Update(1.1);
+    Check(service->SendInvite("GUES-0001", BaseRules()), "the host invites a friend");
+    service->Update(1.2);
+    Check(service->snapshot().seat == lobby->seat && service->snapshot().room.has_value(), "the player is seated");
+    return service;
+}
+
+void ExitAndInviteTests() {
+    auto previous = std::move(g_service);
+    {   // Closing the game tells the service before the process ends, once.
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        g_service = HostedService(lobby);
+        runtime_online_leave();
+        Check(lobby->Count("room.leave") == 1 && !g_service->snapshot().room, "the exit leaves the room");
+        runtime_online_leave();
+        Check(lobby->Count("room.leave") == 1, "a second exit path sends nothing more");
+    }
+    {   // A service that never answers holds the exit only for its bound.
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        auto service = HostedService(lobby);
+        lobby->answer_leave = false;
+        const double before = Now();
+        Check(!service->LeaveForExit(0.2), "an unanswered leave is reported");
+        Check(Now() - before < 1.0 && lobby->Count("room.leave") == 1, "and the wait is bounded");
+    }
+    {   // After a lost guest the host leaves its room and can invite again without restarting.
+        ResetCalls();
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        g_service = HostedService(lobby);
+        const auto host = g_service->snapshot();
+        auto seated = Seated(0);
+        seated.room = host.room;
+        SyncGameplay(2.0, seated, Peers(1, false));
+        GuestInput(1, Pad(0), 2.1, seated);
+        SyncGameplay(2.1, seated, Peers(1, false));
+        SyncGameplay(2.1 + kInputDeadSeconds + 0.1, seated, Peers(1, false));
+        Check(lobby->Count("room.leave") == 1 && !g_service->snapshot().room, "the dead guest's room is closed");
+        g_service->Update(11.0);
+        Check(g_service->SendInvite("GUES-0001", BaseRules()), "a new invite is accepted");
+        g_service->Update(11.1);
+        Check(lobby->Count("room.host") == 2 && g_service->snapshot().seat == 0, "a new session is hosted");
+    }
+    for (const char* way : {"lost guest", "overlay", "exit"}) {
+        ResetCalls();
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        g_service = HostedService(lobby);
+        auto seated = Seated(0);
+        seated.room = g_service->snapshot().room;
+        SyncGameplay(2.0, seated, Peers(1, false));
+        GuestInput(1, Pad(0), 2.1, seated);
+        runtime_online_pit_request("bind", "0123456789abcdef0123456789abcdef", nullptr);
+        runtime_online_pit_request("close", "0123456789abcdef0123456789abcdef", "defeat");
+        const int flushes = result_flushes;
+        if (std::string(way) == "exit") runtime_online_leave();
+        else if (std::string(way) == "overlay") runtime_online_leave_session();
+        else SyncGameplay(2.1 + kInputDeadSeconds + 0.1, seated, Peers(1, false));
+        Check(lobby->Count("pit.bind") == 1 && lobby->Count("pit.close") == 1 && lobby->Count("room.leave") == 1 &&
+                  lobby->At("pit.bind") < lobby->At("pit.close") && lobby->At("pit.close") < lobby->At("room.leave"),
+              "the run's close reaches the service once, before the room is left");
+        Check(result_flushes == flushes + (std::string(way) == "exit" ? 1 : 0), "only an exit writes the waiting results out");
+        g_run_close_queued = false;
+    }
+    for (const int seat : {1, 0}) {   // A seated guest gets the departure dialog alone; anyone else gets the notice.
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        lobby->seat = seat;
+        auto service = HostedService(lobby);
+        service->TakeNotices();
+        lobby->incoming.push_back({sos::online::ChannelEvent::Kind::kText,
+                                   "{\"ev\":\"room.closed\",\"room\":\"room-A\",\"reason\":\"disconnect\"}"});
+        service->Update(1.3);
+        Check(!service->snapshot().room && service->snapshot().closed_reason == "disconnect" &&
+                  service->TakeNotices().empty() == (seat == 1),
+              "a closed room is announced once");
+    }
+    {   // With no session at all, an exit still writes the waiting results out.
+        g_service.reset();
+        const int flushes = result_flushes;
+        runtime_online_leave();
+        Check(result_flushes == flushes + 1, "a solo game's results are written out too");
+    }
+    g_service = std::move(previous);
+    ResetCalls();
+}
+
+// One pump of a hosting game, as runtime_online_pump orders it.
+void HostPump(double now, const sos::online::Snapshot& seated) {
+    SyncGameplay(now, seated, Peers(1, false));
+    SendPitRequests();
+    SyncRunEnd(now);
+}
+
+sos::online::Snapshot Playing(const std::shared_ptr<FakeLobby::State>& lobby) {
+    ResetCalls();
+    g_run_end = {};
+    g_run_close_queued = false;
+    g_pit_entrance = false;
+    g_service = HostedService(lobby);
+    auto seated = Seated(0);
+    seated.room = g_service->snapshot().room;
+    HostPump(2.0, seated);
+    GuestInput(1, Pad(0x4000), 2.1, seated);
+    HostPump(2.1, seated);
+    Check(calls.remote_connected && g_stream_started, "the guest plays as the second controller");
+    return seated;
+}
+
+void PitExitTests(const std::function<void(bool)>& set_menu, const std::function<void(bool)>& set_playing) {
+    auto previous = std::move(g_service);
+    const std::string run = "0123456789abcdef0123456789abcdef";
+    const double grace = sos::online::kRunEndGraceSeconds;
+
+    for (const char* when : {"during a run", "before any run", "after a run, before the return"}) {
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        const auto seated = Playing(lobby);
+        const std::string way = when;
+        if (way != "before any run") {
+            runtime_online_pit_request("bind", run.c_str(), nullptr);
+            runtime_online_pit_request("close", run.c_str(), way == "during a run" ? "quit" : "defeat");
+        }
+        if (way == "after a run, before the return") HostPump(2.2, seated);
+        g_notice[0] = '\0';
+        runtime_online_pit_exit();
+        Check(!calls.remote_connected && lobby->Count("room.leave") == 0,
+              "the remote controller is released before the exit goes on");
+        GuestInput(2, Pad(0x4000), 2.3, seated);
+        HostPump(2.3, seated);
+        runtime_online_pit_exit();
+        HostPump(2.4, seated);
+        Check(!calls.remote_connected && g_run_end.announcing() && calls.host_stops == 0,
+              "the guest controls nothing while it is told the session ends");
+        g_service->TakeNotices();
+        lobby->incoming.push_back({sos::online::ChannelEvent::Kind::kText,
+            "{\"ev\":\"room.updated\",\"room\":{\"room\":\"room-A\",\"capacity\":2,\"players\":1,\"state\":\"open\",\"seats\":["
+            "{\"seat\":0,\"player\":\"HOST-0001\",\"name\":\"Host\",\"state\":\"connected\"},"
+            "{\"seat\":1,\"player\":\"\",\"name\":\"\",\"state\":\"empty\"}]}}"});
+        g_service->Update(2.5);
+        Check(g_service->snapshot().room && g_service->snapshot().room->seats[1].state == sos::online::SeatState::kEmpty &&
+                  g_service->TakeNotices().empty(),
+              "a guest leaving because it was told to is not announced as a player leaving");
+        HostPump(2.3 + grace + 0.1, seated);
+        Check(lobby->Count("room.leave") == 1 && !g_service->snapshot().room && std::strstr(g_notice, "The session ended"),
+              "the seat is freed once");
+        if (way != "before any run") {
+            Check(lobby->Count("pit.close") == 1 && lobby->At("pit.bind") < lobby->At("pit.close") &&
+                      lobby->At("pit.close") < lobby->At("room.leave"),
+                  "the run is closed before the room is left");
+        }
+        SyncGameplay(10.0, g_service->snapshot(), {});
+        Check(calls.host_stops >= 1 && !g_stream_started && !g_channel.active() && !g_pit_left,
+              "stream and channel are released");
+        g_service->Update(11.0);
+        Check(g_service->SignedIn() && g_service->SendInvite("GUES-0001", BaseRules()),
+              "the host stays online and invites again without restarting");
+    }
+
+    {   // A finished or abandoned run ends the session at the Pit entrance, not before.
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        const auto seated = Playing(lobby);
+        runtime_online_pit_entrance();
+        HostPump(3.0, seated);
+        Check(!g_run_end.announcing(), "reaching the entrance with no run ended changes nothing");
+        runtime_online_pit_request("close", run.c_str(), "quit");
+        HostPump(4.0, seated);
+        GuestInput(2, Pad(0), 29.9, seated);
+        HostPump(30.0, seated);
+        Check(lobby->Count("room.leave") == 0 && g_run_end.waiting(), "an older arrival does not count");
+        GuestInput(3, Pad(0), 30.1, seated);
+        runtime_online_pit_entrance();
+        HostPump(30.2, seated);
+        Check(g_run_end.announcing() && !calls.remote_connected, "back at the entrance the guest is released");
+        HostPump(30.2 + grace + 0.1, seated);
+        Check(lobby->Count("room.leave") == 1, "and the session ends");
+    }
+    {   // Menus, rooms and combat inside The Pit never end a session.
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        const auto seated = Playing(lobby);
+        double now = 3.0;
+        uint32_t seq = 10;
+        for (const bool menu : {true, false, true, false}) {
+            set_menu(menu);
+            set_playing(!menu);
+            set_playing(false);
+            runtime_online_pit_entrance();
+            for (int i = 0; i < 4; ++i, now += 5.0) {
+                GuestInput(++seq, Pad(0), now, seated);
+                HostPump(now, seated);
+            }
+        }
+        set_menu(false);
+        Check(sos_pit_online_state() == SOS_PIT_INACTIVE && lobby->Count("room.leave") == 0 && calls.remote_connected &&
+                  !g_run_end.waiting() && !g_run_end.announcing(),
+              "a cancelled exit and internal transitions keep the session");
+    }
+    {   // An invitation still being set up is cancelled with the exit.
+        ResetCalls();
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        auto service = HostedService(lobby);
+        service->LeaveSession("test");
+        service->Update(2.0);
+        Check(service->SendInvite("GUES-0001", BaseRules()), "a second invitation starts");
+        g_service = std::move(service);
+        const int leaves = lobby->Count("room.leave");
+        runtime_online_pit_exit();
+        g_service->Update(2.1);
+        Check(!g_service->snapshot().room && !g_service->snapshot().creating_session && !g_service->snapshot().hosting &&
+                  lobby->Count("room.leave") == leaves + 1,
+              "the room the service answers with is given back");
+    }
+    {   // A guest's own game leaving its Pit does not leave the host's room.
+        ResetCalls();
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        lobby->seat = 1;
+        g_service = HostedService(lobby);
+        runtime_online_pit_exit();
+        Check(lobby->Count("room.leave") == 0 && g_service->snapshot().seat == 1 && !g_pit_left, "the guest stays");
+    }
+    g_service.reset();
+    runtime_online_pit_exit();
+    g_service = std::move(previous);
+    g_run_end = {};
+    ResetCalls();
+}
+
 void SessionTests(const std::function<void(bool)>& set_menu, const std::function<void(bool)>& set_playing) {
+    PitExitTests(set_menu, set_playing);
     g_configured = true;
     g_enabled = true;
     SosOnlineChallengers challengers;
@@ -348,7 +674,7 @@ void SessionTests(const std::function<void(bool)>& set_menu, const std::function
         GuestInput(1, Pad(0x4000), 1.2, host);
         SyncGameplay(1.2, host, Peers(1, false));
         Check(calls.remote_registered == 1 && calls.remote_connected, "the guest's first input registers exactly one remote controller");
-        Check(calls.remote.buttons == 0, "the registered pad is neutral outside native two-player play");
+        Check(calls.remote.buttons == 0x4000, "the registered pad carries the guest's buttons from its first input, like a second physical controller");
         Check(g_challengers.load() == SOS_ONLINE_CHALLENGERS_REMOTE_READY || g_challengers.load() == SOS_ONLINE_CHALLENGERS_REMOTE_PENDING,
               "Select Challengers waits for the pad's native registration");
         SyncGameplay(1.3, host, Peers(1, false));
@@ -372,25 +698,37 @@ void SessionTests(const std::function<void(bool)>& set_menu, const std::function
             const auto bytes = pit::EncodeHostState(wire ? wire : session, seq, value);
             Handle(2.0, guest, from_seat, bytes.data(), bytes.size());
         };
+        Check(runtime_online_guest_awaiting_challenge(nullptr, 0), "a watching guest awaits the host's first challenge");
         state(1, 1);
-        Check(runtime_online_host_state() == 1 && runtime_online_guest_waiting(), "a host choosing challengers makes the guest wait");
+        Check(runtime_online_host_state() == 1 && runtime_online_guest_waiting() && runtime_online_guest_awaiting_challenge(nullptr, 0),
+              "a host choosing challengers makes the guest wait");
         state(1, 2);
         Check(runtime_online_host_state() == 1, "a repeated or older state message is ignored");
         state(2, 1, 1);
         state(3, 2, 0, session ^ 0x10u);
         Check(runtime_online_host_state() == 1, "a state message from the guest's own seat or another session is ignored");
+        state(3, 0);
+        Check(runtime_online_host_state() == 0 && runtime_online_guest_awaiting_challenge(nullptr, 0),
+              "closing Select Challengers without a fight is not a started challenge");
         state(4, 2);
-        Check(runtime_online_host_state() == 2 && !runtime_online_guest_waiting(), "the host starting the challenge ends the wait");
-        const auto encoded = pit::EncodeHostState(session, 5, 3);
+        Check(runtime_online_host_state() == 2 && !runtime_online_guest_waiting() && !runtime_online_guest_awaiting_challenge(nullptr, 0),
+              "the host starting the challenge ends the wait");
+        const auto encoded = pit::EncodeHostState(session, 5, 4);
         uint32_t decoded_session = 0, decoded_seq = 0, decoded_state = 0;
         Check(!pit::DecodeHostState(encoded.data(), encoded.size(), &decoded_session, &decoded_seq, &decoded_state),
               "an out-of-range host state is refused");
         const auto host_view = Seated(0);
         Handle(2.0, host_view, 1, pit::EncodeHostState(WireSession(host_view), 9, 1).data(), pit::kHeaderBytes);
         Check(runtime_online_host_state() == 2, "a host never takes a state message");
+        state(10, 0);
+        Check(!runtime_online_guest_awaiting_challenge(nullptr, 0), "the end of a challenge does not bring the wait back");
         SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
         ResetSync();
         Check(runtime_online_host_state() == -1, "the host's state does not outlive the session");
+        SetGuestPhase(SOS_ONLINE_GUEST_VIEWING, 0);
+        Check(runtime_online_guest_awaiting_challenge(nullptr, 0), "a new session awaits its own first challenge");
+        SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
+        Check(!runtime_online_guest_awaiting_challenge(nullptr, 0), "nothing is awaited without a session");
     }
     {   // What a guest is told when the host's game goes away.
         unsigned id = 0;
@@ -416,6 +754,7 @@ void SessionTests(const std::function<void(bool)>& set_menu, const std::function
 
         const std::pair<const char*, SosOnlineDeparture> reasons[] = {{"disconnect", SOS_ONLINE_DEPARTURE_LOST},
                                                                        {"no_path", SOS_ONLINE_DEPARTURE_LOST},
+                                                                       {"connection_lost", SOS_ONLINE_DEPARTURE_LOST},
                                                                        {"expired", SOS_ONLINE_DEPARTURE_ENDED},
                                                                        {"cancelled", SOS_ONLINE_DEPARTURE_LEFT}};
         for (const auto& [reason, expected] : reasons) {
@@ -450,14 +789,15 @@ void SessionTests(const std::function<void(bool)>& set_menu, const std::function
         TrackHostDeparture(hosting);
         Check(runtime_online_departure(nullptr, 0, &id) == SOS_ONLINE_DEPARTURE_NONE, "a host never reports its own session as a host leaving");
     }
-    {   // Menus belong to the host; the guest's pad reaches the game only in native two-player play.
+    {   // The guest's pad is native player 2 everywhere, as a second physical controller: menus and play alike.
         ResetCalls();
         const auto host = Seated(0);
         SyncGameplay(1.0, host, Peers(1, false));
         GuestInput(1, Pad(0x4000 | 0x2000, 20), 1.1, host);
         set_menu(true);
         SyncGameplay(1.1, host, Peers(1, false));
-        Check(calls.remote.buttons == 0 && calls.remote.left_x == 128, "the guest cannot confirm or cancel the host's Select Challengers");
+        Check(calls.remote.buttons == (0x4000 | 0x2000) && calls.remote.left_x == 20,
+              "in the host's menus the guest's buttons reach player 2 unchanged");
         set_menu(false);
         set_playing(true);
         GuestInput(2, Pad(0x4000, 20), 1.2, host);
@@ -480,7 +820,7 @@ void SessionTests(const std::function<void(bool)>& set_menu, const std::function
         GuestInput(5, Pad(0x1000), 1.1, host);
         Check(g_remote_pad.ready(), "the guest's seat is accepted");
         GuestInput(5, Pad(0x8000), 1.2, host);
-        Check(g_remote_pad.Current(1.2, true).pad.buttons == 0x1000, "a replayed sequence number is refused");
+        Check(g_remote_pad.Current(1.2).pad.buttons == 0x1000, "a replayed sequence number is refused");
         pit::InputPacket stranger;
         stranger.session = WireSession(host) + 2;
         stranger.seq = 9;
@@ -489,10 +829,10 @@ void SessionTests(const std::function<void(bool)>& set_menu, const std::function
         stranger.pad = Pad(0x8000);
         const auto bytes = pit::EncodeInput(stranger);
         Handle(1.3, host, 1, bytes.data(), bytes.size());
-        Check(g_remote_pad.Current(1.3, true).pad.buttons == 0x1000, "another session's input is refused");
+        Check(g_remote_pad.Current(1.3).pad.buttons == 0x1000, "another session's input is refused");
         const auto guest_view = Seated(1);
         GuestInput(30, Pad(0x4000), 1.4, guest_view);
-        Check(g_remote_pad.Current(1.2, true).pad.buttons == 0x1000, "a guest never takes input from anyone");
+        Check(g_remote_pad.Current(1.2).pad.buttons == 0x1000, "a guest never takes input from anyone");
     }
     {   // The guest leaves before the host confirmed anything.
         ResetCalls();
@@ -514,6 +854,64 @@ void SessionTests(const std::function<void(bool)>& set_menu, const std::function
         SyncGameplay(2.0, Seated(0), Peers(1, false));
         Check(calls.host_starts == 2 && !g_remote_pad.ready(), "a returning guest starts clean, without stale input");
     }
+    {   // Only datagrams sealed by the authenticated channel reach the pad; plain, relayed and unkeyed ones never do.
+        ResetCalls();
+        const auto host = Seated(0);
+        pit::InputPacket packet;
+        packet.session = WireSession(host);
+        packet.seq = 1;
+        packet.tick = 1;
+        packet.seat = 1;
+        packet.pad = Pad(0x4000);
+        const auto plain_input = pit::EncodeInput(packet);
+        uint8_t out[sos::peer::kMaxPlain];
+        Check(Unwrap(0, 1, false, plain_input.data(), plain_input.size(), out) == 0, "a plain input datagram is dropped with no channel");
+
+        auto host_key = std::make_shared<sos::crypto::X25519Key>();
+        auto guest_key = std::make_shared<sos::crypto::X25519Key>();
+        Check(host_key->Generate() && guest_key->Generate(), "test keys are generated");
+        sos::peer::Binding host_side, guest_side;
+        host_side.room = guest_side.room = host.room->room;
+        host_side.host_player = guest_side.host_player = "HOST-0001";
+        host_side.guest_player = guest_side.guest_player = "GUES-0001";
+        host_side.build = guest_side.build = uint32_t(sos::online::kBuildNumber);
+        std::memcpy(host_side.peer_public.data(), guest_key->public_key(), 32);
+        std::memcpy(guest_side.peer_public.data(), host_key->public_key(), 32);
+        sos::peer::Channel guest_channel;
+        Check(g_channel.Begin(sos::peer::Role::kHost, host_side, host_key) &&
+                  guest_channel.Begin(sos::peer::Role::kGuest, guest_side, guest_key),
+              "both ends of an authenticated channel start");
+        std::vector<uint8_t> sealed;
+        Check(!guest_channel.Seal(plain_input.data(), plain_input.size(), sealed), "nothing is sealed before the hello exchange");
+        Check(Unwrap(0, 1, false, plain_input.data(), plain_input.size(), out) == 0, "a plain input datagram is dropped on a live channel");
+        Check(g_channel.OnHello(guest_channel.Hello().data(), guest_channel.Hello().size()) == sos::peer::HelloResult::kKeyed &&
+                  guest_channel.OnHello(g_channel.Hello().data(), g_channel.Hello().size()) == sos::peer::HelloResult::kKeyed,
+              "the hellos of the two seats key the channel");
+        Check(guest_channel.Seal(plain_input.data(), plain_input.size(), sealed), "the guest seals its input");
+        Check(Unwrap(0, 1, true, sealed.data(), sealed.size(), out) == 0, "a relayed datagram is dropped even when sealed");
+        Check(Unwrap(0, 0, false, sealed.data(), sealed.size(), out) == 0, "a datagram from the host's own seat is dropped");
+        Check(Unwrap(0, 1, false, sealed.data(), sealed.size(), out) == plain_input.size(), "the guest's sealed input opens on the direct path");
+        Check(Unwrap(0, 1, false, sealed.data(), sealed.size(), out) == 0, "the same sealed datagram never opens twice");
+        sealed[sealed.size() / 2] ^= 1;
+        Check(Unwrap(0, 1, false, sealed.data(), sealed.size(), out) == 0, "an altered datagram is dropped");
+        EndChannel();
+        Check(!g_remote_pad.ready() && calls.remote_registered == 0, "nothing in this block reached the controller");
+    }
+    {   // The service delivered no key for the guest: no authenticated path, so no stream and no remote pad.
+        ResetCalls();
+        auto host = Seated(0);
+        auto keyless = Peers(1, false);
+        keyless[0].key.clear();
+        SyncGameplay(1.0, host, keyless);
+        SyncGameplay(1.1, host, keyless);
+        Check(!g_channel.active() && calls.host_starts == 0 && !g_stream_started, "no key from the service starts nothing");
+        auto malformed = Peers(1, false);
+        malformed[0].key = std::string(64, 'z');
+        SyncGameplay(1.2, host, malformed);
+        Check(!g_channel.active() && calls.host_starts == 0, "a malformed key starts nothing");
+        SyncGameplay(1.3, host, Peers(1, false));
+        Check(g_channel.active() && calls.host_starts == 1, "the delivered key starts the session");
+    }
     {   // The guest's seat is empty because the whole session ended.
         ResetCalls();
         auto host = Seated(0);
@@ -524,18 +922,168 @@ void SessionTests(const std::function<void(bool)>& set_menu, const std::function
         SyncGameplay(1.2, gone, {});
         Check(calls.remote_released == 1 && g_challengers.load() == SOS_ONLINE_CHALLENGERS_NATIVE, "leaving the room restores the host");
     }
-    {   // A guest that stops sending without leaving the room.
+    {   // A short silence keeps the session; the guest's next input carries on.
         ResetCalls();
         const auto host = Seated(0);
         SyncGameplay(1.0, host, Peers(1, false));
         GuestInput(1, Pad(0), 1.1, host);
         SyncGameplay(1.1, host, Peers(1, false));
-        SyncGameplay(1.1 + pit::kInputHoldSeconds + 0.1 + kInputDeadSeconds, host, Peers(1, false));
-        Check(calls.remote_released == 1 && g_challengers.load() == SOS_ONLINE_CHALLENGERS_NATIVE,
-              "contact lost: the controller goes and One Challenger is restored");
-        GuestInput(2, Pad(0), 40.0, host);
+        SyncGameplay(1.1 + kInputDeadSeconds - 0.5, host, Peers(1, false));
+        GuestInput(2, Pad(0), 1.1 + kInputDeadSeconds - 0.4, host);
+        SyncGameplay(1.1 + kInputDeadSeconds + 0.5, host, Peers(1, false));
+        Check(calls.remote_released == 0 && calls.host_stops == 0 && g_stream_started, "a guest heard again in time stays");
+        // A pump that stalled reads its queued input before judging the silence.
+        GuestInput(3, Pad(0), 40.0, host);
         SyncGameplay(40.0, host, Peers(1, false));
-        Check(calls.remote_registered == 2, "when the guest comes back the controller is registered again");
+        Check(calls.remote_released == 0 && g_stream_started, "input that arrived during a stall keeps the guest");
+    }
+    {   // The connection is lost for good while the service still holds the seat: the host ends the session itself.
+        ResetCalls();
+        const auto host = Seated(0);
+        SyncGameplay(1.0, host, Peers(1, false));
+        GuestInput(1, Pad(0x4000), 2.0, host);
+        SyncGameplay(2.0, host, Peers(1, false));
+        Check(calls.remote_connected && calls.remote.buttons == 0x4000 && g_channel.active(), "the guest is playing");
+        double ended = 0;
+        for (int frame = 1; frame <= 600; ++frame) {
+            const double now = 2.0 + frame / 60.0;
+            SyncGameplay(now, host, Peers(1, false));
+            if (!ended && calls.host_stops) ended = now;
+            if (ended) break;
+            if (now > 2.0 + pit::kInputHoldSeconds + 0.001) {
+                Check(calls.remote_connected && calls.remote.buttons == 0, "while waited for, the lost guest presses nothing");
+            }
+        }
+        Check(ended > 2.0 + kInputDeadSeconds && ended <= 2.0 + kInputDeadSeconds + 2.0 / 60.0,
+              "the session ends just past eight seconds of silence");
+        Check(calls.remote_released == 1 && !calls.remote_connected && !g_remote_pad.ready() && g_input_gate.last() == 0 &&
+                  !g_stream_started && !g_channel.active() && !g_gameplay_enabled &&
+                  g_challengers.load() == SOS_ONLINE_CHALLENGERS_NATIVE && std::strstr(g_notice, "Lost contact with Guest") != nullptr,
+              "controller, stream and channel are released, native selection is back and the host is told");
+        const int stops = calls.host_stops;
+        g_notice[0] = '\0';
+        SyncGameplay(13.0, sos::online::Snapshot{}, {});
+        SyncGameplay(30.0, sos::online::Snapshot{}, {});
+        Check(calls.remote_released == 1 && calls.host_stops <= stops + 2 && !g_notice[0], "a second cleanup tells nothing again");
+    }
+    {   // The service marks the dropped guest as reconnecting: the same end after the same time.
+        ResetCalls();
+        auto host = Seated(0);
+        SyncGameplay(1.0, host, Peers(1, false));
+        GuestInput(1, Pad(0), 2.0, host);
+        SyncGameplay(2.0, host, Peers(1, false));
+        host.room->seats[1].state = SeatState::kReconnecting;
+        g_notice[0] = '\0';
+        SyncGameplay(2.1, host, {});
+        Check(calls.remote_released == 1 && !g_stream_started && !g_notice[0], "the controller and the stream stop at once");
+        SyncGameplay(2.0 + kInputDeadSeconds - 0.1, host, {});
+        Check(!g_notice[0], "nothing is announced while the guest may still come back");
+        SyncGameplay(2.0 + kInputDeadSeconds + 0.1, host, {});
+        Check(std::strstr(g_notice, "Lost contact with Guest") != nullptr, "the held seat does not delay the notice");
+        g_notice[0] = '\0';
+        SyncGameplay(20.0, host, {});
+        Check(!g_notice[0] && calls.remote_released == 1, "and it is said once");
+    }
+    {   // A guest that is never heard, with or without a path to it, is given up from the moment it takes the seat.
+        const double limit = sos::online::kEstablishmentBudgetSeconds + kInputDeadSeconds;
+        for (const char* how : {"streaming", "no path", "reconnecting"}) {
+            ResetCalls();
+            auto host = Seated(0);
+            const bool streaming = std::string(how) == "streaming";
+            if (std::string(how) == "no path") host.paths_ready = false;
+            if (std::string(how) == "reconnecting") host.room->seats[1].state = SeatState::kReconnecting;
+            g_notice[0] = '\0';
+            SyncGameplay(1.0, host, Peers(1, false));
+            SyncGameplay(1.0 + limit - 0.1, host, Peers(1, false));
+            Check(!g_notice[0] && g_stream_started == streaming, "the guest has the whole establishment to be heard");
+            SyncGameplay(1.0 + limit + 0.1, host, Peers(1, false));
+            Check(std::strstr(g_notice, "Lost contact with Guest") != nullptr && !g_stream_started && !g_channel.active() &&
+                      calls.remote_registered == 0,
+                  "a guest never heard ends the session without ever getting a controller");
+        }
+    }
+    {   // Any datagram of the guest is contact, not only its input.
+        ResetCalls();
+        const auto host = Seated(0);
+        SyncGameplay(1.0, host, Peers(1, false));
+        const auto ping = pit::EncodePing(WireSession(host), 1, 1);
+        for (double now = 5.0; now < 60.0; now += 5.0) {
+            Handle(now, host, 1, ping.data(), ping.size());
+            SyncGameplay(now, host, Peers(1, false));
+        }
+        Check(g_stream_started && calls.remote_registered == 0, "a guest that only pings stays");
+        Handle(61.0, host, 0, ping.data(), ping.size());
+        g_notice[0] = '\0';
+        SyncGameplay(55.0 + kInputDeadSeconds + 0.1, host, Peers(1, false));
+        Check(std::strstr(g_notice, "Lost contact") != nullptr, "a datagram from another seat is not the guest's contact");
+    }
+    {   // A guest that left on purpose empties its seat: the service's own notice is the only one.
+        ResetCalls();
+        auto host = Seated(0);
+        SyncGameplay(1.0, host, Peers(1, false));
+        GuestInput(1, Pad(0), 2.0, host);
+        SyncGameplay(2.0, host, Peers(1, false));
+        g_notice[0] = '\0';
+        host = Seated(0, false);
+        SyncGameplay(2.1, host, {});
+        SyncGameplay(30.0, host, {});
+        Check(calls.remote_released == 1 && !g_stream_started && !g_channel.active() && !g_notice[0],
+              "no lost-contact notice follows a voluntary leave");
+    }
+    {   // The host vanishes and the service only marks it as reconnecting: the guest ends its part on the same clock.
+        ResetCalls();
+        g_departure = {};
+        auto guest = Seated(1);
+        TrackHostDeparture(guest);
+        SyncGameplay(1.0, guest, Peers(0, false));
+        SyncGameplay(2.0, guest, Peers(0, false));
+        guest.room->seats[0].state = SeatState::kReconnecting;
+        SyncGameplay(2.0 + sos::online::stream::kHostSilentSeconds - 0.1, guest, {});
+        Check(runtime_online_departure(nullptr, 0, nullptr) == SOS_ONLINE_DEPARTURE_NONE, "a short absence ends nothing");
+        SyncGameplay(2.0 + sos::online::stream::kHostSilentSeconds + 0.1, guest, {});
+        unsigned id = 0;
+        Check(runtime_online_departure(nullptr, 0, &id) == SOS_ONLINE_DEPARTURE_LOST && !g_input_running && !g_stream_started &&
+                  !g_channel.active() && std::strstr(g_notice, "Lost contact with Host") != nullptr,
+              "the guest is released and told the host was lost");
+        SyncGameplay(20.0, guest, {});
+        unsigned later = 0;
+        runtime_online_departure(nullptr, 0, &later);
+        Check(later == id, "the loss is recorded once");
+        runtime_online_acknowledge_departure(id);
+        g_departure = {};
+    }
+    ExitAndInviteTests();
+    {   // The same loss on the guest: the stream engine's own timeout, on a virtual clock, ends the whole session.
+        ResetCalls();
+        g_departure = {};
+        SetGuestPhase(SOS_ONLINE_GUEST_JOINING, 100.0);
+        const auto guest = Seated(1);
+        TrackHostDeparture(guest);
+        SyncGameplay(1.0, guest, Peers(0, false));
+        calls.guest_state = RUNTIME_STREAM_LIVE;
+        SyncGuestPhase(1.2, guest);
+        Check(g_input_running && g_stream_started && g_channel.active() && calls.viewer_on == 1, "the guest is watching");
+        const double heard = 2.0;
+        double ended = 0;
+        for (int frame = 1; frame <= 600 && !ended; ++frame) {
+            const double now = heard + frame / 60.0;
+            if (const char* why = sos::online::stream::GuestGiveUp(false, true, 1.0, heard, now)) {
+                calls.guest_state = RUNTIME_STREAM_FAILED;
+                calls.failure = why;
+            }
+            SyncGameplay(now, guest, Peers(0, false));
+            if (calls.guest_stops) ended = now;
+        }
+        Check(ended > heard + 8.0 && ended <= heard + 8.0 + 2.0 / 60.0, "the guest gives up just past eight seconds of silence");
+        Check(calls.guest_stops >= 1 && !g_stream_started && !g_input_running && !g_input_thread.joinable() && !g_guest_reads &&
+                  calls.viewer_off >= 1 && !g_channel.active() && g_inbox.empty() && g_guest_phase.load() == SOS_ONLINE_GUEST_NONE,
+              "stream, input thread, channel and viewer mode are released and the local pad is its own again");
+        Check(runtime_online_departure(nullptr, 0, nullptr) == SOS_ONLINE_DEPARTURE_LOST &&
+                  std::strstr(g_notice, "stopped streaming") != nullptr,
+              "the guest is told the host was lost");
+        SyncGameplay(ended + 0.1, sos::online::Snapshot{}, {});
+        Check(calls.guest_starts == 1 && !g_stream_started && !g_gameplay_enabled, "nothing restarts after the room is left");
+        g_departure = {};
     }
     {   // A relay-only guest never gets a game stream, and the Worker never sees video.
         ResetCalls();
@@ -597,6 +1145,50 @@ void SessionTests(const std::function<void(bool)>& set_menu, const std::function
               "a failed stream ends the guest's part and restores its game");
         Check(std::strstr(g_notice, "stopped streaming") != nullptr, "the reason is shown");
     }
+    {   // The host ends the session after a run: the guest is told it ended normally, never that the host left.
+        ResetCalls();
+        g_departure = {};
+        SetGuestPhase(SOS_ONLINE_GUEST_JOINING, 100.0);
+        const auto guest = Seated(1);
+        TrackHostDeparture(guest);
+        SyncGameplay(1.0, guest, Peers(0, false));
+        calls.guest_state = RUNTIME_STREAM_LIVE;
+        SyncGuestPhase(1.2, guest);
+        const uint32_t session = WireSession(guest);
+        const auto ended = pit::EncodeHostState(session, 1, pit::kHostSessionEnded);
+        Handle(1.5, guest, 0, ended.data(), ended.size());
+        SyncGameplay(1.6, guest, Peers(0, false));
+        unsigned id = 0;
+        char name[64] = {};
+        Check(runtime_online_departure(name, sizeof(name), &id) == SOS_ONLINE_DEPARTURE_ENDED && std::string(name) == "Host",
+              "the guest is shown the normal end of the session with the host's name");
+        Check(g_guest_phase.load() == SOS_ONLINE_GUEST_NONE && calls.guest_stops >= 1 && calls.viewer_off >= 1 && !g_input_running &&
+                  !g_stream_started,
+              "the stream, the input thread and the viewer mode stop and the local game is restored");
+        Check(runtime_online_host_state() == -1 && !g_gameplay_enabled, "the host's state does not outlive the session");
+        sos::online::Snapshot closed;
+        closed.closed_reason = "host_left";
+        TrackHostDeparture(closed);
+        unsigned later = 0;
+        Check(runtime_online_departure(nullptr, 0, &later) == SOS_ONLINE_DEPARTURE_ENDED && later == id,
+              "the room closing afterwards is not reported as the host leaving");
+        SyncGameplay(1.7, guest, Peers(0, false));
+        Check(runtime_online_departure(nullptr, 0, &later) == SOS_ONLINE_DEPARTURE_ENDED && later == id,
+              "the end is recorded once, not on every pump");
+        runtime_online_acknowledge_departure(id);
+        ResetCalls();
+    }
+    {   // The host's own game never takes the end of the session from the guest.
+        ResetCalls();
+        g_departure = {};
+        const auto host = Seated(0);
+        const auto ended = pit::EncodeHostState(WireSession(host), 1, pit::kHostSessionEnded);
+        Handle(1.5, host, 1, ended.data(), ended.size());
+        SyncGameplay(1.6, host, Peers(1, false));
+        Check(runtime_online_departure(nullptr, 0, nullptr) == SOS_ONLINE_DEPARTURE_NONE && runtime_online_host_state() == -1,
+              "a host ignores a guest's claim that the session ended");
+        ResetCalls();
+    }
     {   // A guest that only has the relay does not stream either.
         ResetCalls();
         SetGuestPhase(SOS_ONLINE_GUEST_JOINING, 100.0);
@@ -613,6 +1205,195 @@ void SessionTests(const std::function<void(bool)>& set_menu, const std::function
     ResetCalls();
 }
 
+sos::online::ChannelEvent LobbyText(const std::string& text) {
+    return {sos::online::ChannelEvent::Kind::kText, text};
+}
+
+void DeliverInvite(const std::shared_ptr<FakeLobby::State>& lobby, const char* id) {
+    lobby->incoming.push_back(LobbyText(std::string("{\"ev\":\"invite.received\",\"invite\":{\"id\":\"") + id +
+                                        "\",\"host\":\"HOST-0002\",\"host_name\":\"Other\",\"players\":1,\"capacity\":2}}"));
+}
+
+std::unique_ptr<OnlineService> SignedInService(const std::shared_ptr<FakeLobby::State>& lobby) {
+    sos::online::ServiceConfig config;
+    config.url = "ws://lobby.test";
+    config.upnp = false;
+    config.identity = [] {
+        sos::online::Identity identity;
+        identity.token = std::string(64, 'b');
+        identity.player_id = "GUES-0001";
+        return identity;
+    };
+    config.open_channel = [lobby](const std::string&) { return std::make_unique<FakeLobby>(lobby); };
+    auto service = std::make_unique<OnlineService>(std::move(config));
+    service->Apply({true, "Guest", false, false, false});
+    service->Update(1.0);
+    service->Update(1.1);
+    Check(service->SignedIn(), "the guest is signed in");
+    return service;
+}
+
+void TitleRulesTests() {
+    using Action = sos::online::TitleEntry::Action;
+    sos::online::TitleWatch watch;
+    Check(!watch.at_title(0) && !watch.in_game(0), "a booting game is neither at its title nor in a game");
+    watch.Step(1, 10.0);
+    Check(watch.at_title(10.2) && !watch.in_game(10.2), "a ticking title is the title");
+    watch.Step(1, 12.0);
+    Check(!watch.at_title(12.0) && watch.in_game(12.0), "a title that stopped ticking was left");
+
+    sos::online::TitleEntry entry;
+    sos::online::TitleEntry::Observed booting;
+    entry.Begin(0);
+    booting.now = 100;
+    Check(entry.Step(booting) == Action::kNone && entry.active(), "a booting game is waited for");
+    sos::online::TitleEntry::Observed saving;
+    saving.in_game = true;
+    saving.saving = true;
+    saving.now = 101;
+    Check(entry.Step(saving) == Action::kNone, "no return is asked for over an open save");
+    saving.now = 100 + sos::online::kTitleTimeoutSeconds + 1;
+    Check(entry.Step(saving) == Action::kFailed && !entry.active(), "a game that cannot be left fails the entry");
+
+    using std::chrono::milliseconds;
+    const std::chrono::steady_clock::time_point start{std::chrono::seconds(5)};
+    Check(sos::local_game::PaceWait(false, start, start).count() == 0, "an unpaced game never waits");
+    Check(sos::local_game::PaceWait(true, start, start + milliseconds(40)) == milliseconds(60) &&
+              sos::local_game::PaceWait(true, start, start + milliseconds(100)).count() == 0,
+          "a paced game submits at most ten frames a second");
+}
+
+void TitleEntryTests(const std::function<void()>& title_tick, const std::function<void()>& ui_tick, uint8_t* manager_slot) {
+    TitleRulesTests();
+    auto previous = std::move(g_service);
+    double now = 0;
+    // One pump, with the game's own UI update and, at the title, its title tick.
+    const auto pump = [&](double seconds, bool title) {
+        for (double end = now + seconds; now < end; now += 0.1) {
+            ui_tick();
+            if (title) title_tick();
+            SyncLocalGame(now);
+            SyncEntry(now);
+        }
+    };
+    const auto begin = [&](const std::shared_ptr<FakeLobby::State>& lobby, bool in_pit) {
+        ResetCalls();
+        game = {};
+        game.in_pit = in_pit;
+        now = Now();
+        g_title = {};
+        g_entry = {};
+        g_menu_exit_at = -1.0;
+        g_guest_seated = false;
+        SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
+        g_service = SignedInService(lobby);
+        DeliverInvite(lobby, "inv-a");
+        g_service->Update(1.2);
+        pump(1.0, true);
+        pump(1.0, false);
+        Check(runtime_online_local_game_in_progress(), "a game away from its title is in progress");
+        Check(runtime_online_accept_invite("inv-a") == 1, "the invitation is taken up");
+        Check(g_guest_phase.load() == SOS_ONLINE_GUEST_LEAVING && lobby->Count("invite.accept") == 0 &&
+                  !runtime_online_saves_held() && !sos::local_game::paced.load() && calls.guest_starts == 0,
+              "the local game is left first: no room, no stream, and its saves still work");
+    };
+
+    for (const bool in_pit : {false, true}) {
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        begin(lobby, in_pit);
+        game.saving = true;
+        pump(2.0, false);
+        Check(game.returns == 0, "an open save is waited for");
+        game.saving = false;
+        game.loading = true;
+        pump(2.0, false);
+        Check(game.returns == 0, "a level load is waited for");
+        game.loading = false;
+        pump(2.0, false);
+        Check(game.returns == 1 && game.returned_with == reinterpret_cast<uint64_t>(game.runner.data()),
+              "the game's own return is asked for once, with its live runner");
+        Check(game.vfx == (in_pit ? 1 : 0) && game.players == (in_pit ? 1 : 0), "only a Pit run releases Pit players");
+        Check(lobby->Count("invite.accept") == 0, "the room is not joined before the title");
+        pump(2.0, true);
+        Check(lobby->Count("invite.accept") == 1 && g_guest_phase.load() == SOS_ONLINE_GUEST_JOINING &&
+                  sos::local_game::paced.load() && runtime_online_saves_held() && !runtime_online_local_game_in_progress(),
+              "from the settled title the room is joined with the local game paced");
+        runtime_online_leave_session();
+        Check(g_guest_phase.load() == SOS_ONLINE_GUEST_NONE && !sos::local_game::paced.load() &&
+                  !runtime_online_saves_held() && game.returns == 1,
+              "disconnecting leaves the game at its title, at full rate");
+        g_service->Update(11.5);
+        DeliverInvite(lobby, "inv-b");
+        g_service->Update(11.6);
+        pump(1.0, true);
+        Check(runtime_online_accept_invite("inv-b") == 1, "a later invitation is taken up");
+        pump(2.0, true);
+        Check(lobby->Count("invite.accept") == 2 && game.returns == 1, "at the title nothing has to be left again");
+        runtime_online_leave_session();
+    }
+
+    for (const char* way : {"no runner", "timeout", "cancel", "invite gone"}) {
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        begin(lobby, false);
+        const std::string how = way;
+        g_notice[0] = '\0';
+        if (how == "no runner") {
+            game.runner_alive = false;
+            pump(2.0, false);
+        } else if (how == "timeout") {
+            pump(sos::online::kTitleTimeoutSeconds + 2.0, false);
+        } else if (how == "cancel") {
+            pump(0.2, false);
+            runtime_online_leave_session();
+            pump(2.0, false);
+            Check(game.returns == 0, "a cancelled entry never leaves the local game");
+        } else {
+            lobby->incoming.push_back(LobbyText("{\"ev\":\"invite.ended\",\"invite\":\"inv-a\",\"reason\":\"cancelled\"}"));
+            g_service->Update(2.0);
+            pump(0.5, false);
+        }
+        Check(g_guest_phase.load() == SOS_ONLINE_GUEST_NONE && !g_entry.active() && lobby->Count("invite.accept") == 0 &&
+                  !g_service->snapshot().room && calls.guest_starts == 0 && !sos::local_game::paced.load(),
+              "a failed or cancelled entry holds no room and starts no stream");
+        if (how == "no runner" || how == "timeout") {
+            Check(game.returns == (how == "timeout" ? 1 : 0) && std::strstr(g_notice, "Could not return to the title screen"),
+                  "the player is told the invitation was not accepted");
+        }
+    }
+
+    {   // A Pit fade left over the title is erased once, and the title counts only after its root is gone.
+        std::array<uint8_t, 0x100> klass{};
+        std::array<uint8_t, 0x110> statics{};
+        std::array<uint8_t, 0x20> fader{}, root{};
+        const auto put = [](uint8_t* at, const void* value) { std::memcpy(at, &value, sizeof(value)); };
+        klass[0xe0] = 1;
+        put(klass.data() + 0xb8, statics.data());
+        put(statics.data() + 0x108, fader.data());
+        put(fader.data() + 0x18, root.data());
+        root[0x10] = 1;
+        put(manager_slot, klass.data());
+        game = {};
+        sos_pit_online_watch_game(1);
+        sos_pit_online_return_to_title();
+        ui_tick();
+        const uint32_t ticks = sos_pit_online_title_ticks();
+        title_tick();
+        title_tick();
+        Check(game.erased == 1 && sos_pit_online_title_ticks() == ticks, "a covered title is not reported yet");
+        root[0x10] = 0;
+        title_tick();
+        uint64_t left = 1;
+        std::memcpy(&left, statics.data() + 0x108, sizeof(left));
+        Check(sos_pit_online_title_ticks() == ticks + 1 && left == 0 && game.erased == 1, "the uncovered title is reported");
+        put(manager_slot, nullptr);
+        sos_pit_online_watch_game(0);
+    }
+    SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
+    g_title = {};
+    g_service = std::move(previous);
+    ResetCalls();
+}
+
 } // namespace
 
 extern "C" SosCheatWrite __real_sos_cheat_detour_write(const SosCheatDetour* detour, int install);
@@ -622,7 +1403,10 @@ extern "C" SosCheatWrite __wrap_sos_cheat_detour_write(const SosCheatDetour* det
 }
 
 extern "C" void runtime_integrity_frame() {}
+extern "C" int runtime_savedata_writing(void) { return game.saving; }
+extern "C" void runtime_memory_usage(uint64_t* direct, uint64_t* flexible) { *direct = *flexible = 0; }
 extern "C" void pit_telemetry_frame() {}
+extern "C" void pit_telemetry_service_flush() { ++result_flushes; }
 extern "C" int runtime_pad_physical_second() { return physical_second; }
 extern "C" int runtime_pad_remote_ready() { return calls.remote_connected; }
 extern "C" void runtime_pad_set_remote(int, const RuntimePadState* state, int connected) {
@@ -644,7 +1428,7 @@ extern "C" RuntimeStreamState runtime_stream_host_state(void) { return calls.hos
 extern "C" int runtime_stream_guest_start(uint32_t, RuntimeStreamSend, RuntimeStreamReceive, void*) { ++calls.guest_starts; return 1; }
 extern "C" void runtime_stream_guest_stop(void) { ++calls.guest_stops; }
 extern "C" RuntimeStreamState runtime_stream_guest_state(void) { return calls.guest_state; }
-extern "C" const char* runtime_stream_failure(void) { return calls.failure.c_str(); }
+extern "C" void runtime_stream_failure(char* out, size_t size) { std::snprintf(out, size, "%s", calls.failure.c_str()); }
 
 int main(int argc, char** argv) {
     Check(argc == 2, "a fixture directory is required");

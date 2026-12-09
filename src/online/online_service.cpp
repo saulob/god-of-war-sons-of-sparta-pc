@@ -1,6 +1,7 @@
 #include "online/online_service.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <thread>
@@ -591,7 +592,7 @@ void OnlineService::OnRoomView(const RoomView& room) {
     if (was.state != SeatState::kEmpty && seat.state == SeatState::kEmpty) {
       LifecycleLog("remote_leave seat=" + std::to_string(seat.seat));
       if (seat_ == 0) LifecycleLog("guest_left seat=" + std::to_string(seat.seat));
-      Notice(Tr("Player left") + std::string(": ") + was.name);
+      if (!room_ending_) Notice(Tr("Player left") + std::string(": ") + was.name);
       if (config_.game_socket) {
         config_.game_socket->SelectRelay(seat.seat, false);
         config_.game_socket->Use([&](Transport&) { rendezvous_.StopSeat(seat.seat); });
@@ -622,7 +623,8 @@ void OnlineService::OnRoomClosed(const std::string& reason) {
   if (host_gone) text = Tr("The host left The Pit.");
   else if (reason == "expired") text = Tr("The Pit session expired.");
   else text = Tr("Connection lost");
-  Notice(text);
+  // A seated guest is told by the departure dialog, which tells an ended session from a lost host.
+  if (seat_ != 1) Notice(text);
   Log("online room closed reason=" + reason);
   if (host_gone) LifecycleLog("host_left seat=0 reason=" + reason);
   hosting_.reset();
@@ -633,6 +635,7 @@ void OnlineService::OnRoomClosed(const std::string& reason) {
 void OnlineService::ClearRoom(bool keep_reason) {
   if (sending_ && room_) FailInviteSend("room_closed");
   reopening_ = false;
+  room_ending_ = false;
   if (room_) {
     ++session_generation_;
     LifecycleLog("cleanup room=" + room_->room + " session_generation=" + std::to_string(session_generation_));
@@ -980,6 +983,21 @@ bool OnlineService::LeaveLocked(const char* source) {
   return told;
 }
 
+bool OnlineService::LeaveForExit(double seconds) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  LeaveLocked("exit");
+  const auto unanswered = [this] {
+    return std::any_of(pending_.begin(), pending_.end(),
+                       [](const auto& entry) { return entry.second.purpose == Purpose::kRoomLeave; });
+  };
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+  while (unanswered() && std::chrono::steady_clock::now() < deadline) {
+    PumpChannel(now_);
+    if (unanswered()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return !unanswered();
+}
+
 void OnlineService::AbandonSession(const std::string& reason) {
   std::lock_guard<std::mutex> lock(mutex_);
   LeaveLocked("watchdog");
@@ -1155,7 +1173,7 @@ std::vector<GamePeer> OnlineService::GamePeers() const {
   for (const PeerState& peer : peers_.peers()) {
     if (!peer.present || (peer.path != PeerPath::kDirect && peer.path != PeerPath::kRelay)) continue;
     const bool relay = peer.path == PeerPath::kRelay;
-    out.push_back({peer.seat, peer.name, relay ? RelayPeerEndpoint(peer.seat) : peer.direct, relay});
+    out.push_back({peer.seat, peer.name, relay ? RelayPeerEndpoint(peer.seat) : peer.direct, relay, peer.info.key});
   }
   return out;
 }
@@ -1217,6 +1235,7 @@ void OnlineService::SendEndpoint() {
   if (fields.candidates.size() > 6) fields.candidates.resize(6);
   fields.relay = relay_token_ != 0;
   const std::string id = room_->room;
+  if (config_.peer_key) fields.key = config_.peer_key(id);
   Log("online endpoint advertised public=" + std::string(mapped ? "true" : "false") +
       " port=" + std::to_string(fields.port));
   Debug("endpoint seat=" + std::to_string(seat_) + " public=" + (mapped ? "yes" : "no") +
@@ -1453,6 +1472,11 @@ Snapshot OnlineService::snapshot() const {
   s.test = test_;
   s.tests_finished = tests_finished_;
   return s;
+}
+
+void OnlineService::ExpectRoomEnd() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  room_ending_ = true;
 }
 
 std::vector<std::string> OnlineService::TakeNotices() {

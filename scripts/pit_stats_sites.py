@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import build_evidence as evidence
-from il2cpp_index import ROOT, open_reported
+from il2cpp_index import ROOT, open_reported, relative_calls
 from prompt_dialog import fnv64
 
 OUT = ROOT / "src" / "sos_pit_stats_sites.h"
@@ -37,6 +37,8 @@ SITES = (
     ("REVIVE_PARTNER", "EntityComponents.PitPlayerReviveInteractable", "StopCountdownRoutine"),
     # The super move's revive of a dead player (PitSuperMove.OnEnable).
     ("REVIVE_PLAYER", "PitPlayerUtils", "RevivePlayer"),
+    # Every way back to the main menu, after its confirmation (check_menu_exit).
+    ("MAIN_MENU", "EventModules.EventModule_ReturnToMainMenu", "ReturnToMainMenu"),
 )
 PROLOGUES = (bytes.fromhex("55 48 89 e5 53"), bytes.fromhex("55 48 89 e5 41"))
 MANAGER = "PitModeManager"
@@ -127,6 +129,16 @@ def online_ranges(index):
     return ranges
 
 
+# The pause menu's confirmed exit and the UI event module both leave through the hooked method.
+def check_menu_exit(build, index):
+    target = resolve(index, "EventModules.EventModule_ReturnToMainMenu", "ReturnToMainMenu")
+    routes = [address for address, name in index.all_method_names().items()
+              if name == "EventModules.EventModule_ReturnToMainMenu::ApplyModule"
+              or (name.startswith("<Coroutine_ReturnToMainMenu>") and name.endswith("::MoveNext"))]
+    check(len(routes) == 2 and all(relative_calls(body(index, a), a, {target}) for a in routes),
+          f"{build}: a main menu exit no longer goes through ReturnToMainMenu")
+
+
 def site_table(build, index):
     key = build.replace(".", "_")
     lines = [f"static const SosPitStatsBuild kPitStatsBuild_{key} = {{", f'    "CUSA57767-{build}", 0x{index.boot.size:x}ull,', "    {"]
@@ -146,6 +158,7 @@ def site_table(build, index):
         lines.append(f"        {{0x{address:x}u, {size}, {size}, -1, 0, {{{original}}}, {{0x{begin:x}u, 0x{end:x}u}}, "
                      f"0x{fnv64(data):016x}ull}},")
     lines.append("    },")
+    check_menu_exit(build, index)
     slot = class_slot(index, MANAGER, "get_CurrentRunScore")
     getter = body(index, index.method_address(MANAGER, "get_CurrentRunScore"))
     check(bytes.fromhex("83 bf e0 00 00 00 00") in getter and bytes.fromhex("48 8b 87 b8 00 00 00") in getter,

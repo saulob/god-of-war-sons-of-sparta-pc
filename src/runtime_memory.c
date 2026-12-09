@@ -748,6 +748,12 @@ static int direct_range_allocated(uint64_t phys, uint64_t size) {
 }
 
 static ABI uint64_t direct_size(void) { return POOL_SIZE; }
+void runtime_memory_usage(uint64_t *direct, uint64_t *flexible) {
+    read_lock();
+    *direct=live_bytes;
+    *flexible=flexible_bytes;
+    read_unlock();
+}
 uint64_t runtime_memory_flexible_available(void) {
     read_lock();
     uint64_t used=flexible_bytes;

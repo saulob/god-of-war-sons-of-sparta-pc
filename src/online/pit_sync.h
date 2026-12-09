@@ -46,6 +46,8 @@ std::vector<uint8_t> EncodePing(uint32_t session, uint32_t seq, uint32_t tick);
 std::vector<uint8_t> EncodePong(uint32_t session, uint32_t seq, uint32_t tick);
 
 // The host tells the guest whether it is choosing challengers (1), fighting (2) or elsewhere (0); `state` rides in the tick.
+// kHostSessionEnded: the run is over and the host is back in The Pit, so the guest leaves the room itself.
+inline constexpr uint32_t kHostSessionEnded = 3;
 std::vector<uint8_t> EncodeHostState(uint32_t session, uint32_t seq, uint32_t state);
 bool DecodeHostState(const uint8_t* data, size_t size, uint32_t* session, uint32_t* seq, uint32_t* state);
 
@@ -72,8 +74,8 @@ class InputGate {
   uint32_t last_ = 0;
 };
 
-// What the host's native player 2 reads. The guest watches the host's screen from the first frame, but its pad reaches the
-// game only in native two-player play: in Select Challengers and in the menus the host alone decides what is confirmed.
+// What the host's native player 2 reads: the guest's whole pad, everywhere, as a second physical controller would be.
+// A guest that falls silent releases every button.
 class RemotePad {
  public:
   struct View {
@@ -88,9 +90,9 @@ class RemotePad {
   bool ready() const { return heard_ > 0; }
   double heard() const { return heard_; }
 
-  View Current(double now, bool two_player_play) const {
+  View Current(double now) const {
     if (heard_ <= 0) return {};
-    if (!two_player_play || now - heard_ > kInputHoldSeconds) return {true, Pad{}};
+    if (now - heard_ > kInputHoldSeconds) return {true, Pad{}};
     Pad pad = pad_;
     return {true, pad};
   }

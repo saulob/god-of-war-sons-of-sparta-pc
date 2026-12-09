@@ -162,7 +162,8 @@ struct DepartureText {
 };
 
 inline DepartureText DepartureLines(DepartureKind kind, const std::string& host) {
-    DepartureText text{"HOST DISCONNECTED", "", "You have been returned to the main menu"};
+    DepartureText text{kind == DepartureKind::Lost ? "HOST DISCONNECTED" : "SESSION ENDED", "",
+                       "Your own game is back, and you can accept a new invitation"};
     switch (kind) {
     case DepartureKind::Left: text.line1 = host + " left the session"; break;
     case DepartureKind::Lost: text.line1 = "The connection to " + host + " was lost"; break;
@@ -193,8 +194,8 @@ inline std::vector<Hint> FooterHints(Device device, const std::string& confirm_a
 }
 
 // The invite shortcut as the hint above the challenger title shows it: "Y  Invite Friend  (F9)".
-inline std::string InviteHintText(const std::string& glyph) {
-    return glyph + "  Invite Friend  (F9)";
+inline std::string InviteHintText(const std::string& glyph, const std::string& key) {
+    return glyph + "  Invite Friend  (" + key + ")";
 }
 
 using Measure = std::function<float(const std::string&)>;

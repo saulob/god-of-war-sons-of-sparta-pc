@@ -97,9 +97,9 @@ typedef struct {
 int sos_game_build(const char* image_dir, SosGameBuild* build);
 void sos_game_build_problem(const char* image_dir, char* out, size_t size);
 
-/* Fills `names` with the distinct names of the Vulkan devices the renderer can use and returns how many; enumerates
- * only, no device is created. */
-int sos_gpu_names(char (*names)[256], int max);
+/* The internal option that starts the headless graphics probe process, and what that process runs. */
+#define SOS_GPU_PROBE_OPTION "--sos-gpu-probe"
+int sos_gpu_probe_child(const char* token);
 
 /* A SosGraphicsCheck: 1 when Vulkan can run the renderer. Otherwise logs why and returns 0. It asks again on every call
  * until it succeeds, so a driver installed meanwhile is found. */

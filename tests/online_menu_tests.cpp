@@ -127,12 +127,14 @@ void DepartureTests() {
     const auto left = menu::DepartureLines(menu::DepartureKind::Left, "SauloA");
     const auto lost = menu::DepartureLines(menu::DepartureKind::Lost, "SauloA");
     const auto ended = menu::DepartureLines(menu::DepartureKind::Ended, "SauloA");
-    Check(left.line1 == "SauloA left the session" && left.line2 == "You have been returned to the main menu" &&
-              left.title == "HOST DISCONNECTED",
-          "a host that left says so");
-    Check(lost.line1.find("lost") != std::string::npos && lost.line1.find("left") == std::string::npos,
+    Check(left.line1 == "SauloA left the session" && left.line2 == "Your own game is back, and you can accept a new invitation" &&
+              left.title == "SESSION ENDED",
+          "a host that left on purpose ends the session without a connection failure");
+    Check(lost.title == "HOST DISCONNECTED" && lost.line1.find("lost") != std::string::npos &&
+              lost.line1.find("left") == std::string::npos,
           "a lost connection does not claim the host chose to leave");
-    Check(ended.line1.find("ended") != std::string::npos, "an ended session is described as ended");
+    Check(ended.title == "SESSION ENDED" && ended.line1.find("ended") != std::string::npos,
+          "an ended session is described as ended");
 }
 
 void HintTests() {
@@ -145,8 +147,9 @@ void HintTests() {
           "Xbox hints");
     const auto playstation = menu::FooterHints(menu::Device::PlayStation, "Invite");
     Check(playstation[1].Text() == "Cross  Invite" && playstation[2].Text() == "Circle  Close", "PlayStation hints");
-    Check(menu::InviteHintText("Y") == "Y  Invite Friend  (F9)" && menu::InviteHintText("Triangle") == "Triangle  Invite Friend  (F9)",
-          "the Invite Friend hint names the controller button");
+    Check(menu::InviteHintText("Y", "F9") == "Y  Invite Friend  (F9)" &&
+              menu::InviteHintText("Triangle", "F7") == "Triangle  Invite Friend  (F7)",
+          "the Invite Friend hint names the controller button and the configured key");
 
     const auto measure = [](const std::string& text) { return float(text.size()) * 8.0f; };
     const float gap = 16.0f;

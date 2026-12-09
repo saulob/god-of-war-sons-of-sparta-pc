@@ -22,6 +22,7 @@ class SendClock {
     return true;
   }
   void SetRate(double hz) { period_ = 1.0 / hz; }
+  double NextDue() const { return next_; }
 
  private:
   double period_;

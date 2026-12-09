@@ -226,10 +226,36 @@ run_suite "pad-input" bash -c "
     '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/tools' $sdl_cflags \
         -DPAD_SOURCE=\\\"$root/src/runtime_pad.c\\\" '$root/tools/pad_input_tests.c' \
         -pthread -lm -o '$tmp/pad_input_tests' &&
-    '$tmp/pad_input_tests'
+    '$tmp/pad_input_tests' &&
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/tools' $sdl_cflags -DPAD_SKIP_TEST \
+        -DPAD_SOURCE=\\\"$root/src/runtime_pad.c\\\" '$root/tools/pad_input_tests.c' \
+        -pthread -lm -o '$tmp/pad_hotkey_tests' &&
+    '$tmp/pad_hotkey_tests'
 "
 
 run_suite "ffmpeg-pin" bash "$root/tests/linux_ffmpeg_tests.sh" "$tmp/ffmpeg_pin"
+run_suite "optional-stubs" bash "$root/tests/linux_optional_stub_tests.sh" "$tmp/optional_stubs"
+
+# Game stream: protocol and engine, then H.264 on the pinned FFmpeg (x264 must work; VA-API/NVENC only where a GPU
+# engine is reachable, exit 3 otherwise).
+stream_ff="-I'$ff_prefix/include' -L'$ff_prefix/lib' -Wl,-rpath,'$ff_prefix/lib' -lavcodec -lavutil -lswscale"
+stream_cxx="'$CXX' -std=gnu++20 -Wall -Wextra -Werror -O2 -pthread -I'$root/src' -I'$root/gpu/shim'"
+# The engine test is the real-time benchmark and needs an unloaded machine.
+stream_engine="$stream_cxx '$root/tests/stream_engine_tests.cpp' '$root/gpu/shim/dcp_stream.cpp' '$root/gpu/shim/dcp_stream_codec.cpp' '$root/src/online/stream_protocol.cpp' $stream_ff -o '$tmp/stream_engine_tests' && timeout 300 '$tmp/stream_engine_tests'"
+[[ ${SOS_STREAM_DETERMINISTIC:-0} != 1 ]] || stream_engine="echo '[skip] stream engine: the real-time benchmark was not run (SOS_STREAM_DETERMINISTIC=1)'"
+run_suite "stream" bash -c "
+    $stream_cxx -DSOS_SOURCE_ROOT=\\\"$root\\\" '$root/tests/stream_tests.cpp' '$root/src/online/stream_protocol.cpp' -o '$tmp/stream_tests' &&
+    timeout 120 '$tmp/stream_tests' &&
+    $stream_cxx -I'$root/launcher' $ssl_cflags '$root/tests/peer_channel_tests.cpp' '$root/src/peer_channel.cpp' '$root/src/online/random.cpp' \
+        '$root/launcher/crypto_openssl.cpp' $ssl_libs -o '$tmp/peer_channel_tests' &&
+    timeout 60 '$tmp/peer_channel_tests' &&
+    $stream_cxx '$root/tests/stream_codec_tests.cpp' '$root/gpu/shim/dcp_stream_codec.cpp' \
+        '$root/src/online/stream_protocol.cpp' $stream_ff -o '$tmp/stream_codec_tests' &&
+    timeout 300 '$tmp/stream_codec_tests' &&
+    timeout 300 '$tmp/stream_codec_tests' --encoder software --decoder software &&
+    { timeout 300 '$tmp/stream_codec_tests' --encoder hardware --decoder hardware; rc=\$?; [[ \$rc == 0 || \$rc == 3 ]]; } &&
+    $stream_engine
+"
 
 # 13. Window lifecycle static checks (shutdown, display, cursor)
 if command -v python3 >/dev/null; then

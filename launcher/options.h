@@ -60,13 +60,18 @@ int SavedSkipDialogueButton(const trg::SettingsStore& settings);
 void SetSkipDialogueButton(trg::SettingsStore& settings, int button);
 // The button as the selected prompt style shows it: "Y", "Triangle", "Y / Triangle".
 std::string ControllerButtonDisplayName(int button, int prompt_style);
-// The other port hotkey already using `scancode`, or nullptr; only hotkeys conflict with each other.
+// The online menu's controller combination as an index into sos_online_chords; the default when unset or unknown.
+int SavedOnlineChord(const trg::SettingsStore& settings);
+// Whether the combination holds `button`, so that pressing it would also trigger the button's own shortcut.
+bool OnlineChordUses(int chord, int button);
+// The binding already using `scancode`, or nullptr. Port hotkeys refuse each other; the online menu key also refuses
+// the game controls, which would receive it too.
 const char* PortHotkeyConflict(const trg::SettingsStore& settings, SosKeyAction action, int scancode);
 // The help text with the saved Cheats menu hotkey in place of the F10 default.
 std::string CheatsMenuHelp(std::string help, const std::string& key);
 // "Press G or Y / Triangle to skip ..." from the saved keyboard key and controller button.
 std::string SkipDialogueHelp(const trg::SettingsStore& settings, int prompt_style);
-// Puts every keyboard control, port hotkey and the Skip Dialogue button back to its default and nothing else.
+// Puts every keyboard control, port hotkey and controller shortcut back to its default and nothing else.
 void ResetKeys(trg::SettingsStore& settings);
 
 } // namespace sos

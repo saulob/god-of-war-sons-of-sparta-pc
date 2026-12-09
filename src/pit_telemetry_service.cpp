@@ -220,6 +220,10 @@ const char* PublishingOff(const std::filesystem::path& settings) {
 
 } // namespace
 
+extern "C" void pit_telemetry_service_flush(void) {
+    if (const auto sender = g_sender) sender->Persist();
+}
+
 extern "C" void pit_telemetry_service_start(const char* settings_file, const char* user_dir, const char* build) {
     g_user_dir = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(user_dir && *user_dir ? user_dir : "user")));
     const std::filesystem::path settings = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(settings_file ? settings_file : "")));

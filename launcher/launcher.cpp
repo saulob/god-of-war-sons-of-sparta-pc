@@ -1,6 +1,7 @@
 #include "sos_launcher.h"
 #include "startup_phase.h"
 
+#include <chrono>
 #include <SDL3/SDL.h>
 #include <algorithm>
 #include <cfloat>
@@ -36,6 +37,7 @@
 #include "game_files.h"
 #include "game_install.h"
 #include "game_process.h"
+#include "gpu_probe_process.h"
 #include "graphics_probe.h"
 #include "header_art.h"
 #include "host.h"
@@ -77,7 +79,8 @@
 ImGuiKey ImGui_ImplSDL3_KeyEventToImGuiKey(SDL_Keycode keycode, SDL_Scancode scancode);
 
 extern "C" int dcp_check_vulkan(char* cause, size_t cause_size, char* advice, size_t advice_size);
-extern "C" int dcp_gpu_names(char (*names)[256], int max);
+extern "C" void dcp_accept_vulkan_probe(void);
+extern "C" int dcp_gpu_probe_child(const char* token);
 
 namespace sos {
 namespace {
@@ -221,12 +224,6 @@ constexpr char kShowResolutionTitleHelp[] =
 constexpr char kAllowOverlayProgramsHelp[] =
     "For programs that draw over games (recording, chat, store and performance overlays). On, PLAY starts the game as a "
     "separate program from this launcher, so they can attach to it cleanly. Off starts the game the usual way.";
-
-std::vector<std::string> ListGpuNames() {
-    char names[16][256] = {};
-    const int count = dcp_gpu_names(names, 16);
-    return {names, names + count};
-}
 
 trg::Theme LauncherTheme() {
     trg::Theme theme = trg::Theme::Midnight().WithAccent(kAccent).WithAction(
@@ -400,22 +397,36 @@ public:
         if (!host_.Open(options)) {
             return false;
         }
+        auto step = std::chrono::steady_clock::now();
+        std::string step_times;
+        const auto timed = [&](const char* name) {
+            const auto now = std::chrono::steady_clock::now();
+            step_times += std::string(" ") + name + "_ms=" +
+                          std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now - step).count());
+            step = now;
+        };
         displays_ = ListDisplays();
+        timed("displays");
         if (!FinishInterruptedRemovals(RootsOf(paths_))) {
             Log("an interrupted update removal could not be finished yet");
         }
         RefreshInstalledUpdates();
         placement_ = PlacementTracker(host_.Restored());
+        timed("install_files");
         fonts_ = trg::LoadSystemFonts(trg::layout::kTextBody);
+        timed("fonts");
         sponsor_icon_ = LoadSponsorIcon(host_);
         if (LoadLauncherImage("header-art.png", header_art_image_)) {
             header_art_aspect_ = float(header_art_image_.width) / float(header_art_image_.height);
         }
+        timed("art");
         trophy_page_ = std::make_unique<TrophyPage>(host_, UserDir());
+        timed("trophy_page");
         std::vector<std::filesystem::path> install_folders;
         if (!InstallDir().empty()) install_folders.push_back(InstallDir());
         if (!paths_.app0.empty()) install_folders.push_back(paths_.app0);
         online_page_ = std::make_unique<OnlinePage>(UserDir());
+        timed("online_page");
         leaderboard_page_ = std::make_unique<LeaderboardPage>(UserDir(), LeaderboardHooks{
             [this]() -> OnlineClient* { return online_page_ ? online_page_->client() : nullptr; },
             [this] {
@@ -437,7 +448,9 @@ public:
             UserDir(),
             std::move(install_folders),
         });
+        timed("leaderboard_and_report_pages");
         os_text_ = OperatingSystemText();
+        timed("os_text");
         int locale_count = 0;
         SDL_Locale** locales = SDL_GetPreferredLocales(&locale_count);
         if (locales && locale_count > 0) {
@@ -451,7 +464,16 @@ public:
             updater_ = std::make_unique<trg::update::UpdateController>(MakeUpdateConfig(InstallDir()));
             updater_->StartCheck();
         }
+        timed("launcher_and_updater");
+        Log("pages prepared:%s", step_times.c_str());
 
+        probe_enabled_ = config_.check_graphics != nullptr;
+        if (probe_enabled_ && ProbeInterrupted(UserDir() / kGpuProbeMarker)) {
+            std::error_code marker_error;
+            std::filesystem::remove(UserDir() / kGpuProbeMarker, marker_error);
+            cards_.SkipAutoProbe();
+            Log("graphics card detection skipped: the last one did not finish (%s); PLAY checks again", kGpuProbeMarker);
+        }
         outcome = Outcome::kRunning;
         host_.Reach(StartupStage::kPagesReady);
         host_.BeginFrame();
@@ -471,11 +493,14 @@ public:
             host_.BeginFrame();
             outcome = Frame();
             host_.EndFrame(LauncherTheme().bg);
-            // Never after PLAY: the game is starting, and the probe would only delay it and mislabel the phase.
-            if (cards_.state == GraphicsProbeState::kPending && outcome == Outcome::kRunning && !play_.starting() &&
-                GraphicsProbeDue(++frames_shown, ImGui::GetTime() - shown_at)) {
-                DetectGraphics();
+            if (outcome == Outcome::kRunning && !play_.starting()) {
+                PumpGraphicsProbe(++frames_shown, ImGui::GetTime() - shown_at);
             }
+        }
+        if (probe_task_.Shutdown()) {
+            std::error_code marker_error;
+            std::filesystem::remove(UserDir() / kGpuProbeMarker, marker_error);
+            Log("graphics probe cancelled: the launcher is closing");
         }
         sos_startup_phase("launcher loop ended");
         if (outcome == Outcome::kPlay) sos_startup_milestone("launcher closing");
@@ -658,6 +683,16 @@ private:
         if (play_.starting()) {
             Log("PLAY pressed again while the game is starting (ignored)");
             return;
+        }
+        // Only a usable answer passes, whatever the files say, so the preflight below never loads the driver.
+        if (probe_enabled_) {
+            if (cards_.play_waiting()) return;
+            if (cards_.CheckForPlay() == GraphicsCards::Play::kWait) {
+                launcher_->SetStatus(Tr("Checking the graphics card..."), kProbeTimeoutNs / 1e9);
+                Log("PLAY waits for the graphics probe");
+                StartGraphicsProbe();
+                return;
+            }
         }
         sos_startup_play();
         sos_startup_event("PLAY requested input=%s", InputKindName(host_.LastInput()));
@@ -1193,31 +1228,56 @@ private:
         }
     }
 
-    // After the window has drawn a few frames: a driver that hangs or ends the process here is named in the log, and the
-    // marker makes the next start skip the probe once.
-    void DetectGraphics() {
-        const char* const kProbeStage = "launcher graphics probe";
-        cards_ = DetectGraphicsCards(UserDir() / kGpuProbeMarker,
-                                     [kProbeStage] { sos_startup_phase(kProbeStage); },
-                                     [] { return ListGpuNames(); });
-        if (cards_.state == GraphicsProbeState::kInterrupted) {
-            Log("graphics card detection skipped: the last one did not finish (%s); it runs again next time",
-                kGpuProbeMarker);
-        } else {
-            sos_startup_stage_result(kProbeStage, true, "%zu usable graphics card(s)", cards_.names.size());
+    void StartGraphicsProbe() {
+        if (!cards_.Begin()) return;
+        probe_started_ = std::chrono::steady_clock::now();
+        const uint64_t run = ++probe_runs_;
+        Log("graphics probe started run=%llu (separate process)", static_cast<unsigned long long>(run));
+        const std::filesystem::path marker = UserDir() / kGpuProbeMarker;
+        if (!probe_task_.Start([marker, run](const std::atomic<bool>& cancel) {
+                return ProbeWithMarker(marker, cancel,
+                                       [run](const std::atomic<bool>& stop) { return ProbeInChildProcess(run, stop); });
+            })) {
+            cards_.Accept(Unanswered(ProbeEnd::kNotStarted));
         }
-        gpu_names_ = DcpGraphics::GpuChoices(cards_.names);
-        if (!play_.starting()) {
-            sos_startup_phase("launcher running");
+    }
+
+    // Once per shown frame: nothing here waits for the probe.
+    void PumpGraphicsProbe(int frames_shown, double seconds_shown) {
+        if (!probe_enabled_) return;
+        cards_.FrameShown(frames_shown, seconds_shown);
+        StartGraphicsProbe();
+        if (std::optional<GpuProbeOutcome> outcome = probe_task_.Take()) {
+            const gpu_probe::Answer& answer = outcome->answer;
+            const auto total = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - probe_started_).count();
+            Log("graphics probe %s usable=%d cards=%zu total_ms=%lld loader_ms=%d instance_ms=%d devices_ms=%d",
+                ProbeEndName(outcome->end), outcome->available(), answer.names.size(), static_cast<long long>(total),
+                answer.loader_ms, answer.instance_ms, answer.devices_ms);
+            if (outcome->available()) {
+                dcp_accept_vulkan_probe();
+                gpu_names_ = DcpGraphics::GpuChoices(answer.names);
+            }
+            cards_.Accept(std::move(*outcome));
+        }
+        if (const auto play = cards_.TakePlayAnswer()) {
+            launcher_->SetStatus("", 0.0);
+            if (*play == GraphicsCards::Play::kReady) {
+                RequestPlay();
+            } else {
+                sos_startup_event("PLAY blocked: graphics preflight failed");
+                problem_.Show(cards_.last().answer.cause.c_str(), cards_.last().answer.advice.c_str());
+            }
         }
     }
 
     void GraphicsCardCombo() {
+        const std::string current = settings_.Get(kGraphicsCardKey);
         if (gpu_names_.empty()) {
-            ImGui::TextUnformatted(Tr(GraphicsCardsText(cards_)));
+            const std::string waiting = current.empty() ? std::string() : current + "  -  ";
+            ImGui::TextUnformatted((waiting + Tr(GraphicsCardsText(cards_))).c_str());
             return;
         }
-        const std::string current = settings_.Get(kGraphicsCardKey);
         if (ImGui::BeginCombo("##graphics_card", current.c_str())) {
             for (const std::string& name : gpu_names_) {
                 if (ImGui::Selectable(name.c_str(), name == current) && name != current) {
@@ -1338,8 +1398,8 @@ private:
         ui.Info("Controller", "Automatic: PlayStation and Xbox controllers work without setup.");
         ui.Info("Keyboard", "Always on, together with the controller.");
         if (ui.ConfirmRow("Keyboard defaults",
-                          "Puts the keyboard controls, the port hotkeys and the Skip Dialogue controller button back to "
-                          "their defaults.",
+                          "Puts the keyboard controls, the port hotkeys and the controller shortcuts back to their "
+                          "defaults.",
                           "Reset to defaults", "Put every key back to its default?", "Reset")) {
             ResetKeys(settings_);
             ui.SetStatus("Keys reset to defaults.");
@@ -1358,6 +1418,24 @@ private:
                     ControllerButtonRow(ui);
                 }
             }
+        }
+        if (ui.Section(Tr(kControllerShortcutsLabel), true)) {
+            OnlineChordRow(ui);
+        }
+    }
+
+    void OnlineChordRow(trg::Ui& ui) {
+        std::vector<trg::Option> chords;
+        for (const SosPadChord& chord : sos_online_chords) {
+            chords.push_back({chord.name, Tr(chord.label)});
+        }
+        const std::string before = sos_online_chords[SavedOnlineChord(settings_)].name;
+        if (ui.Combo(Tr(kOnlineChordLabel), Tr(kOnlineChordHelp), SOS_ONLINE_CHORD_KEY, sos_online_chords[0].name, chords) &&
+            OnlineChordUses(SavedOnlineChord(settings_), SavedSkipDialogueButton(settings_))) {
+            char text[160];
+            std::snprintf(text, sizeof(text), Tr(kChordTakenHelp), sos_online_chords[SavedOnlineChord(settings_)].label);
+            settings_.Set(SOS_ONLINE_CHORD_KEY, before);
+            ui.SetStatus(text);
         }
     }
 
@@ -1398,7 +1476,11 @@ private:
             const bool back = ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false);
             const int button = pad_capture_.Step(HeldPadButtons(), PressedPadButtons(), ImGui::GetFrameCount(),
                                                  cancelled || LauncherEscape().Take() || back);
-            if (button >= 0) {
+            if (button >= 0 && OnlineChordUses(SavedOnlineChord(settings_), button)) {
+                char text[160];
+                std::snprintf(text, sizeof(text), Tr(kButtonTakenHelp), sos_online_chords[SavedOnlineChord(settings_)].label);
+                ui.SetStatus(text);
+            } else if (button >= 0) {
                 SetSkipDialogueButton(settings_, button);
             }
             return;
@@ -1519,6 +1601,10 @@ private:
     std::vector<Display> displays_;
     std::vector<std::string> gpu_names_;
     GraphicsCards cards_;
+    GpuProbeTask probe_task_;
+    std::chrono::steady_clock::time_point probe_started_{};
+    uint64_t probe_runs_ = 0;
+    bool probe_enabled_ = false;
     trg::Fonts fonts_;
     std::unique_ptr<trg::Launcher> launcher_;
     std::unique_ptr<trg::update::UpdateController> updater_;
@@ -1708,7 +1794,7 @@ extern "C" void sos_prepare_controller_icons(const char* app0, const char* image
     std::snprintf(icons->report, sizeof(icons->report), "%s", report.c_str());
 }
 
-extern "C" int sos_gpu_names(char (*names)[256], int max) { return dcp_gpu_names(names, max); }
+extern "C" int sos_gpu_probe_child(const char* token) { return dcp_gpu_probe_child(token); }
 extern "C" int sos_check_vulkan(char* cause, size_t cause_size, char* advice, size_t advice_size) {
     return dcp_check_vulkan(cause, cause_size, advice, advice_size);
 }

@@ -7,6 +7,7 @@
 #include <type_traits>
 
 #include "pit_telemetry.h"
+#include "runtime_online.h"
 #include "sos_pit_stats_sites.h"
 
 namespace {
@@ -133,6 +134,21 @@ int SOS_CHEAT_SYSV LeftWithoutOutcome(SosCheatContext*, SosCheatVector*) {
     return 0;
 }
 
+// EventModule_ReturnToMainMenu::ReturnToMainMenu runs only once the exit is confirmed; the run is closed before the
+// online session hears of it, so its result is queued first.
+int SOS_CHEAT_SYSV MainMenu(SosCheatContext*, SosCheatVector*) {
+    End(PIT_OUTCOME_QUIT);
+    runtime_online_pit_exit();
+    return 0;
+}
+
+// The Pit's state machine goes away only with The Pit itself, whichever way it was left.
+int SOS_CHEAT_SYSV PitTornDown(SosCheatContext*, SosCheatVector*) {
+    End(PIT_OUTCOME_UNKNOWN);
+    runtime_online_pit_exit();
+    return 0;
+}
+
 // PitGameUtils::AddValueToScore(int): the delta in edi; its caller says what scored.
 int SOS_CHEAT_SYSV AddScore(SosCheatContext* context, SosCheatVector*) {
     if (!pit_telemetry_run_open()) return 0;
@@ -242,8 +258,8 @@ int sos_pit_stats_install(uint8_t* image, uint64_t size, const char* build_key, 
     if (!image || !stubs || stubs_size < SOS_PIT_STATS_STUB_BYTES) return report("no room for the Pit statistics hooks");
     if (build->manager_slot + 8u > size) return report("the Pit statistics tables do not fit the image");
     constexpr std::array<SosCheatHandler, PIT_STATS_SITE_COUNT> handlers = {
-        RunSetup, Victory, Defeat, Reset, LeftWithoutOutcome, LeftWithoutOutcome, AddScore, BankAshes, GambleStart, GambleResult,
-        PlayerDead, RevivedByPartner, RevivedBySuperMove,
+        RunSetup, Victory, Defeat, Reset, LeftWithoutOutcome, PitTornDown, AddScore, BankAshes, GambleStart, GambleResult,
+        PlayerDead, RevivedByPartner, RevivedBySuperMove, MainMenu,
     };
     static_assert(handlers.size() == std::extent_v<decltype(build->sites)>);
     constexpr size_t capacity = SOS_CHEAT_STUB_SIZE;

@@ -24,7 +24,7 @@ enum {
 
 typedef enum { PIT_MODE_UNKNOWN, PIT_MODE_SOLO, PIT_MODE_LOCAL_COOP, PIT_MODE_ONLINE_COOP } PitTelemetryMode;
 
-/* quit: the pause menu's exit; cash_out: Willful Retreat, which ends through the game's Defeat state; unknown: the Pit was
+/* quit: the pause menu's exit, to the Pit entrance or the main menu; cash_out: Willful Retreat, which ends through the game's Defeat state; unknown: the Pit was
  * left without an outcome the game decided; interrupted: the game closed with the run open (found at the next start). */
 typedef enum {
     PIT_OUTCOME_CLEAR,
@@ -146,6 +146,8 @@ void pit_telemetry_frame(void);
 
 /* The game process's side (pit_telemetry_service.cpp): local records always, delivery with the player's consent. */
 void pit_telemetry_service_start(const char *settings_file, const char *user_dir, const char *build);
+/* Any thread, before the process ends: a result still in memory reaches the delivery queue's file. */
+void pit_telemetry_service_flush(void);
 
 /* For the tests: what the eligibility rules make of these facts. */
 unsigned pit_telemetry_ineligible(int save_integrity, unsigned attempt_flags, int cleared, int timing_known);

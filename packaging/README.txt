@@ -52,6 +52,13 @@ Key Features
 - Optional Unlock The Pit Early (off by default): the game's own The Pit of
   Agonies entry appears in the title menu before the story is completed, and
   saves are never modified. The Pit keeps its original local two-player co-op
+- Online co-op via Remote Play in The Pit (off by default): one invited friend;
+  the host runs the game and the guest receives its picture and sound and sends
+  controller input. Accepting returns the guest's own game to its title screen:
+  unsaved progress is lost. F9 or L3 + R3 open the online menu (configurable
+  under Controls). Needs the same port version and game build on both PCs and a direct
+  UDP connection. Validated with two instances on one Windows PC (1.01); two
+  separate computers, the 1.00 build, Linux and Steam Deck are not validated
 - Optional cheats, all Off by default: God Mode, Super Armor (take damage
   normally without knockback, hit stun or knockdown; independent of God Mode),
   Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (2x/4x/6x/10x),

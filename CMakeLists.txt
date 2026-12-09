@@ -119,6 +119,7 @@ set(SOS_RUNTIME_SOURCES
     src/dcp_keys.c
     src/dcp_mouse.c
     src/runtime_online.cpp
+    src/peer_channel.cpp
     src/sos_pit_online.cpp
     src/sos_pit_stats.cpp
     src/pit_telemetry.c

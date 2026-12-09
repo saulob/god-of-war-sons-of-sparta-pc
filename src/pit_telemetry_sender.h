@@ -96,6 +96,8 @@ public:
     void Finished(const PitTelemetryRun& run);
     void Publish(Json event);
     void Step();
+    // Writes what the inbox holds to the queue file without waiting for a delivery in flight.
+    void Persist();
     void StartThread();
     uint64_t next_try_ms() const { return next_try_ms_; }
     const std::string& version() const { return version_; }

@@ -19,7 +19,9 @@ try {
     & $clang @flags '-std=c11' '-c' (Join-Path $src 'sos_cheat_patch.c') '-o' $object
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the guest detour writer' }
     $online = @(Get-ChildItem -LiteralPath (Join-Path $src 'online') -Filter '*.cpp' | Where-Object Name -ne 'websocket_posix.cpp' | ForEach-Object FullName)
-    & $clangxx @flags '-std=c++20' '-DNOMINMAX' '-Wl,--wrap=sos_cheat_detour_write' (Join-Path $root 'tests/pit_online_native_tests.cpp') (Join-Path $src 'sos_pit_online.cpp') $object @online '-lws2_32' '-lbcrypt' '-lwinhttp' '-o' $exe
+    $launcher = Join-Path $root 'launcher'
+    & $clangxx @flags '-I' $launcher '-std=c++20' '-DNOMINMAX' '-Wl,--wrap=sos_cheat_detour_write' (Join-Path $root 'tests/pit_online_native_tests.cpp') (Join-Path $src 'sos_pit_online.cpp') `
+        (Join-Path $src 'peer_channel.cpp') (Join-Path $launcher 'crypto_win.cpp') $object @online '-lws2_32' '-lbcrypt' '-lwinhttp' '-o' $exe
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the Pit native integration test' }
     & $exe $temp
     if ($LASTEXITCODE -ne 0) { throw 'the Pit native integration test failed' }

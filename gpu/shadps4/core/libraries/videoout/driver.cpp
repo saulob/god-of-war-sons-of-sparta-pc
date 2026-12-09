@@ -21,6 +21,7 @@
 #include "dcp_latency_trace.h"
 #include "dcp_present.h"
 #include "dcp_settings.h"
+#include "dcp_stream.h"
 #include "dcp_startup_watch.h"
 #include "dcp_toggles.h"
 #include "dcp_overlay.h"
@@ -804,6 +805,8 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 if (main_port.is_open && DcpOverlay::CapturesInput() &&
                     now - last_redraw >= std::chrono::milliseconds(16)) {
                     last_redraw = now;
+                    DrawLastFrame();
+                } else if (DcpStream::PresentsWithoutFlip(main_port.is_open, DcpStream::GuestLive())) {
                     DrawLastFrame();
                 } else if (timer.GetTotalWait().count() < 0) { // Dont draw too fast
                     if (!main_port.is_open) {

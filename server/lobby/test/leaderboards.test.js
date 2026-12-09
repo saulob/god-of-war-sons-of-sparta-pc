@@ -295,6 +295,27 @@ test('a guest whose connection dropped and came back within the grace is still c
   assert.equal(board(host, { board: 'best_duo' }).total, 1);
 });
 
+test('a host that closes its room over a lost guest keeps its own result and records when the guest was lost', () => {
+  const env = makeHub();
+  const { host, guest, room } = seated(env);
+  const id = hex();
+  host.call('pit.bind', { room, run: id });
+  env.advance(90_000);
+  guest.disconnect();
+  env.advance(8_000);
+  assert.equal(host.call('room.leave', { room }).code, 'ok');
+  env.advance(120_000);
+  const event = clear({ run: id, mode: 'online_coop', role: 'host', humans: 2 });
+  assert.equal(report(host, [event])[0].status, 'accepted');
+  assert.equal(report(host, [event])[0].status, 'duplicate');
+  later(env);
+  assert.deepEqual(names(board(host, { board: 'runs_cleared' })), ['Host']);
+  assert.equal(board(host, { board: 'best_duo' }).total, 0);
+  const back = resumed(env, guest, 'Guest');
+  assert.equal(back.call('leaderboards.me').notes.party, 1);
+  assert.equal(back.call('leaderboards.me').pit.play_ms, 98_000, 'only the time the lobby saw the guest seated');
+});
+
 test('a different guest who takes the seat after the first one left inherits nothing', () => {
   const env = makeHub();
   const { host, guest, room } = seated(env);

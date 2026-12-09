@@ -5,7 +5,6 @@
 #include <cstdio>
 #include <cstring>
 
-#include "dcp_present.h"
 #include "dcp_stream.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
@@ -95,61 +94,60 @@ bool EightBit(vk::Format format, bool& swap_red_blue) {
 // ---- Capture ----------------------------------------------------------------------------------------------------------
 
 void Capture::Harvest(Vulkan::Scheduler& scheduler, VmaAllocator allocator) {
-    Slot* newest = nullptr;
-    for (Slot& slot : slots_) {
-        if (!slot.pending || slot.tick == 0 || !scheduler.IsFree(slot.tick)) continue;
-        slot.pending = false;
-        if (!newest || slot.tick > newest->tick) newest = &slot;
-    }
-    if (!newest) return;
-    vmaInvalidateAllocation(allocator, newest->allocation, 0, VK_WHOLE_SIZE);
-    const auto* src = static_cast<const uint8_t*>(newest->mapped);
-    if (newest->swap) {
-        const size_t bytes = size_t(newest->width) * newest->height * 4;
-        swapped_.resize(bytes);
-        for (size_t i = 0; i < bytes; i += 4) {
-            swapped_[i] = src[i + 2];
-            swapped_[i + 1] = src[i + 1];
-            swapped_[i + 2] = src[i];
-            swapped_[i + 3] = src[i + 3];
-        }
-        DcpStream::HostSubmitFrame(swapped_.data(), newest->width, newest->height, newest->width * 4);
-    } else {
-        DcpStream::HostSubmitFrame(src, newest->width, newest->height, newest->width * 4);
-    }
+    ring_.Harvest([&](u64 tick) { return scheduler.IsFree(tick); },
+                  [&](size_t index) {
+                      const Slot& slot = slots_[index];
+                      vmaInvalidateAllocation(allocator, slot.allocation, 0, VK_WHOLE_SIZE);
+                      DcpStream::HostSubmitFrame(static_cast<const uint8_t*>(slot.mapped), slot.width, slot.height,
+                                                 slot.width * 4, slot.swap);
+                  });
 }
 
-void Capture::Release(VmaAllocator allocator, Vulkan::Scheduler& scheduler) {
-    u64 last = 0;
-    for (const Slot& slot : slots_) {
-        if (slot.pending) last = std::max(last, slot.tick);
-    }
-    if (last) scheduler.Wait(last);
+void Capture::Release(vk::Device device, VmaAllocator allocator, Vulkan::Scheduler& scheduler) {
+    if (const u64 last = ring_.NewestTick()) scheduler.Wait(last);
     for (Slot& slot : slots_) {
         if (slot.buffer) vmaDestroyBuffer(allocator, slot.buffer, slot.allocation);
         slot = {};
     }
+    ring_.Reset();
+    if (view_) device.destroyImageView(view_);
     if (image_) vmaDestroyImage(allocator, image_, image_allocation_);
+    view_ = vk::ImageView{};
     image_ = {};
     image_allocation_ = {};
-    current_ = nullptr;
-    swapped_.clear();
+    width_ = height_ = 0;
+    current_ = DcpStreamCapture::SlotRing<kSlots>::kNone;
 }
 
-bool Capture::Ensure(VmaAllocator allocator, vk::Format format, u32 width, u32 height, Vulkan::Scheduler& scheduler) {
+bool Capture::Ensure(vk::Device device, VmaAllocator allocator, vk::Format format, u32 width, u32 height,
+                     Vulkan::Scheduler& scheduler) {
     if (image_ && width == width_ && height == height_ && format == format_) return true;
-    Release(allocator, scheduler);
+    Release(device, allocator, scheduler);
     if (!CreateImage(allocator, format, width, height,
-                     vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc, image_, image_allocation_)) {
+                     vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferSrc, image_,
+                     image_allocation_)) {
         std::printf("[ONLINE-STREAM] host capture image %ux%u could not be created\n", width, height);
         image_ = {};
         return false;
     }
+    const vk::ImageViewCreateInfo view_info{
+        .image = vk::Image{image_},
+        .viewType = vk::ImageViewType::e2D,
+        .format = format,
+        .subresourceRange = kColor,
+    };
+    const auto view = device.createImageView(view_info);
+    if (view.result != vk::Result::eSuccess) {
+        std::printf("[ONLINE-STREAM] host capture view could not be created\n");
+        Release(device, allocator, scheduler);
+        return false;
+    }
+    view_ = view.value;
     for (Slot& slot : slots_) {
         if (!CreateHostBuffer(allocator, size_t(width) * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, slot.buffer,
                               slot.allocation, slot.mapped)) {
             std::printf("[ONLINE-STREAM] host capture buffer could not be created\n");
-            Release(allocator, scheduler);
+            Release(device, allocator, scheduler);
             return false;
         }
     }
@@ -160,81 +158,63 @@ bool Capture::Ensure(VmaAllocator allocator, vk::Format format, u32 width, u32 h
     return true;
 }
 
-bool Capture::Record(vk::CommandBuffer cmd, VmaAllocator allocator, vk::Format format, vk::Image source, u32 source_width,
-                     u32 source_height, Vulkan::Scheduler& scheduler) {
+bool Capture::Begin(vk::CommandBuffer cmd, vk::Device device, VmaAllocator allocator, vk::Format format,
+                    Vulkan::Scheduler& scheduler, Target& target) {
     bool swap = false;
     if (!EightBit(format, swap)) {
         if (!format_logged_) std::printf("[ONLINE-STREAM] the swapchain format cannot be streamed\n");
         format_logged_ = true;
         return false;
     }
-    uint32_t width = 0, height = 0;
-    DcpStream::HostCaptureSize(width, height);
-    width = std::clamp<u32>(width & ~1u, 64, 3840);
-    height = std::clamp<u32>(height & ~1u, 64, 2160);
-    if (source_width == 0 || source_height == 0 || !Ensure(allocator, format, width, height, scheduler)) return false;
-    Slot* slot = nullptr;
-    for (Slot& candidate : slots_) {
-        if (!candidate.pending) {
-            slot = &candidate;
-            break;
-        }
-    }
-    if (!slot) return false;
+    uint32_t asked_width = 0, asked_height = 0;
+    DcpStream::HostCaptureSize(asked_width, asked_height);
+    const DcpStreamCapture::Extent extent = DcpStreamCapture::CaptureExtent(asked_width, asked_height);
+    if (!Ensure(device, allocator, format, extent.width, extent.height, scheduler)) return false;
+    const size_t index = ring_.Acquire();
+    if (index == DcpStreamCapture::SlotRing<kSlots>::kNone) return false;
 
-    const vk::ImageMemoryBarrier to_destination = Barrier(image_, {}, vk::AccessFlagBits::eTransferWrite,
-                                                          vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal);
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eTransfer, {}, {}, {},
-                        to_destination);
-    const vk::ClearColorValue black{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}};
-    cmd.clearColorImage(image_, vk::ImageLayout::eTransferDstOptimal, black, kColor);
-    const vk::MemoryBarrier cleared{.srcAccessMask = vk::AccessFlagBits::eTransferWrite,
-                                    .dstAccessMask = vk::AccessFlagBits::eTransferWrite};
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, {}, cleared, {}, {});
+    const vk::ImageMemoryBarrier to_attachment = Barrier(image_, {}, vk::AccessFlagBits::eColorAttachmentWrite,
+                                                         vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eColorAttachmentOutput, {}, {},
+                        {}, to_attachment);
+    Slot& slot = slots_[index];
+    slot.swap = swap;
+    slot.width = extent.width;
+    slot.height = extent.height;
+    ring_.Begin(index);
+    current_ = index;
+    target = {vk::Image{image_}, view_, extent.width, extent.height};
+    return true;
+}
 
-    const DcpPresent::Region fit = DcpPresent::DestinationRegion({source_width, source_height}, {width, height}, false);
-    const vk::ImageBlit blit{
-        .srcSubresource = kLayers,
-        .srcOffsets = std::array{vk::Offset3D{0, 0, 0}, vk::Offset3D{s32(source_width), s32(source_height), 1}},
-        .dstSubresource = kLayers,
-        .dstOffsets = std::array{vk::Offset3D{s32(fit.x), s32(fit.y), 0},
-                                 vk::Offset3D{s32(fit.x + fit.width), s32(fit.y + fit.height), 1}},
-    };
-    cmd.blitImage(source, vk::ImageLayout::eTransferSrcOptimal, image_, vk::ImageLayout::eTransferDstOptimal, blit,
-                  vk::Filter::eLinear);
-
-    const vk::ImageMemoryBarrier to_source = Barrier(image_, vk::AccessFlagBits::eTransferWrite,
-                                                     vk::AccessFlagBits::eTransferRead, vk::ImageLayout::eTransferDstOptimal,
-                                                     vk::ImageLayout::eTransferSrcOptimal);
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, to_source);
+void Capture::End(vk::CommandBuffer cmd) {
+    if (current_ == DcpStreamCapture::SlotRing<kSlots>::kNone) return;
+    Slot& slot = slots_[current_];
+    const vk::ImageMemoryBarrier to_copy = Barrier(image_, vk::AccessFlagBits::eColorAttachmentWrite,
+                                                   vk::AccessFlagBits::eTransferRead, vk::ImageLayout::eGeneral,
+                                                   vk::ImageLayout::eGeneral);
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllGraphics, vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, to_copy);
     const vk::BufferImageCopy copy{
         .bufferOffset = 0,
         .bufferRowLength = 0,
         .bufferImageHeight = 0,
         .imageSubresource = kLayers,
         .imageOffset = {0, 0, 0},
-        .imageExtent = {width, height, 1},
+        .imageExtent = {slot.width, slot.height, 1},
     };
-    cmd.copyImageToBuffer(image_, vk::ImageLayout::eTransferSrcOptimal, slot->buffer, copy);
+    cmd.copyImageToBuffer(vk::Image{image_}, vk::ImageLayout::eGeneral, slot.buffer, copy);
     const vk::MemoryBarrier readable{.srcAccessMask = vk::AccessFlagBits::eTransferWrite,
                                      .dstAccessMask = vk::AccessFlagBits::eHostRead};
     cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, readable, {}, {});
-    slot->pending = true;
-    slot->swap = swap;
-    slot->tick = 0;
-    slot->width = width;
-    slot->height = height;
-    current_ = slot;
-    return true;
 }
 
 void Capture::Submitted(u64 tick) {
-    if (current_) current_->tick = tick;
-    current_ = nullptr;
+    if (current_ != DcpStreamCapture::SlotRing<kSlots>::kNone) ring_.Submitted(current_, tick);
+    current_ = DcpStreamCapture::SlotRing<kSlots>::kNone;
 }
 
-void Capture::Destroy(VmaAllocator allocator, Vulkan::Scheduler& scheduler) {
-    Release(allocator, scheduler);
+void Capture::Destroy(vk::Device device, VmaAllocator allocator, Vulkan::Scheduler& scheduler) {
+    Release(device, allocator, scheduler);
 }
 
 // ---- View -------------------------------------------------------------------------------------------------------------

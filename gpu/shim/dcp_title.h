@@ -17,6 +17,15 @@ struct Content {
     std::string_view entry{}; ///< text being typed; it takes the place of the frame rate
 };
 
+struct Size {
+    int width = 0, height = 0;
+};
+
+// While a host's game is shown, the resolution is that of its picture; the guest's own render size is not what it sees.
+inline Size ShownResolution(Size local, bool streaming, Size stream) {
+    return streaming && stream.width > 0 && stream.height > 0 ? stream : local;
+}
+
 inline std::string Compose(const Content& content) {
     std::string title{content.base};
     if (content.show_resolution && content.width > 0 && content.height > 0) {

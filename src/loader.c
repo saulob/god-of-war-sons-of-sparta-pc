@@ -745,6 +745,16 @@ static ImportClass classify_import(const char *name, const char *symbol, int lin
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    /* The launcher's graphics probe, in a process of its own so that a driver that hangs or crashes cannot take the
+       launcher with it. Nothing else starts. */
+    if (argc == 3 && !strcmp(argv[1], SOS_GPU_PROBE_OPTION)) {
+#ifdef _WIN32
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+#endif
+        const int probed = sos_gpu_probe_child(argv[2]);
+        fflush(NULL);
+        _Exit(probed);
+    }
     if (argc > 1 && !strcmp(argv[1], "--sos-prepare"))
         return sos_recomplauncher_prepare(argc, argv);
 #ifndef _WIN32
@@ -968,6 +978,7 @@ int main(int argc, char **argv) {
         runtime_savedata_configure("CUSA57767");
         trophy_runtime_configure(app0, user_dir);
         trophy_runtime_set_unlock_gate(runtime_online_viewing);
+        runtime_savedata_set_write_gate(runtime_online_saves_held);
         runtime_pad_set_settings(settings_file);
     }
     dcpgpu_register_kernel();

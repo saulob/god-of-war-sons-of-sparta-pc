@@ -135,6 +135,7 @@ struct PeerInfo {
   std::vector<EndpointCandidate> candidates;
   bool same_network = false;
   bool relay = false;
+  std::string key;  // the peer's X25519 public key, 64 hex digits, as the service delivered it
 };
 
 struct ServerMessage {
@@ -230,6 +231,7 @@ struct EndpointFields {
   uint16_t public_port = 0;
   std::vector<EndpointCandidate> candidates;
   bool relay = false;
+  std::string key;  // this side's X25519 public key for the peer channel, 64 hex digits, or empty
 };
 std::string EncodeMatchEndpoint(int seq, const std::string& room, const EndpointFields& endpoint);
 std::string EncodeMatchReady(int seq, const std::string& room, bool ready);

@@ -203,6 +203,7 @@ export function ipv4Kind(ip) {
 }
 
 const CANDIDATE_KINDS = ['host', 'srflx', 'upnp'];
+const PEER_KEY = /^[0-9a-f]{64}$/;
 const isPort = (v, lo) => Number.isInteger(v) && v >= lo && v <= 65535;
 
 export function parseEndpoint(message) {
@@ -233,7 +234,10 @@ export function parseEndpoint(message) {
     return { ip: c.ip, port: c.port, kind: c.kind };
   });
   if (message.relay !== undefined && typeof message.relay !== 'boolean') fail('bad_request', 'relay expected');
-  return { port: message.port, lan: [...lan], publicIp, publicPort, candidates, relay: message.relay === true };
+  // The sender's X25519 public key for the peer channel: delivered with this seat's identity to the other seat only.
+  if (message.key !== undefined && (typeof message.key !== 'string' || !PEER_KEY.test(message.key))) fail('bad_request', 'key expected');
+  return { port: message.port, lan: [...lan], publicIp, publicPort, candidates, relay: message.relay === true,
+    ...(message.key ? { key: message.key } : {}) };
 }
 
 // A public address in an endpoint can only be the sender's own. Over IPv4 the connection proves which one that is, so a
