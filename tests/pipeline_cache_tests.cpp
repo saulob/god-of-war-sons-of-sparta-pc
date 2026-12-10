@@ -607,6 +607,9 @@ void TestEachBuildHasItsOwnFolderAndIdentity() {
     CHECK(CacheFolderName(Serial, V100) != CacheFolderName(Serial, V101));
     CHECK(CacheFolderName(Serial, "") == Serial);
     CHECK(CacheFolderName("../x", "a/b\\c:d") == ".._x-a_b_c_d");
+    CHECK(CacheFolderName(Serial, V101, "intel-gen9") == std::string{Serial} + "-" + V101 + "-intel-gen9");
+    CHECK(CacheFolderName(Serial, V101, "intel-gen9") != CacheFolderName(Serial, V101));
+    CHECK(CacheFolderName(Serial, V100, "intel-gen9") != CacheFolderName(Serial, V101, "intel-gen9"));
     CHECK(GameIdentity("AB", "C") != GameIdentity("A", "BC"));
     CHECK(GameIdentity(Serial, "") != GameIdentity(Serial, V100));
     // A format change is a rebuild for every build.
@@ -1054,7 +1057,12 @@ void TestStorageWiring() {
           Has(storage, "queue->Failed()"));
     CHECK(Has(storage, "throw std::runtime_error{\"cache write failed\"};"));
     // One folder per build, named from the version the GPU side was given.
-    CHECK(Has(storage, "CacheFolderName(serial, game_info.AppVer())"));
+    CHECK(Has(storage, "CacheFolderName(serial, game_info.AppVer(),"));
+    // The emulated Intel Gen9 profile has a store of its own and never takes over the legacy one.
+    CHECK(Has(storage, "EmulatesIntelGen9(std::getenv(\"SOS_EMULATE_GPU\"))") &&
+          Has(storage, "emulated ? \"intel-gen9\" : \"\""));
+    CHECK(Has(storage, "if (!emulated && legacy != cache_path") &&
+          Has(storage, "if (!emulated) {\n            AdoptLegacyStore(root, serial, folder);"));
     CHECK(Has(storage, "cache_path = root / folder;"));
     CHECK(Has(storage, "root / std::filesystem::path{folder + \".zip\"}"));
     CHECK(!Has(storage, "replace_extension(\".zip\")"));

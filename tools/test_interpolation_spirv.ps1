@@ -59,7 +59,7 @@ function Invoke-NativePackedVertexTest {
         $rules += "build packed_vertex_spirv_tests.exe: link $($objects -join ' ')"
         $rules += 'default packed_vertex_spirv_tests.exe'
         [IO.File]::WriteAllLines((Join-Path $dir 'build.ninja'), $rules)
-        $build = Invoke-TimedProgram (Join-Path $tc.Bin 'ninja.exe') 300 "-C `"$dir`" -j 6"
+        $build = Invoke-TimedProgram (Join-Path $tc.Bin 'ninja.exe') 300 "-C `"$dir`" -j 4"
         if ($build.Code -ne 0) {
             $build.Text -split "\r?\n" | Where-Object { $_ -notmatch '^\[\d+/\d+\] Compiling ' } |
                 ForEach-Object { Write-Host $_ }

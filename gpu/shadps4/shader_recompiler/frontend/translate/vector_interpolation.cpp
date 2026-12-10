@@ -112,8 +112,11 @@ void Translator::V_INTERP_MOV_F32(const GcnInst& inst) {
                "V_INTERP_MOV_F32 P{} of smooth attribute {} in shader {:#018x} needs per-vertex attributes "
                "(no AMD explicit vertex parameter, no fragment shader barycentrics)",
                src_select == 0 ? "10" : "20", attr_index, info.pgm_hash);
-    if (profile.supports_amd_shader_explicit_vertex_parameter ||
-        profile.supports_fragment_shader_barycentric) {
+    // dcp: P0 of a flat attribute is the provoking vertex's value; per-vertex inputs are in primitive
+    // order and would ignore VK_EXT_provoking_vertex's last-vertex mode.
+    const bool flat_p0 = attr.is_flat && src_select == 2 && interp.primary != Qualifier::PerVertex;
+    if (!flat_p0 && (profile.supports_amd_shader_explicit_vertex_parameter ||
+                     profile.supports_fragment_shader_barycentric)) {
         // VSRC 0=P10, 1=P20, 2=P0
         interp.primary = Qualifier::PerVertex;
         IR::F32 result = ir.GetAttribute(attrib, inst.control.vintrp.chan, (src_select + 1) % 3);

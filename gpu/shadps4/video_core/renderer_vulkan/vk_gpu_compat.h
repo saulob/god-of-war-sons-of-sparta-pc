@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <string_view>
 
 namespace Vulkan::GpuCompat {
 
@@ -133,6 +134,77 @@ constexpr bool NeedsClassicRenderPass(std::uint32_t vendor, std::uint32_t device
                                       bool intel_windows, std::uint32_t driver_version) {
     return vendor == 0x8086 && intel_windows && IsIntelGen9Device(device) &&
            IsIntelGen9WindowsDriver(driver_version);
+}
+
+/// SOS_EMULATE_GPU=intel-gen9 gives any device the extensions and format features the legacy Intel
+/// Windows driver (101.2115 on HD 530, 101.2135 on UHD 630) reports, and its Classic Render Pass.
+constexpr bool EmulatesIntelGen9(const char* value) {
+    return value && std::string_view{value} == "intel-gen9";
+}
+
+inline constexpr std::array<std::string_view, 17> IntelGen9DeviceExtensions{
+    "VK_KHR_swapchain",
+    "VK_KHR_push_descriptor",
+    "VK_EXT_vertex_attribute_divisor",
+    "VK_EXT_robustness2",
+    "VK_EXT_custom_border_color",
+    "VK_EXT_depth_clip_control",
+    "VK_EXT_depth_clip_enable",
+    "VK_EXT_vertex_input_dynamic_state",
+    "VK_EXT_primitive_topology_list_restart",
+    "VK_EXT_provoking_vertex",
+    "VK_EXT_shader_stencil_export",
+    "VK_EXT_shader_atomic_float",
+    "VK_EXT_shader_atomic_float2",
+    "VK_KHR_workgroup_memory_explicit_layout",
+    "VK_EXT_image_2d_view_of_3d",
+    "VK_EXT_memory_budget",
+    "VK_KHR_shader_clock",
+};
+
+constexpr bool IntelGen9HasExtension(std::string_view name) {
+    return std::find(IntelGen9DeviceExtensions.begin(), IntelGen9DeviceExtensions.end(), name) !=
+           IntelGen9DeviceExtensions.end();
+}
+
+/// VkFormatFeatureFlagBits2 values.
+namespace FormatFeature {
+constexpr std::uint64_t SampledImage = 0x1;
+constexpr std::uint64_t StorageImage = 0x2;
+constexpr std::uint64_t VertexBuffer = 0x40;
+constexpr std::uint64_t ColorAttachment = 0x80;
+constexpr std::uint64_t DepthStencilAttachment = 0x200;
+constexpr std::uint64_t TransferSrc = 0x4000;
+constexpr std::uint64_t TransferDst = 0x8000;
+constexpr std::uint64_t StorageReadWithoutFormat = 0x80000000;
+constexpr std::uint64_t StorageWriteWithoutFormat = 0x100000000;
+} // namespace FormatFeature
+
+/// The features both Intel logs report missing, by VkFormat value.
+constexpr std::uint64_t IntelGen9MissingFeatures(std::uint32_t format) {
+    using namespace FormatFeature;
+    constexpr std::uint64_t storage =
+        StorageImage | StorageReadWithoutFormat | StorageWriteWithoutFormat;
+    constexpr std::uint64_t render = SampledImage | ColorAttachment | TransferSrc | TransferDst;
+    switch (format) {
+    case 15:  // R8Srgb
+    case 22:  // R8G8Srgb
+        return render;
+    case 122: // B10G11R11UfloatPack32
+        return VertexBuffer;
+    case 65:  // A2B10G10R10SnormPack32
+    case 69:  // A2B10G10R10SintPack32
+        return render | storage;
+    case 3:   // B4G4R4A4UnormPack16
+    case 4:   // R5G6B5UnormPack16
+    case 6:   // R5G5B5A1UnormPack16
+    case 8:   // A1R5G5B5UnormPack16
+        return storage;
+    case 128: // D16UnormS8Uint
+        return DepthStencilAttachment;
+    default:
+        return 0;
+    }
 }
 
 constexpr std::uint32_t MaxClassicColorAttachments = 8;

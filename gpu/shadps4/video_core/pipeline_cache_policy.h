@@ -81,11 +81,16 @@ inline bool Unseal(std::vector<std::uint8_t>& bytes) {
 
 /// One store folder per game build: 1.00 and 1.01 of a title never share one. An unknown build
 /// (empty version) keeps the serial alone, the folder every build used before.
-inline std::string CacheFolderName(std::string_view serial, std::string_view version) {
+/// An emulated GPU profile (SOS_EMULATE_GPU) gets a store of its own, so switching it never
+/// rebuilds the store of the real GPU.
+inline std::string CacheFolderName(std::string_view serial, std::string_view version,
+                                   std::string_view emulated_profile = {}) {
     std::string name{serial};
-    if (!version.empty()) {
-        name += '-';
-        name += version;
+    for (const auto part : {version, emulated_profile}) {
+        if (!part.empty()) {
+            name += '-';
+            name += part;
+        }
     }
     for (auto& c : name) {
         const bool plain = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||

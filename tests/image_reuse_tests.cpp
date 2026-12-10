@@ -14,6 +14,7 @@
 
 #include "video_core/amdgpu/resource.h"
 #include "video_core/texture_cache/aliasing.h"
+#include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/page_ownership.h"
 
@@ -136,6 +137,13 @@ void CacheWiring() {
           "the replaced depth image is freed and the new one carries no clear mask");
     Check(Has(depth, "case BindingType::DepthTarget:") && Has(depth, "recreate |= !cache_image.info.props.is_depth;"),
           "a depth target over a cached color image recreates it");
+    Check(Has(depth, "recreate |= cache_image.info.props.is_depth && !(stencil_match && bpp_match);"),
+          "a depth target whose stencil presence differs from the cached depth image recreates it");
+    Check(!VideoCore::IsVulkanFormatCompatible(vk::Format::eD32SfloatS8Uint, vk::Format::eD32Sfloat) &&
+              !VideoCore::IsVulkanFormatCompatible(vk::Format::eD32Sfloat, vk::Format::eD32SfloatS8Uint) &&
+              !VideoCore::IsVulkanFormatCompatible(vk::Format::eD16UnormS8Uint, vk::Format::eD16Unorm) &&
+              !VideoCore::IsVulkanFormatCompatible(vk::Format::eD24UnormS8Uint, vk::Format::eD32SfloatS8Uint),
+          "a depth-only and a depth/stencil buffer at one address never share an image (no D32S8 view under a D32 pipeline)");
 
     const auto stencil = Between(cache, "void TextureCache::AssociateStencil(", "void TextureCache::RefreshImage");
     Check(Has(stencil, "AssociateDepth(depth_id, slot_images[depth_id].image_uid)"), "stencil memory is tied to its depth image by uid");

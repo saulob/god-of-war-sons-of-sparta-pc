@@ -30,6 +30,9 @@ $shim = 'gpu/shim/dcpgpu.cpp'
 $loader = 'src/loader.c'
 
 $mutations = @(
+    # The emulated Intel Gen9 profile's own store
+    @{ Name = 'the emulated profile shares the real GPU store'; File = $storage; Old = 'emulated ? "intel-gen9" : ""'; New = '""' },
+    @{ Name = 'the emulated profile takes over the legacy store'; File = $storage; Old = "        if (!emulated) {`n            AdoptLegacyStore(root, serial, folder);`n        }"; New = '        AdoptLegacyStore(root, serial, folder);' },
     # The bounded IO queue
     @{ Name = 'the drain is unbounded'; File = $queue; Old = 'const bool expired = closed && Clock::now() >= deadline;'; New = 'const bool expired = false;' },
     @{ Name = 'Close is a stop request again (the drain is ignored)'; File = $storage; Old = '    queue->Close(CloseDrainLimit);'; New = '    io_worker.request_stop();' },
@@ -42,7 +45,7 @@ $mutations = @(
     @{ Name = 'the version is missing from the identity'; File = $policy; Old = '.game = GameIdentity(serial, version),'; New = '.game = GameIdentity(serial, {}),' },
     @{ Name = 'the Vulkan backend is missing from the identity'; File = $policy; Old = 'return std::uint64_t(classic_render_pass) |'; New = 'return 0u |' },
     @{ Name = 'the vertex input mode is missing from the identity'; File = $policy; Old = '(std::uint64_t(dynamic_vertex_input) << 1)'; New = '0u' },
-    @{ Name = 'the cache folder ignores the version'; File = $policy; Old = "    if (!version.empty()) {`n        name += '-';`n        name += version;`n    }"; New = '' },
+    @{ Name = 'the cache folder ignores the version'; File = $policy; Old = 'for (const auto part : {version, emulated_profile}) {'; New = 'for (const auto part : {emulated_profile}) {' },
     @{ Name = 'the GPU side never gets the version'; File = $shim; Old = 'info.app_ver = config.version ? config.version : "";'; New = '' },
     @{ Name = 'the loader does not pass the version'; File = $loader; Old = 'render_target.display_height, game_version };'; New = 'render_target.display_height };' },
     @{ Name = 'the legacy store is rebuilt (deleted) instead of kept'; File = $policy; Old = "    if (profile_match && verdict == StoreVerdict::Legacy) {`n        return StoreAction::Adopt;`n    }"; New = '' },

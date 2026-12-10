@@ -322,6 +322,19 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
 
     available_extensions = GetSupportedExtensions(physical_device);
     format_properties = GetFormatProperties(physical_device);
+    emulated_intel_gen9 = GpuCompat::EmulatesIntelGen9(std::getenv("SOS_EMULATE_GPU"));
+    if (emulated_intel_gen9) {
+        std::erase_if(available_extensions, [](const std::string& name) {
+            return !GpuCompat::IntelGen9HasExtension(name);
+        });
+        for (auto& [format, format_props] : format_properties) {
+            const vk::FormatFeatureFlags2 missing{
+                GpuCompat::IntelGen9MissingFeatures(static_cast<u32>(format))};
+            format_props.linearTilingFeatures &= ~missing;
+            format_props.optimalTilingFeatures &= ~missing;
+            format_props.bufferFeatures &= ~missing;
+        }
+    }
     properties = physical_device.getProperties();
     memory_properties = physical_device.getMemoryProperties();
     CollectDeviceParameters();
@@ -908,7 +921,12 @@ bool Instance::CreateDevice() {
     const bool intel_windows = driver_id == vk::DriverId::eIntelProprietaryWindows;
     classic_render_pass = GpuCompat::NeedsClassicRenderPass(GetVendorID(), device_id, intel_windows,
                                                             driver_version);
-    if (classic_render_pass) {
+    if (emulated_intel_gen9) {
+        classic_render_pass = true;
+        fmt::print("GPU compatibility: emulating legacy Intel Gen9 capabilities "
+                   "(SOS_EMULATE_GPU=intel-gen9) on vendor={:#06x} device={:#06x} driver={}\n",
+                   GetVendorID(), device_id, GetDriverVersionName());
+    } else if (classic_render_pass) {
         fmt::print("GPU compatibility: Intel legacy detected, vendor={:#06x} device={:#06x} "
                    "driver={} driver_id={}\n",
                    GetVendorID(), device_id, GetDriverVersionName(), u32(driver_id));

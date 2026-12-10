@@ -537,6 +537,32 @@ void TestWiring() {
 
 } // namespace
 
+void TestIntelGen9Emulation() {
+    using namespace Vulkan::GpuCompat;
+    Check(EmulatesIntelGen9("intel-gen9"), "SOS_EMULATE_GPU=intel-gen9 selects the Intel Gen9 profile");
+    Check(!EmulatesIntelGen9(nullptr) && !EmulatesIntelGen9("") && !EmulatesIntelGen9("intel") &&
+              !EmulatesIntelGen9("intel-gen9x") && !EmulatesIntelGen9("INTEL-GEN9"),
+          "an unset or other SOS_EMULATE_GPU value keeps the real device");
+    for (const char* name : {"VK_KHR_swapchain", "VK_KHR_push_descriptor", "VK_EXT_vertex_input_dynamic_state",
+                             "VK_EXT_provoking_vertex", "VK_EXT_robustness2"}) {
+        Check(IntelGen9HasExtension(name), std::string("the Intel Gen9 profile keeps ") + name);
+    }
+    for (const char* name : {"VK_KHR_fragment_shader_barycentric", "VK_AMD_shader_explicit_vertex_parameter",
+                             "VK_EXT_extended_dynamic_state3", "VK_EXT_attachment_feedback_loop_layout",
+                             "VK_KHR_pipeline_binary", "VK_KHR_maintenance5", "VK_NV_framebuffer_mixed_samples",
+                             "VK_AMD_mixed_attachment_samples"}) {
+        Check(!IntelGen9HasExtension(name), std::string("the Intel Gen9 profile drops ") + name);
+    }
+    using namespace FormatFeature;
+    Check((IntelGen9MissingFeatures(15) & (SampledImage | ColorAttachment)) == (SampledImage | ColorAttachment),
+          "R8Srgb cannot be sampled or rendered (R8Unorm fallback)");
+    Check(IntelGen9MissingFeatures(122) == VertexBuffer, "B10G11R11 loses only its vertex buffer support");
+    Check(IntelGen9MissingFeatures(128) == DepthStencilAttachment, "D16UnormS8Uint cannot be a depth attachment");
+    Check(!IntelGen9MissingFeatures(37) && !IntelGen9MissingFeatures(126) && !IntelGen9MissingFeatures(129) &&
+              !IntelGen9MissingFeatures(130),
+          "R8G8B8A8Unorm, D32Sfloat, D24UnormS8Uint and D32SfloatS8Uint keep every feature");
+}
+
 int main() {
     TestSyntheticDriverImage();
     TestLoadedDll();
@@ -545,6 +571,7 @@ int main() {
     TestUhd630Profile();
     TestClassicPasses();
     TestRenderingMode();
+    TestIntelGen9Emulation();
     TestWiring();
     std::printf("intel-uhd630: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
