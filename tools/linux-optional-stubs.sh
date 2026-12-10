@@ -32,23 +32,28 @@ for lib in "$@"; do
     done < <(readelf --dyn-syms -W "$lib" | awk '$7 == "UND" && $8 ~ /^va[A-Z]/ { print $8 }')
 done
 ((${#needed[@]} > 0)) || die 'the libraries need no VA-API library'
+declare -A symbol_version=()
 for symbol in "${undefined[@]}"; do
-    [[ $symbol != *@* ]] || die "versioned VA-API symbol $symbol: a stand-in cannot satisfy it"
+    [[ $symbol == *@* ]] || continue
+    version=${symbol#*@}
+    symbol_version[${symbol%%@*}]=${version#@}
 done
 
 mkdir -p "$out"
 work=$(mktemp -d)
 trap '[[ $work == /*/* ]] && rm -rf -- "$work"' EXIT
-build() { # soname source
-    local name=${1%.so.*}
+build() { # soname source [version-script]
+    local name=${1%.so.*} script=()
     mkdir -p "$out/$name"
+    [[ -z ${3:-} ]] || script=(-Wl,--version-script="$3")
     "$compiler" -shared -fPIC -O1 -nostdlib -fno-stack-protector -fvisibility=default -Wl,-z,noexecstack \
-        -Wl,-soname,"$1" -o "$out/$name/$1" "$2" || die "could not build $1"
+        -Wl,-soname,"$1" "${script[@]}" -o "$out/$name/$1" "$2" || die "could not build $1"
 }
 
 mapfile -t sonames < <(printf '%s\n' "${needed[@]}" | sort -u)
 for soname in "${sonames[@]}"; do
     source=$work/${soname%.so.*}.c
+    version_script=
     case $soname in
         libva-drm.so.*)
             printf 'void* vaGetDisplayDRM(int fd) { (void)fd; return (void*)0; }\n' >"$source" ;;
@@ -56,7 +61,7 @@ for soname in "${sonames[@]}"; do
             {
                 # VA_STATUS_ERROR_UNIMPLEMENTED; the two string getters return an empty string.
                 printf 'static const char empty[] = "";\n'
-                mapfile -t names < <(printf '%s\n' "${undefined[@]}" | sort -u)
+                mapfile -t names < <(printf '%s\n' "${undefined[@]%%@*}" | sort -u)
                 for name in "${names[@]}"; do
                     case $name in
                         vaGetDisplayDRM) ;;
@@ -64,9 +69,22 @@ for soname in "${sonames[@]}"; do
                         *) printf 'int %s(void) { return 20; }\n' "$name" ;;
                     esac
                 done
-            } >"$source" ;;
+            } >"$source"
+            if ((${#symbol_version[@]} > 0)); then
+                version_script=$work/${soname%.so.*}.map
+                mapfile -t versions < <(printf '%s\n' "${symbol_version[@]}" | sort -u)
+                {
+                    for version in "${versions[@]}"; do
+                        printf '%s { global:' "$version"
+                        for name in "${!symbol_version[@]}"; do
+                            [[ ${symbol_version[$name]} != "$version" ]] || printf ' %s;' "$name"
+                        done
+                        printf ' };\n'
+                    done
+                } >"$version_script"
+            fi ;;
         *) die "no stand-in for $soname" ;;
     esac
-    build "$soname" "$source"
+    build "$soname" "$source" "$version_script"
     echo "  [stub]   $soname"
 done

@@ -50,34 +50,6 @@ function Get-PeMachine([string]$Path) {
     return [BitConverter]::ToUInt16($bytes, $pe + 4)
 }
 
-function Get-PeImports([string]$Objdump, [string]$Path) {
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try { $lines = & $Objdump -p $Path 2>$null } finally { $ErrorActionPreference = $prev }
-    if ($LASTEXITCODE -ne 0) { Stop-Tool "llvm-objdump -p failed on $Path" }
-    $imports = New-Object System.Collections.Generic.List[string]
-    foreach ($line in $lines) {
-        if ($line -match '^\s*DLL Name:\s*(\S+)') { $imports.Add($Matches[1]) }
-    }
-    return @($imports | Sort-Object -Unique)
-}
-
-function Test-WindowsSystemDll([string]$Name) {
-    $lower = $Name.ToLowerInvariant()
-    if ($lower -match '^(api-ms-win-|ext-ms-win-)') { return $true }
-    $sys = @(
-        'advapi32.dll', 'avrt.dll', 'bcrypt.dll', 'cfgmgr32.dll', 'comctl32.dll', 'comdlg32.dll',
-        'crypt32.dll', 'd3d11.dll', 'd3d12.dll', 'dbghelp.dll', 'dinput8.dll', 'dwmapi.dll',
-        'dwrite.dll', 'dxgi.dll', 'gdi32.dll', 'hid.dll', 'imm32.dll', 'iphlpapi.dll', 'kernel32.dll',
-        'kernelbase.dll', 'mmdevapi.dll', 'msvcrt.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll',
-        'opengl32.dll', 'powrprof.dll', 'propsys.dll', 'psapi.dll', 'rpcrt4.dll', 'secur32.dll',
-        'setupapi.dll', 'shell32.dll', 'shlwapi.dll', 'ucrtbase.dll', 'user32.dll', 'userenv.dll',
-        'usp10.dll', 'uxtheme.dll', 'version.dll', 'vulkan-1.dll', 'winhttp.dll', 'winmm.dll', 'ws2_32.dll',
-        'xinput1_4.dll', 'xinput9_1_0.dll', 'api-ms-win-core-synch-l1-2-0.dll', 'synchronization.dll'
-    )
-    return $sys -contains $lower
-}
-
 function Get-DllClosure([string]$Objdump, [string[]]$Roots, [string[]]$SearchDirs) {
     $found = [ordered]@{}
     $queue = New-Object System.Collections.Generic.Queue[string]
@@ -178,6 +150,11 @@ function Test-ReleaseFolder([string]$Folder, [string]$Version, [string]$Objdump)
             }
         }
     }
+
+    if ($Objdump) {
+        foreach ($p in @(Get-FFmpegFolderImportProblems $Objdump $Folder)) { $problems.Add($p) }
+    }
+    foreach ($p in @(Get-FFmpegLicenseProblems (Join-Path $Folder 'licenses\ffmpeg'))) { $problems.Add($p) }
 
     $protected = Get-UpdaterProtectedRules
     $forbiddenNames = @('eboot.bin', 'boot.bin', 'param.sfo', 'content.bin', 'sons_of_sparta.ini', 'renderdoc.dll', 'header-art-source.png')
@@ -391,12 +368,14 @@ try {
         $dllName = Split-Path $dllFile -Leaf
         Copy-Item -LiteralPath $dllFile -Destination (Join-Path $stageRoot $dllName) -Force
         Write-Host "  [dll]  $dllName <= $dllFile"
-        if ($pacman -and $dllFile.StartsWith($tc.Bin, [StringComparison]::OrdinalIgnoreCase)) {
+        if ($dllFile.StartsWith($tc.Bin, [StringComparison]::OrdinalIgnoreCase)) {
+            if (-not $pacman) { Stop-Tool "$dllName comes from MSYS2 but pacman is missing, so its package and licence cannot be recorded" }
             $prev = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             try {
                 $pkg = (& $pacman -Qqo ($dllFile -replace '\\', '/') 2>$null | Out-String).Trim()
-                if ($LASTEXITCODE -eq 0 -and $pkg) { [void]$msysPackages.Add($pkg) }
+                if ($LASTEXITCODE -ne 0 -or -not $pkg) { Stop-Tool "$dllName is owned by no MSYS2 package" }
+                [void]$msysPackages.Add($pkg)
             } finally { $ErrorActionPreference = $prev }
         }
     }
@@ -443,6 +422,8 @@ try {
                 $dstLic = Join-Path $licensesDir "msys2\$short"
                 New-Item -ItemType Directory -Force -Path $dstLic | Out-Null
                 Copy-Item -Path (Join-Path $srcLic '*') -Destination $dstLic -Recurse -Force
+            } else {
+                Stop-Tool "MSYS2 package $pkg is bundled but has no licence folder at $srcLic"
             }
         }
         [IO.File]::WriteAllText((Join-Path $licensesDir 'MSYS2-PACKAGES.txt'), ($pkgLines -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding($false)))

@@ -606,5 +606,76 @@ function Install-FFmpegRuntime([string]$Prefix, [string]$Directory) {
     }
 }
 
+function Get-PeImports([string]$Objdump, [string]$Path) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $lines = & $Objdump -p $Path 2>$null } finally { $ErrorActionPreference = $prev }
+    if ($LASTEXITCODE -ne 0) { Stop-Tool "llvm-objdump -p failed on $Path" }
+    $imports = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $lines) {
+        if ($line -match '^\s*DLL Name:\s*(\S+)') { $imports.Add($Matches[1]) }
+    }
+    return @($imports | Sort-Object -Unique)
+}
+
+function Test-WindowsSystemDll([string]$Name) {
+    $lower = $Name.ToLowerInvariant()
+    if ($lower -match '^(api-ms-win-|ext-ms-win-)') { return $true }
+    $sys = @(
+        'advapi32.dll', 'avrt.dll', 'bcrypt.dll', 'cfgmgr32.dll', 'comctl32.dll', 'comdlg32.dll',
+        'crypt32.dll', 'd3d11.dll', 'd3d12.dll', 'dbghelp.dll', 'dinput8.dll', 'dwmapi.dll',
+        'dwrite.dll', 'dxgi.dll', 'gdi32.dll', 'hid.dll', 'imm32.dll', 'iphlpapi.dll', 'kernel32.dll',
+        'kernelbase.dll', 'mmdevapi.dll', 'msvcrt.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll',
+        'opengl32.dll', 'powrprof.dll', 'propsys.dll', 'psapi.dll', 'rpcrt4.dll', 'secur32.dll',
+        'setupapi.dll', 'shell32.dll', 'shlwapi.dll', 'ucrtbase.dll', 'user32.dll', 'userenv.dll',
+        'usp10.dll', 'uxtheme.dll', 'version.dll', 'vulkan-1.dll', 'winhttp.dll', 'winmm.dll', 'ws2_32.dll',
+        'xinput1_4.dll', 'xinput9_1_0.dll', 'api-ms-win-core-synch-l1-2-0.dll', 'synchronization.dll'
+    )
+    return $sys -contains $lower
+}
+
+
+function Test-FFmpegDllName([string]$Name) {
+    return $Name -match '^(avcodec|avformat|avutil|swresample|swscale|avfilter|avdevice)-\d+\.dll$'
+}
+
+# The pinned FFmpeg imports Windows system DLLs and its own libraries only: x264 is static inside avcodec.
+function Get-FFmpegImportProblems([hashtable]$ImportsByDll) {
+    $problems = New-Object System.Collections.Generic.List[string]
+    foreach ($name in @($ImportsByDll.Keys | Sort-Object)) {
+        foreach ($import in $ImportsByDll[$name]) {
+            if ((Test-WindowsSystemDll $import) -or (Test-FFmpegDllName $import)) { continue }
+            $problems.Add("FFmpeg DLL $name imports $import, which the pinned build (static x264, no autodetected libraries) does not use")
+        }
+    }
+    return $problems
+}
+
+function Get-FFmpegFolderImportProblems([string]$Objdump, [string]$Folder) {
+    $imports = @{}
+    foreach ($dll in @(Get-ChildItem -LiteralPath $Folder -Filter '*.dll' -File | Where-Object { Test-FFmpegDllName $_.Name })) {
+        $imports[$dll.Name] = @(Get-PeImports $Objdump $dll.FullName)
+    }
+    if ($imports.Count -eq 0) { return @("No FFmpeg DLL in $Folder") }
+    return Get-FFmpegImportProblems $imports
+}
+
+# Every component built into the FFmpeg DLLs ships its notice beside them.
+function Get-FFmpegLicenseProblems([string]$LicenseFolder) {
+    $pin = Read-FFmpegPin
+    $required = @('BUILD.txt', 'LICENSE.md', 'COPYING.LGPLv2.1')
+    if ($pin.license -like 'GPL*') { $required += 'COPYING.GPLv2' }
+    if ($pin.configure -match '--enable-libx264') { $required += 'x264-COPYING.txt' }
+    if ($pin.configure -match '--enable-ffnvcodec') { $required += 'nv-codec-headers.txt' }
+    if ($pin.windows -match '--enable-amf') { $required += 'AMF-headers.txt' }
+    $problems = New-Object System.Collections.Generic.List[string]
+    foreach ($name in $required) {
+        $file = Join-Path $LicenseFolder $name
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+            $problems.Add("Missing FFmpeg notice: licenses/ffmpeg/$name")
+        }
+    }
+    return $problems
+}
 # The local evidence of the supported builds (boot images, game folders) and its summary.
 . (Join-Path $PSScriptRoot '_evidence.ps1')

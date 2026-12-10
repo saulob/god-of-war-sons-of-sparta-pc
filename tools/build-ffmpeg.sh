@@ -134,7 +134,9 @@ for name in "${!dep_file[@]}"; do
 done
 # MSYS2 converts this POSIX list for the Windows pkgconf; the .pc files already hold Windows paths.
 export PKG_CONFIG_PATH="$dep_prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-export CPATH="$dep_native/include" LIBRARY_PATH="$dep_native/lib"
+export CPATH="$dep_native/include"
+# On Windows pkgconf drops the -L of a folder listed in LIBRARY_PATH and clang for MinGW ignores the variable, which links x264 from MSYS2.
+[[ $platform == windows ]] || export LIBRARY_PATH="$dep_native/lib"
 
 echo "Building FFmpeg $version ($platform) into $prefix"
 # The libraries carry their configure line and source file names. Sources in ./src make configure use the relative
@@ -166,6 +168,12 @@ for lib in "$staged"/bin/av*.dll "$staged"/bin/sw*.dll "$staged"/lib/*.dll.a "$s
     done
 done
 ((${#built[@]} >= 5)) || die "FFmpeg installed only ${built[*]:-no libraries}"
+inspector=$(command -v llvm-objdump || command -v objdump) || die 'Missing llvm-objdump or objdump'
+for lib in "${built[@]}"; do
+    [[ $lib == *.dll.a ]] && continue
+    dynamic=$("$inspector" -p "$staged/$lib") || die "$inspector failed on $lib"
+    ! grep -qE '(DLL Name:|NEEDED).*x264' <<<"$dynamic" || die "$lib links x264 dynamically; it must be static"
+done
 licenses=$staged/share/licenses/ffmpeg
 mkdir -p "$licenses"
 cp -f "$src/LICENSE.md" "$src/COPYING.LGPLv2.1" "$licenses/"

@@ -11,11 +11,14 @@ Updating from v0.1.2 keeps your installed game files, saves and settings, and ol
 ## Release highlights
 
 - **Exclusive Online Co-op in The Pit of Agonies**: play The Pit as **Kratos and Deimos** with one invited friend. The original game offers local co-op only; this release adds online co-op through Remote Play: the host's PC runs the game and streams its picture and sound directly to the guest, whose controller plays the second character. The story campaign stays single-player
-- **Worldwide Leaderboards**: Pit boards, statistics, trophy rankings and a Community page shared by every player who takes part, with Global and Friends scopes. Only runs that meet the integrity rules are ranked, and participation is optional
-- **Trophy System and Notifications**: the game's own trophy unlock calls now reach the local trophy engine, and an in-game notification with icon, name, grade and chime is configurable on the launcher's Trophies page
+- **Integrated P2P Remote Play**: encrypted peer-to-peer video and audio streaming with hardware-accelerated encoding (NVENC, AMD AMF, Media Foundation, VA-API) and decoding (D3D11VA, VA-API), and x264 or software decoding as the fallback
+- **Worldwide Leaderboards**: Pit boards, statistics and a Community page shared by every player who takes part, with Global and Friends scopes. Statistics keep solo, local co-op and online co-op apart and track deaths and revivals. Only runs that meet the Save Integrity and Fair Play rules are ranked, and participation is optional
+- **Fair Play**: cheats are disabled while Online play is On, and a run touched by a cheat is never ranked
+- **Trophy System and Notifications**: the game's own trophy unlock calls now reach the local trophy engine, which keeps the unlocks, and an animated in-game notification with icon, name, grade and chime is configurable on the launcher's Trophies page
 - **Community**: friend codes, friend requests, invitations and an optional lobby listing
 - **RecompLauncher**: the port ships its `recomplauncher.json` manifest and a headless setup, so it can be installed and started from RecompLauncher
 - **Native Windows and Linux builds**: the same features on Windows x64 and the experimental Linux x86-64 AppImage, including Steam Deck
+- **Since v0.1.2**: a lighter launcher startup with asynchronous GPU detection, configurable online shortcuts for keyboard and controller, an animated Skip Intro loading overlay, Cutscene Fast Forward and Infinite Magic fixes, Intel Gen9 graphics compatibility and shader interpolation corrections, a red-zone crash correction, and screenshot and GPU stall diagnostics
 - **Unchanged from earlier releases**: True Ultrawide Hor+, up to 4K, up to 240 FPS and Unlimited, Hermes Mode and Unlock The Pit Early, Reveal Full Map, Skip Dialogue and Cutscene Fast Forward, Skip Intro, optional cheats (Off by default), Xbox and PlayStation controller support, Bug Reports, the self-updater and save backups
 
 ## Exclusive Online Co-op
@@ -88,7 +91,7 @@ The launcher's **Leaderboards** page has the tabs **Players**, **The Pit**, **Tr
 ### Fixed
 
 - **Infinite Magic** now protects the player's magic on every verified mana path, including the standalone and inlined mana updates, the event module and the per-second tick. Restoration and the game's own cast checks still run (candidate fix, awaiting confirmation from the reporter)
-- **Cutscene Fast Forward** no longer keeps ownership of a timeline the game replaced; its speed returns when the root, the director's graph or the mixer's graph changes (candidate fix, awaiting confirmation from the reporter)
+- **Skip Dialogue and Cutscene Fast Forward**: Cutscene Fast Forward no longer keeps ownership of a timeline the game replaced; its speed returns when the root or the mixer's graph changes. This fix is covered by automated tests; it does not belong to a Bug Report ID
 
 ### Candidate fixes
 
@@ -100,34 +103,43 @@ The launcher's **Leaderboards** page has the tabs **Players**, **The Pit**, **Tr
 
 ## Bug Reports Addressed
 
-| Report | Area / symptom | Status in v@VERSION@ |
-| --- | --- | --- |
-| **SOS-QWGKYT** | Windows: access violation inside a Unity transform writer after entering the Temple of Nike portal | **Fix applied, awaiting confirmation** in the original scenario. The regression was reproduced and corrected on the 1.00 and 1.01 builds in the automated tests |
-| **SOS-8RNBA6** | Freeze while opening a map photo | **Diagnostics expanded** and regression tests added. **Root cause not proven**, no fix claimed |
-| **SOS-76NZYH** | Freeze while capturing an Eikon photo | **Diagnostics expanded** (GPU queue wait) and screenshot save sequence tests added. **Root cause not proven**, no fix claimed |
-| **SOS-5DW7D6** | Visual glitch around Cutscene Fast Forward | **Candidate fix**: Cutscene Fast Forward now ends its speed-up when the playing timeline is no longer the one it accelerated, instead of keeping a stale timeline. Not reproduced here, **awaiting confirmation** from the reporter |
-| **SOS-BTE7YT** | Infinite Magic did not hold the player's magic in every case | **Candidate fix**: Infinite Magic now also covers the event and per-second mana paths, not only the standalone update. Not reproduced here, **awaiting confirmation** from the reporter |
-| **SOS-EW84CR** | Windows, Intel Gen9 graphics: crash inside `igvk64.dll` while starting a render pass | The classic render-pass path from v0.1.2 stays; this release adds the depth/stencil, format and interpolation changes above. **Not confirmed**: awaiting validation on physical Intel hardware. Related: [Issue #2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) |
-| **SOS-FMMSGD** | Windows, Intel HD Graphics 530: the same `igvk64.dll` crash | Same as above. **Not confirmed** on real hardware. Public issue: [Issue #9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) |
+Thank you to everyone who sent a Bug Report. The status column separates what was **proven by automated tests** from what still needs a player to confirm it:
 
-The private report **SOS-PN7DW2** is still under review. It has no public URL, and no fix or confirmation is claimed for it. Reports addressed in earlier releases are not repeated here and are unchanged
+- **Fixed and regression-tested**: the cause was reproduced or proven and the automated tests cover the fix
+- **Candidate fix, awaiting player confirmation**: a fix is in place, but the original scenario has not been replayed
+- **Diagnostics improved, awaiting a new report**: no fix is claimed; the next report will carry more evidence
+- **Under investigation**: nothing is claimed
 
-Bug Report IDs are diagnostic references generated by the launcher's Bug Report system and do not have public URLs unless the same problem also has a GitHub Issue
+| Report ID | Reported problem | Changes in v@VERSION@ | Status |
+| --- | --- | --- | --- |
+| **SOS-76NZYH** | Game freezes when using Eikon Reflection | The frame-stall report now names what the GPU queue is waiting for, and regression tests cover the screenshot save sequence. The root cause is not proven and no fix is claimed | **Diagnostics improved, awaiting a new report** |
+| **SOS-QWGKYT** | Crash when using the portal at the Temple of Nike | The runtime's protection of the 128 bytes below the stack pointer now also covers functions that jump through a bounded table, which the Windows exception frame could overwrite. The regression was reproduced and corrected in the automated tests of the 1.00 and 1.01 builds. Five native functions without a provable table stay unprotected | **Candidate fix, awaiting player confirmation** in the original scenario |
+| **SOS-8RNBA6** | Freeze when viewing a map screenshot after leaving the Temple of Artemis | Frame-stall diagnostics and map screenshot regression tests were added. The root cause is not proven and no fix is claimed | **Diagnostics improved, awaiting a new report** |
+| **SOS-ZT9CTQ** | Trophies not unlocking or saving | The game's Toolkit2 trophy calls used to fail with a signed-out error. They now reach the local trophy service, which stores the unlocks in a file on this PC (`NPWR58134_00`, 36 trophies), with an animated notification. Covered by the automated trophy, Toolkit2 and notification tests. No play session confirms it yet | **Candidate fix, awaiting player confirmation** |
+| **SOS-BTE7YT** | Infinite Magic cheat not working | Infinite Magic now protects the balance on three mana paths instead of one: the standalone update (`OffsetMana`), the event module (`AffectMana`) and the per-second tick. All three are verified against the real executables of **both** builds, and the cheat tests carry mutations for the new paths. Restoration and the game's own cast checks still run | **Candidate fix, awaiting player confirmation** |
+| **SOS-5DW7D6** | Visual glitch | The material reviewed for this report comes from v0.1.2 on an Intel HD Graphics (Gen9) system and shows parts of the map and settings screens drawn empty. The material does not carry the report's ID, and the cause is not established, so no fix is attributed to it. The Gen9 changes of this release address similar symptoms in Issues #2 and #9 | **Under investigation** |
+| **SOS-EW84CR** | Windows, Intel Gen9: crash inside `igvk64.dll` while starting a render pass | The Classic Render Pass path of v0.1.2 stays, and this release adds the Gen9 depth/stencil, vertex format and interpolation changes. Related: [Issue #2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) | **Candidate fix, awaiting player confirmation** on physical Intel hardware |
+| **SOS-FMMSGD** | Windows, Intel HD Graphics 530: the same `igvk64.dll` crash | Same changes as above. Public issue: [Issue #9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) | **Candidate fix, awaiting player confirmation** on physical Intel hardware |
+| **SOS-PN7DW2** | Private report, still under review | None. No public URL, and no fix or confirmation is claimed | **Under investigation** |
+
+Reports addressed in earlier releases are not repeated here and are unchanged
+
+Bug Report IDs are diagnostic references generated by the launcher's Bug Report system and do not have public URLs unless the same problem also has a GitHub Issue. Logs and personal data of the reports are never published
 
 ## GitHub Issues Addressed
 
 | Issue | Status in v@VERSION@ |
 | --- | --- |
 | [#1](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/1) Make it work for cpu without avx2 | **Open**, addressed in v0.1.1. No confirmation from the reporter's hardware yet |
-| [#2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) startup crash on intel UHD 630 | **Open**. v0.1.2 starts on the reporter's system, but text, scenery and the map were reported missing. This release changes Intel Gen9 depth/stencil, vertex formats, interpolation and cache isolation. Offscreen tests and a manual run with the emulated profile passed; **awaiting validation on physical Intel hardware** |
+| [#2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) startup crash on intel UHD 630 | **Open**. v0.1.2 starts on the reporter's system, but text, scenery and the map were reported missing. This release changes Intel Gen9 depth/stencil, vertex formats, interpolation and cache isolation. Validated with automated tests, including offscreen pixel tests on the emulated Intel Gen9 profile; **no confirmation on physical Intel hardware yet** |
 | [#3](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/3) Add DLSS/DLAA | **Open**, not implemented |
 | [#4](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/4) First stage ultrawide rendering issues | **Open**, **not fixed** |
 | [#5](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/5) Linux AppImage segfaults on Steam Deck in Il2Cpp GC stack scan | **Closed** in v0.1.1. The issue author confirmed the fix. No change in this release |
 | [#6](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/6) Linux - intel 255H with 140T ARC | **Closed** in v0.1.1. The issue author confirmed the fix. No change in this release |
 | [#7](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/7) Add Cheats/Enhancements | **Closed** as completed. **Partially addressed**: a Red Orb multiplier and infinite usable items are **not implemented** |
 | [#8](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/8) Unsupported God of War: Sons of Sparta build | **Closed**. Consolidated USA 1.01 packages are supported since v0.1.2, and the issue author confirmed that it works. No change in this release |
-| [#9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) Report ID: SOS-FMMSGD | **Open**. v0.1.2 starts on the reporter's HD Graphics 530, with missing text and corrupted graphics reported. Same Intel changes as Issue #2; **awaiting validation on physical Intel hardware** |
-| [#10](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/10) Problemas com Controles | **Open**, **not addressed**. On Steam Deck, external controllers are not accepted and some buttons trigger menu actions. Waiting for a Bug Report sent right after the problem, the controller model, its connection (Bluetooth or USB) and whether Steam Input is on |
+| [#9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) Report ID: SOS-FMMSGD | **Open**. v0.1.2 starts on the reporter's HD Graphics 530, with missing text and corrupted graphics reported. Same Intel changes as Issue #2 (Gen9 Classic Render Pass, interpolation and formats), validated with automated tests and the emulated profile; **no confirmation on physical Intel hardware yet** |
+| [#10](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/10) Problemas com Controles | **Open**, **not addressed**. On Steam Deck, external controllers are not accepted and some buttons trigger menu actions. **Awaiting additional information** about the external controllers and Steam Input: a Bug Report sent right after the problem, the controller model, its connection (Bluetooth or USB) and whether Steam Input is on |
 
 ## Supported Game Builds
 
@@ -139,18 +151,14 @@ Bug Report IDs are diagnostic references generated by the launcher's Bug Report 
 
 ## Validation
 
-Validation: PENDING
+- **Release gate**: the complete headless gate (`tools\test.ps1`) has 113 groups, and all 113 groups have passed across two executions, not in a single one. The full execution (1 h 40 min 26 s) passed 108 groups and failed five (`cheats`, `cpu-compat`, `remote-play-linux`, `presentation-swapchain`, `progress-reporter`). Those five failures were in the test infrastructure only, which was corrected, and the five groups were run again (9 min 17 s): `cheats` 970 checks, `cpu-compat` 67,400,989, `remote-play-linux` 3,185, `presentation-swapchain` 129 and `progress-reporter` 187, with `Failed: 0`. The final packaging changes did not trigger a new run of every group
+- **Supported builds**: the build-specific groups passed for both `CUSA57767` USA 1.00 and USA 1.01
+- **Windows**: the Release build for x64 passed with zero compiler warnings and zero build errors. The staged folder and the ZIP were verified file by file: the executable and updater, the pinned FFmpeg with x264 linked statically (its DLLs import only Windows system libraries and each other), every imported DLL and its license, `recomplauncher.json`, the README and the licenses
+- **Linux**: the Release build on Ubuntu 20.04 (the GLIBC 2.31 baseline) passed with zero compiler warnings and zero build errors, and its headless gate ended at PASS=21, FAIL=0, SKIPPED=4 (the skipped groups are Windows-only). The highest symbols required by the executable and every bundled library are GLIBC 2.30, GLIBCXX 3.4.32 and CXXABI 1.3.13. The AppImage uses the pinned type-2 runtime, falls back to extract-and-run, keeps its data outside the read-only mount and carries the optional VA-API stand-ins
+- **Remote Play and FFmpeg**: the Windows FFmpeg and x264 build was validated again after the x264 correction, the stream tests ended with 34,973 checks passed, and the extra Remote Play tests ran on Linux\n- **Package verification**: `tools\package-release.ps1` verification passed 166 checks, and the SHA-256 of both packages and both executables are listed below\n- **Artifact audit**: both packages were opened and searched for game data, saves, logs, local paths (ASCII and UTF-16), debug markers, credentials, RenderDoc and Vulkan layers, with no finding
+- **Online service**: the Worker already published reports protocol 1 with relay support and the worker build of this repository's sources. It was not deployed again
 
-These results are recorded after the final packaging run. Do not publish these notes while this line says PENDING:
-
-- Complete headless release gate (`tools\test.ps1`): PENDING
-- Windows Release build, ZIP and package verification: PENDING
-- Linux x86-64 Release build, headless tests and AppImage on the Ubuntu 20.04 / GLIBC 2.31 baseline, with the highest required GLIBC, GLIBCXX and CXXABI symbols: PENDING
-- Compiler warnings and build errors: PENDING
-- Audit of both artifacts for game data, saves, logs, local paths and debug tools: PENDING
-- `CUSA57767` USA 1.00 and 1.01 parity against the real boot images: PENDING
-
-Gameplay, controller, audio and UI behaviour are tested manually. Linux and Steam Deck remain experimental, and the cheats and Online play have not been gameplay-validated there
+Gameplay, controller, audio and UI behaviour were not validated in this step and are tested manually. Linux and Steam Deck remain experimental, and the cheats and Online play have not been gameplay-validated there
 
 ## Known Limitations
 
@@ -203,6 +211,10 @@ The `.sha256` files attached to the release contain the ZIP and AppImage hashes 
 ## VirusTotal
 
 @VIRUSTOTAL_STATUS@
+
+The four files below were scanned on 10 December 2026 and none was flagged by any engine (0 detections of 70 engines each). The ZIP scan also reports 1 engine timeout, and a scan of a ZIP does not cover the programs inside it, so the two executables were scanned on their own. A scan is not a guarantee of safety
+
+An earlier build of `sons_of_sparta.exe` for this version was flagged by one engine, Microsoft Defender (`Program:Win32/Wacapew.C!ml`, a machine-learning detection). The investigation found no evidence of tampering, no unexpected component and no undocumented behavior, but did not identify what the model reacts to. That build was replaced: the executable listed below is a later build, in which the Windows FFmpeg now links the pinned x264 statically instead of loading a separate x264 DLL. The detection was not attributed to x264, and no vendor has confirmed it as a false positive. The hashes below are those of the final files
 
 | File | SHA-256 | VirusTotal |
 | --- | --- | --- |

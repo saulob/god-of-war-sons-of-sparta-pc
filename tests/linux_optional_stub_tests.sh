@@ -22,11 +22,13 @@ mkdir -p "$real" "$work"
 cat >"$work/va.c" <<'EOF'
 const char* vaErrorStr(int status) { return status ? "real error" : "real ok"; }
 int vaInitialize(void* display, int* major, int* minor) { (void)display; *major = 1; *minor = 22; return 0; }
+int vaCreateSurfaces(void) { return 0; }
 EOF
 cat >"$work/vadrm.c" <<'EOF'
 void* vaGetDisplayDRM(int fd) { return (void*)(long)(fd + 1); }
 EOF
-"$CC" -shared -fPIC -Wl,-soname,libva.so.2 -o "$real/libva.so.2" "$work/va.c" || { echo "cannot build the stand-in libva"; exit 2; }
+printf 'VA_API_0.33.0 { global: vaCreateSurfaces; };\n' >"$work/va.map"
+"$CC" -shared -fPIC -Wl,-soname,libva.so.2 -Wl,--version-script="$work/va.map" -o "$real/libva.so.2" "$work/va.c" || { echo "cannot build the stand-in libva"; exit 2; }
 "$CC" -shared -fPIC -Wl,-soname,libva-drm.so.2 -o "$real/libva-drm.so.2" "$work/vadrm.c" || exit 2
 ln -s libva.so.2 "$real/libva.so"
 ln -s libva-drm.so.2 "$real/libva-drm.so"
@@ -34,10 +36,11 @@ ln -s libva-drm.so.2 "$real/libva-drm.so"
 cat >"$work/user.c" <<'EOF'
 const char* vaErrorStr(int);
 int vaInitialize(void*, int*, int*);
+int vaCreateSurfaces(void);
 void* vaGetDisplayDRM(int);
 int user_open(void) {
     int major = 0, minor = 0;
-    return vaGetDisplayDRM(0) != 0 && vaInitialize(vaGetDisplayDRM(0), &major, &minor) == 0;
+    return vaGetDisplayDRM(0) != 0 && vaCreateSurfaces() == 0 && vaInitialize(vaGetDisplayDRM(0), &major, &minor) == 0;
 }
 const char* user_text(void) { return vaErrorStr(0); }
 EOF
@@ -49,7 +52,7 @@ int user_open(void);
 const char* user_text(void);
 int main(void) { printf("open=%d text=%s\n", user_open(), user_text()); return 0; }
 EOF
-"$CC" -o "$work/main" "$work/main.c" "$work/libuser.so.1" -Wl,-rpath,"$work" || exit 2
+"$CC" -o "$work/main" "$work/main.c" "$work/libuser.so.1" -Wl,-rpath,"$work" -Wl,-rpath-link,"$real" || exit 2
 
 run_main() { env -i PATH="$PATH" LD_LIBRARY_PATH="$1" "$work/main" 2>&1; }
 

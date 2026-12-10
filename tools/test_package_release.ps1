@@ -435,6 +435,15 @@ exit 0
     Check ($package -match '\$checkTarget = if \(\$Target\) \{ \$Target \} else \{ \$stageRoot \}') 'package.ps1 -VerifyOnly checks the retained stage by default'
     Check ($orchestrator -notmatch 'build\\package\\' -and $orchestrator -match '-VerifyOnly -Target \$target' -and $orchestrator -match 'foreach \(\$target in \$stage, ') 'package-release.ps1 reads the stage from dist and verifies the stage and the ZIP'
     Check ($orchestrator -notmatch 'Remove-Item[^\r\n]*\$stage\b' -and $orchestrator -match 'Remove-ReleaseCandidate \$distDir \$folder') 'package-release.ps1 removes the stage only before packaging and only through the guard'
+    Check ($package -match 'Get-FFmpegFolderImportProblems \$Objdump \$Folder' -and $package -match 'Get-FFmpegLicenseProblems \(Join-Path \$Folder ''licenses\\ffmpeg''\)') 'package.ps1 checks the real imports and notices of the FFmpeg DLLs'
+    Check ($package -match 'is owned by no MSYS2 package' -and $package -match 'has no licence folder') 'package.ps1 refuses a bundled MSYS2 DLL without a package or a licence folder'
+    $notices = Join-Path $temp 'ffmpeg-notices'
+    New-Item -ItemType Directory -Force -Path $notices | Out-Null
+    Check (@(Get-FFmpegLicenseProblems $notices).Count -gt 0) 'an empty FFmpeg notice folder is refused'
+    foreach ($name in 'BUILD.txt', 'LICENSE.md', 'COPYING.LGPLv2.1', 'COPYING.GPLv2', 'nv-codec-headers.txt', 'AMF-headers.txt') { Set-Content -LiteralPath (Join-Path $notices $name) -Value $name }
+    Check (@(Get-FFmpegLicenseProblems $notices).Count -eq 1) 'the missing x264 notice is the only problem of an otherwise complete folder'
+    Set-Content -LiteralPath (Join-Path $notices 'x264-COPYING.txt') -Value 'x264'
+    Check (@(Get-FFmpegLicenseProblems $notices).Count -eq 0) 'a complete FFmpeg notice folder is accepted'
     foreach ($file in "dist\SonsOfSpartaPC-v<version>-windows-x64.zip", "dist\SonsOfSpartaPC-v<version>-windows-x64\sons_of_sparta.exe", "dist\SonsOfSpartaPC-v<version>-windows-x64\trg-updater.exe", "dist\SonsOfSpartaPC-v<version>-x86_64.AppImage") {
         Check ($security.Contains($file)) "RELEASE_SECURITY.md names $file"
     }

@@ -38,10 +38,10 @@ Record all four values before publishing, and compare each VirusTotal hash with 
 
 | File | SHA-256 | VirusTotal URL |
 | --- | --- | --- |
-| Windows ZIP | | |
-| Linux AppImage | | |
-| `sons_of_sparta.exe` | | |
-| `trg-updater.exe` | | |
+| Windows ZIP | `f1ee2adb140cde7cdc14b2dae007b074ce3e02b7a62bddc86a53473be1d8d2a7` | https://www.virustotal.com/gui/file/f1ee2adb140cde7cdc14b2dae007b074ce3e02b7a62bddc86a53473be1d8d2a7?nocache=1 |
+| Linux AppImage | `41011f7d0494c41833c82653589ca20277d96cdc7b31a0d72159ec21410d115e` | https://www.virustotal.com/gui/file/41011f7d0494c41833c82653589ca20277d96cdc7b31a0d72159ec21410d115e?nocache=1 |
+| `sons_of_sparta.exe` | `131690935b9cf20f5e47c7b6411f89f103cae5ce447b05736fbafd0f7e9ba106` | https://www.virustotal.com/gui/file/131690935b9cf20f5e47c7b6411f89f103cae5ce447b05736fbafd0f7e9ba106?nocache=1 |
+| `trg-updater.exe` | `62148298145a2663def3d5b057c3c32f254d0f173f90babfd395d11c011656c0` | https://www.virustotal.com/gui/file/62148298145a2663def3d5b057c3c32f254d0f173f90babfd395d11c011656c0?nocache=1 |
 
 ## Before publishing
 
@@ -53,3 +53,7 @@ by asking players to add an exclusion.
 
 Write no more into the release notes than the scans show: record each scan's URL, and give a detection count only when it
 was read from that scan. A scan is an additional check, not a guarantee of safety.
+
+## v0.2.0 record
+
+The four files above were scanned on 2026-12-10 with 0 detections each (70 engines; the ZIP scan also shows 1 engine timeout). An earlier `sons_of_sparta.exe` build for v0.2.0 (SHA-256 starting `b501a34b7886`) was flagged by one engine, Microsoft Defender (`Program:Win32/Wacapew.C!ml`). The investigation found no tampering or undocumented behavior and did not establish what the model reacts to; the detection was not attributed to x264, and the vendor has not confirmed a false positive. That build was replaced by the final executable, whose Windows FFmpeg links the pinned x264 statically. The previous build's files are kept outside the published set.

@@ -1216,7 +1216,7 @@ void runtime_online_leave(void) {
     std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
     while (!lock.owns_lock() && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        lock.try_lock();
+        (void)lock.try_lock();
     }
     if (!lock.owns_lock() || !g_service) return;
     SendPitRequests();

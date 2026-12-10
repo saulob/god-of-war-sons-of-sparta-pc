@@ -85,11 +85,32 @@ try {
         Write-Host "  [ok  ] optional VA-API: $($case.Name)"
     }
 
+    $pinned = @{ 'avcodec-62.dll' = @('avutil-60.dll', 'ole32.dll', 'kernel32.dll'); 'avformat-62.dll' = @('avcodec-62.dll', 'avutil-60.dll'); 'avutil-60.dll' = @('bcrypt.dll') }
+    $dependencyCases = @(
+        @{ Name = 'the pinned import set is accepted'; Imports = $pinned; Problems = 0 },
+        @{ Name = 'a dynamic x264 is refused'; Imports = @{ 'avcodec-62.dll' = @('avutil-60.dll', 'libx264-165.dll') }; Problems = 1 },
+        @{ Name = 'an MSYS2 runtime DLL is refused'; Imports = @{ 'avutil-60.dll' = @('bcrypt.dll', 'libwinpthread-1.dll', 'zlib1.dll') }; Problems = 2 }
+    )
+    foreach ($case in $dependencyCases) {
+        $found = @(Get-FFmpegImportProblems $case.Imports)
+        if ($found.Count -ne $case.Problems) { throw "FFmpeg dependencies: $($case.Name): $($found -join '; ')" }
+        Write-Host "  [ok  ] FFmpeg dependencies: $($case.Name)"
+    }
+    $buildScript = Get-Content -LiteralPath (Join-Path $root 'tools\build-ffmpeg.sh') -Raw
+    if ($buildScript -notmatch 'links x264 dynamically' -or $buildScript -notmatch '\[\[ \$platform == windows \]\] \|\| export LIBRARY_PATH') {
+        throw 'FFmpeg dependencies: tools\build-ffmpeg.sh must keep LIBRARY_PATH away from the Windows link and refuse a dynamic x264'
+    }
+    Write-Host '  [ok  ] FFmpeg dependencies: the build script links x264 statically and refuses a dynamic one'
+
     $prefix = if ($FFmpegPrefix) { $FFmpegPrefix } else { Get-FFmpegPrefix }
     if (-not (Test-FFmpegPrefix $prefix)) {
         Write-Host '  [skip] stream codec: the FFmpeg of gpu\ffmpeg.txt is not built here (run tools\build.ps1 once); the H.264 measurements were not taken'
         return
     }
+    $prefixProblems = @(Get-FFmpegFolderImportProblems (Join-Path $toolchain.Bin 'llvm-objdump.exe') (Join-Path $prefix 'bin')) +
+        @(Get-FFmpegLicenseProblems (Join-Path $prefix 'share\licenses\ffmpeg'))
+    if ($prefixProblems.Count -gt 0) { throw "FFmpeg dependencies of the built prefix: $($prefixProblems -join '; ')" }
+    Write-Host '  [ok  ] FFmpeg dependencies: the built DLLs import system libraries and each other only, with every notice present'
     $codec = Join-Path $temp 'stream_codec_tests.exe'
     $env:PATH = "$(Join-Path $prefix 'bin');$env:PATH"
     & $clangxx @flags '-I' (Join-Path $prefix 'include') (Join-Path $root 'tests\stream_codec_tests.cpp') (Join-Path $shim 'dcp_stream_codec.cpp') `
