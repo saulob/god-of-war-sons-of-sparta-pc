@@ -1,176 +1,173 @@
-# God of War: Sons of Sparta PC v@VERSION@
+# God of War: Sons of Sparta PC v@VERSION@ - Exclusive Online Co-op, Leaderboards and Trophies
 
 @RECOMPLAUNCHER_UPGRADE@
 
-An update of this unofficial PC port, on top of v0.1.1. It adds map and dialogue options, new cheats, configurable port hotkeys, Xbox map and Region Report prompt fixes, support for consolidated USA 1.01 packages and a candidate compatibility path for legacy Intel graphics. The port runs the PlayStation 4 version of *God of War: Sons of Sparta* natively on Windows x64 and, experimentally, on Linux x86-64 and Steam Deck. It is a fan project, not affiliated with or endorsed by Sony Interactive Entertainment, Santa Monica Studio or any other rights holder
+The largest update of this unofficial PC port so far, on top of v0.1.2. Its headline is **Exclusive Online Co-op in The Pit of Agonies**: Kratos and Deimos with a friend over the internet, through an integrated Remote Play of the game's own local co-op. It also adds **Worldwide Leaderboards**, working trophy unlocks with in-game **Trophy Notifications**, friends and invitations, and RecompLauncher support. The port runs the PlayStation 4 version of *God of War: Sons of Sparta* natively on Windows x64 and, experimentally, on Linux x86-64 and Steam Deck. It is a fan project, not affiliated with or endorsed by Sony Interactive Entertainment, Santa Monica Studio or any other rights holder
 
 **No game files are included.** You need your own legally obtained *God of War: Sons of Sparta* PS4 package of a supported build: `CUSA57767` USA **1.00**, or `CUSA57767` USA **1.01**. The 1.01 update can be installed over 1.00 or from a consolidated USA 1.01 package. Install it from the launcher's **Play** page
 
-Updating from v0.1.1 keeps your installed game files, saves and settings. New settings default to Off and older `sons_of_sparta.ini` files keep working
+Updating from v0.1.2 keeps your installed game files, saves and settings, and older `sons_of_sparta.ini` files keep working. Online play is **Off** by default
 
-## What's new in v0.1.2
+## Release highlights
 
-### Gameplay
+- **Exclusive Online Co-op in The Pit of Agonies**: play The Pit as **Kratos and Deimos** with one invited friend. The original game offers local co-op only; this release adds online co-op through Remote Play: the host's PC runs the game and streams its picture and sound directly to the guest, whose controller plays the second character. The story campaign stays single-player
+- **Worldwide Leaderboards**: Pit boards, statistics, trophy rankings and a Community page shared by every player who takes part, with Global and Friends scopes. Only runs that meet the integrity rules are ranked, and participation is optional
+- **Trophy System and Notifications**: the game's own trophy unlock calls now reach the local trophy engine, and an in-game notification with icon, name, grade and chime is configurable on the launcher's Trophies page
+- **Community**: friend codes, friend requests, invitations and an optional lobby listing
+- **RecompLauncher**: the port ships its `recomplauncher.json` manifest and a headless setup, so it can be installed and started from RecompLauncher
+- **Native Windows and Linux builds**: the same features on Windows x64 and the experimental Linux x86-64 AppImage, including Steam Deck
+- **Unchanged from earlier releases**: True Ultrawide Hor+, up to 4K, up to 240 FPS and Unlimited, Hermes Mode and Unlock The Pit Early, Reveal Full Map, Skip Dialogue and Cutscene Fast Forward, Skip Intro, optional cheats (Off by default), Xbox and PlayStation controller support, Bug Reports, the self-updater and save backups
 
-- **Reveal Full Map**: an optional **Gameplay** setting that uncovers unexplored terrain and shows the game's own undiscovered location markers, including campsites, the Temple of Olympus, NPCs, Sacred Olive Trees and Sacred Monuments
-  - **Undiscovered Location Markers**: locked destinations use dimmed original icons; the game replaces them with the live marker when you discover them. Reveal Full Map never changes exploration progress, discoveries, fast travel, progression flags, saves or trophies
-- **Skip Dialogue**: an optional **Gameplay** setting that advances one spoken line per press, independent of the game's confirmation and jump button
-- **Cutscene Fast Forward 10x**: after an accepted press, supported cinematic timelines of at least 15 seconds can run at 10× temporarily and return to their original speed when the pending continues are handled, the timeline stops or the three-second timeout expires
+## Exclusive Online Co-op
 
-### Cheats
+Online co-op exists **only in The Pit of Agonies**. The game's original mode is local co-op on one PC; this port adds an online version of it that works as **Remote Play**. The host's PC runs the only copy of the game, with Kratos and Deimos exactly as in local co-op. The guest receives the host's picture and sound and sends its controller input back, which the host treats as the second controller. Nothing is simulated on the guest's PC
 
-Optional cheats for both `CUSA57767` 1.00 and 1.01. Every cheat is **Off by default**, also after updating from v0.1.1. Changes made in the F10 menu apply to the current session only and are never saved
+### How to start a session
 
-- **Pass Through Gates**: passes through closed gates, barriers and blocks the game names as such, without global NoClip, teleports or save changes. Normal collisions stay solid, and each player-collider pair is restored to its previous state after the crossing
-- **Super Armor**: takes damage normally without knockback, hit stun or knockdown. It is independent of God Mode and uses the game's native super-armor flags and reactions
-- **Damage Multiplier up to 10x**: Off, 2x, 4x, 6x or 10x, applied on the hit's private damage config so shared data is never modified
-- **Configurable Cheats menu hotkey**: the **Cheats menu** row under **Controls > Port hotkeys** changes the in-game menu key. **F10** remains the default
+1. On both PCs, open the launcher's **Online** page and turn **Online play** On (Off by default), set an **Online name** and run the **Connection test**
+2. Exchange **friend codes** and add each other under **Friends**. The Pit is invitation-only: there are no public rooms and no matchmaking
+3. The host enters **The Pit** and, on **Select Challengers**, presses `Y` / `Triangle` or the online menu shortcut to open **Invite Friend**
+4. The guest accepts from the in-game popup or from the launcher's Online page. A guest in the middle of a game is warned first: accepting returns the guest's own game to its title screen and **unsaved progress is lost**
+5. The guest sees the host's game. When the guest's controller reaches the host, the host confirms **Two Challengers**. The host plays Kratos, the guest plays Deimos
 
-A cheat changes the game's code only while it is On; Off is the original code. When a cheat cannot be applied safely to the installed build, it is shown as unavailable instead. The run log records which cheats were active and whether any was used in the session. See [docs/CHEATS.md](https://github.com/saulob/god-of-war-sons-of-sparta-pc/blob/main/docs/CHEATS.md) for details
+### How it works
 
-Requested in [Issue #7](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/7). This release adds Pass Through Gates, Super Armor, Damage Multiplier up to 10x and the configurable Cheats menu key. A Red Orb multiplier and infinite usable items are not included
+- **Peer to peer, encrypted**: picture, sound, controller input and session control travel only over a direct UDP path between the two PCs, sealed with AES-256-GCM under keys agreed per session. The online service only introduces the two players; it never carries the game
+- **Video and audio**: the host's own game image, up to 1920x1080 at 60 fps and 20 Mbit/s adapting to the connection, encoded as H.264 with a hardware encoder when available (NVENC, AMD AMF or Media Foundation on Windows; NVENC or VA-API on Linux and Steam Deck) and x264 on the CPU otherwise, plus the game's own audio
+- **Remote control of the second player**: the guest's buttons, sticks and triggers drive Deimos in combat and in every native menu. Vibration is not sent to the guest
+- **Entering and leaving**: the guest leaves from **ONLINE SESSION > Disconnect** and stays online for the next invitation. A session ends when a run ends or the host returns to the main menu or leaves The Pit (**SESSION ENDED**); a crash or a lost connection shows **HOST DISCONNECTED** after eight seconds of silence. Both players can start another session without restarting
+- **Shortcuts**: `F9` or `L3 + R3` open the online menu. Both are configurable under **Controls** in the launcher
 
-### Controls and quality of life
+### Saves, trophies and cheats
 
-- **Configurable port hotkeys**: the Skip Dialogue keyboard key and controller button, the Cheats menu key and the Window mode key can be changed under **Controls > Port hotkeys**
-- **Configurable Skip Dialogue hotkeys**: defaults are **G** and **Y / Triangle** (the top face button on Nintendo layouts)
-- **Xbox map and Region Report button prompts**: the Map and Region Report screens now show the correct **LB/RB** glyphs on Xbox controllers, in every prompt style
-- **Menu shortcuts follow your settings**: the Cheats page and the in-game close hint name the saved Cheats menu key, and the Gameplay description names the saved Skip Dialogue key and button
-- **Hotkey capture**: click a shortcut and press the new key or controller button. Esc or Back cancels and keeps the previous value. Reset Keys restores the defaults without changing the On/Off options
-- **Build diagnostics**: failed installs and unknown builds name the expected path, the executable and module fingerprints and the supported build, both on Windows and in prepared game folders
+- **The guest's saves are protected**: while it is a guest, a PC writes none of its own saves and unlocks none of its own trophies, and its game is never taken back into the game it left
+- **Cheats are disabled while Online play is On**, on both PCs
 
-### Compatibility
+### What is not validated
 
-- **Consolidated USA 1.01 packages**: a package whose metadata says `APP_VER 01.00`, `VERSION 01.01` and `CATEGORY gd` is recognized as the supported 1.01 build only after its executable and every bundled module match the known fingerprints
-- Both `CUSA57767` 1.00 USA and 1.01 USA are supported, including the separate 1.01 update and the consolidated 1.01 package
-- Every new patch and hook is verified against the real executable of its build before anything is written. An unknown build or a changed byte refuses the feature instead of patching it
-- Reveal Full Map and Skip Dialogue require AVX, as do the existing guest hooks
-- Existing saves, settings and trophies are untouched. Updating from v0.1.1 needs no INI change
-- **Legacy Intel graphics**: Gen9 and Gen9.5 Windows Intel GPUs on the 101.x driver branch have a candidate Classic Render Pass compatibility path; it is not confirmed fixed on the affected systems
+Online co-op was played with **two instances on one Windows PC with the 1.01 build**. Play between two separate computers or networks, the 1.00 build, Linux and Steam Deck has **not** been validated. The automated tests cover the protocol, the codec, the session logic and the native hooks, not a real game session between two machines
 
-### Default port hotkeys
+**Online service:** online play and the Leaderboards use the Worker already published for the Pit lobby. With an unavailable service the game says so, and online play stays unavailable until it is reachable
 
-| Action | Default |
-| --- | --- |
-| Skip Dialogue | **G** / Xbox **Y** / PlayStation **Triangle** |
-| Cheats menu | **F10** |
-| Window mode | **F11** |
+## Worldwide Leaderboards
 
-Every shortcut can be changed under **Controls > Port hotkeys**
+The launcher's **Leaderboards** page has the tabs **Players**, **The Pit**, **Trophies**, **Community** and **My Records**. The game stays authoritative: every result comes from its own Pit state, and a value the game does not keep is shown as `--`, never as 0
 
-## What's fixed in v0.1.2
+- **Statistics**: Pit runs, clears, defeats and deaths (kept apart), rooms cleared, score, time, Agonies, challenges, play mode (solo, local co-op or online co-op) and trophy collections
+- **Boards**: Highest Score, Deepest Run, Fastest Clear, Most Clears, Most Agonies, Agony Mastery, Challenges Completed, Best Duo, Trophy Collection and Trophy Hunters, by week, month and all time, Global or Friends
+- **Optional**: **Leaderboard Participation** has its own switch on the Online page and a one-time notice. Turning it off hides every record of the account from every board. An online guest is published only with its own consent
+- **Integrity rules**: a run is ranked only when the Pit progression has no cheat marks, no gameplay cheat or multiplier was On at its start, during it or at its end, and nothing was added by cheat during it. Marks are kept outside the saves and are never cleared. A save that existed before tracking began is shown as not certified, and only runs played afterwards are judged; an imported or externally edited save never ranks. This tracks the port's own client and is not anti-cheat
+- **Delivery**: results are queued on your PC and delivered in the background, so a service outage never affects play
+
+## Trophies and Community
+
+- **Trophy unlocks**: the game unlocks trophies through its Toolkit2 calls, which used to fail with a signed-out error in earlier releases. They now run on the local trophy service, which keeps `NPWR58134_00` (36 trophies) on this PC
+- **Trophy Notifications**: an animated in-game notice with the icon, name, grade and chime. The Trophies page sets on or off, position, duration, size, and the sound and its volume separately. The appearance of hidden trophies was refined
+- **Trophy rankings**: the Trophies boards of the Leaderboards rank the collections players choose to share. A trophy earned while a cheat was On is not an unmarked unlock
+- **Friends and invitations**: friend codes, requests and invitations live on the Online page. The optional **Lobby** listing is Off by default and only shows players who turned it On
+- **Community page**: aggregate statistics of the ranked players, Pit runs, outcomes and trophies
+
+## Launcher and Quality of Life
+
+- **RecompLauncher**: `--sos-prepare --game=PATH [--update=PATH]` installs the game without opening a window, and `--sos-skip-launcher` starts it. Managed installs use the external folder RecompLauncher selects. Standalone installs keep their own launcher, updater and data folders
+- **Lighter launcher startup**: graphics cards are detected in a separate process in the background, and the updater's workspace cleanup no longer runs on the window thread
+- **Skip Intro loading overlay**: an animated "Skipping intro..." and "Loading main menu..." message while the game starts
+- **Online settings are saved at once**: Online play, Leaderboard Participation and their notice are written when changed, without Save or Play
+- **Configurable online shortcuts**: the keyboard key and the controller combination of the online menu can be changed under Controls, and **Reset Keys** restores them
+- **Diagnostics**: frame-stall reports now name what the GPU queue is waiting for (see Bug Reports Addressed)
+
+## Graphics and Compatibility
+
+- **Legacy Intel Gen9 and Gen9.5 on Windows**: this release keeps the inactive depth or stencil aspect of a combined image in classic render passes, decodes `B10G11R11` vertex attributes in the shader where the driver cannot fetch them, returns the provoking vertex for flat attributes on every interpolation route and keeps the pipeline cache of an emulated profile apart. **None of this is confirmed on real Intel hardware yet**
+- **`SOS_EMULATE_GPU=intel-gen9`**: any Vulkan 1.3 GPU can run the legacy Intel capability path for testing. It reproduces the capabilities, not the Intel driver
+- **Shader cache**: the shader binary version changed, so the shader cache of earlier versions is not reused and early sessions may stutter while it is rebuilt
+- NVIDIA, AMD, Intel Arc, Iris Xe and Mesa ANV keep dynamic rendering
+
+## Gameplay Fixes
 
 ### Fixed
 
-- **Pass Through Gates stability**: gate identification no longer reads `LazyPlayerPhysicsContactMap.cachedResults` as a `PlayerPhysicsContactMap`, which caused a read crash at `0x14`. A crossing ends safely on destroyed colliders, teleports, scene changes and `WorldTransitioning`
-- **Damage Multiplier stability**: the multiplier no longer re-enters the game's damage call through a host frame that the libc unwinder cannot walk. Damage and death keep their native flow
-- **Skip Dialogue stability**: the manual advance keeps the game's native caller and unwind chain, preserves the optional epilogue jump, and is cancelled by scene changes, save loads, menus and lost input focus
-- **Xbox map and Region Report button prompts**: the Map and Region Report screens now use the correct LB/RB glyphs on Xbox controllers in every prompt style
-- **Consolidated USA 1.01 package installation**: a consolidated package is accepted only when its executable and every bundled module match the supported 1.01 fingerprints; mismatched content is refused
+- **Infinite Magic** now protects the player's magic on every verified mana path, including the standalone and inlined mana updates, the event module and the per-second tick. Restoration and the game's own cast checks still run (candidate fix, awaiting confirmation from the reporter)
+- **Cutscene Fast Forward** no longer keeps ownership of a timeline the game replaced; its speed returns when the root, the director's graph or the mixer's graph changes (candidate fix, awaiting confirmation from the reporter)
 
 ### Candidate fixes
 
-- **Legacy Intel graphics**: Gen9 and Gen9.5 Windows Intel GPUs on the 101.x driver branch use classic render passes for every guest graphics pass instead of `vkCmdBeginRendering`, targeting the `igvk64.dll` crash seen in SOS-EW84CR and SOS-FMMSGD. NVIDIA, AMD, Intel Arc, Iris Xe, other modern Intel GPUs and Mesa ANV keep dynamic rendering. **This is not confirmed fixed** on the affected systems; a new Bug Report from them is still needed
+- **Temple of Nike crash**: a runtime protection for the 128 bytes below the stack pointer now also covers functions that jump through a bounded table, which the Windows exception frame could overwrite. The regression was reproduced and fixed on both builds in the automated tests. **Awaiting confirmation in the original scenario.** Five native functions without a provable table stay unprotected
 
 ### Diagnostics improved
 
-- **Intel startup crash diagnostics on Windows**: crashes inside a driver or other DLL now name the module, its offset and its file version, the log describes the rendering pass in progress, and renderer threads have names. This was prompted by the **Intel UHD 630** startup crash ([Issue #2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2)); **that crash is not confirmed fixed yet**
-- **Installation diagnostics**: read failures, missing files and incompatible content now say which path failed instead of only "missing or unreadable"; a failed install logs its stage, progress, file path lengths, the failing file operation and the system error
+- **Map photo and Eikon capture freezes**: the frame-stall report now names the GPU queue wait, and regression tests cover the screenshot save sequence. **The root cause is not proven** and no fix is claimed
 
-## Bug Reports addressed
+## Bug Reports Addressed
 
-| Report | Area / symptom | Status in v0.1.2 |
+| Report | Area / symptom | Status in v@VERSION@ |
 | --- | --- | --- |
-| **SOS-EW84CR** | Windows, Intel Gen9 graphics: the game crashed inside `igvk64.dll` while starting a render pass | **Diagnostics improved**, candidate classic render-pass path applied. **Not confirmed fixed**; a new report from the affected system is needed. Related: [Issue #2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) |
-| **SOS-FMMSGD** | Windows, Intel HD Graphics 530 with driver 31.0.101.2115: the same `igvk64.dll` crash inside `vkCmdBeginRendering` | **Diagnostics improved**, candidate classic render-pass path applied. **Not confirmed fixed** on that hardware; a new report is needed. Public issue: [Issue #9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) |
+| **SOS-QWGKYT** | Windows: access violation inside a Unity transform writer after entering the Temple of Nike portal | **Fix applied, awaiting confirmation** in the original scenario. The regression was reproduced and corrected on the 1.00 and 1.01 builds in the automated tests |
+| **SOS-8RNBA6** | Freeze while opening a map photo | **Diagnostics expanded** and regression tests added. **Root cause not proven**, no fix claimed |
+| **SOS-76NZYH** | Freeze while capturing an Eikon photo | **Diagnostics expanded** (GPU queue wait) and screenshot save sequence tests added. **Root cause not proven**, no fix claimed |
+| **SOS-5DW7D6** | Visual glitch around Cutscene Fast Forward | **Candidate fix**: Cutscene Fast Forward now ends its speed-up when the playing timeline is no longer the one it accelerated, instead of keeping a stale timeline. Not reproduced here, **awaiting confirmation** from the reporter |
+| **SOS-BTE7YT** | Infinite Magic did not hold the player's magic in every case | **Candidate fix**: Infinite Magic now also covers the event and per-second mana paths, not only the standalone update. Not reproduced here, **awaiting confirmation** from the reporter |
+| **SOS-EW84CR** | Windows, Intel Gen9 graphics: crash inside `igvk64.dll` while starting a render pass | The classic render-pass path from v0.1.2 stays; this release adds the depth/stencil, format and interpolation changes above. **Not confirmed**: awaiting validation on physical Intel hardware. Related: [Issue #2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) |
+| **SOS-FMMSGD** | Windows, Intel HD Graphics 530: the same `igvk64.dll` crash | Same as above. **Not confirmed** on real hardware. Public issue: [Issue #9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) |
 
-One further private report, **SOS-PN7DW2**, remains under review. It has no public URL, and no fix or confirmation is claimed for it in this release
+The private report **SOS-PN7DW2** is still under review. It has no public URL, and no fix or confirmation is claimed for it. Reports addressed in earlier releases are not repeated here and are unchanged
 
 Bug Report IDs are diagnostic references generated by the launcher's Bug Report system and do not have public URLs unless the same problem also has a GitHub Issue
 
-## GitHub Issues addressed
+## GitHub Issues Addressed
 
-| Issue | Status in v0.1.2 |
+| Issue | Status in v@VERSION@ |
 | --- | --- |
-| [#2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) startup crash on intel UHD 630 | **Open**, **not fixed**. Crash reports now name the host DLL and the render pass in progress, and the legacy Intel path is a candidate fix. A new log from an affected system is needed |
-| [#5](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/5) Linux AppImage v0.1.0 segfaults on Steam Deck in Il2Cpp GC stack scan | **Closed** in v0.1.1. The issue author confirmed that the Steam Deck fix works. No change in v0.1.2 |
-| [#6](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/6) Linux - intel 255H with 140T ARC | **Closed** in v0.1.1. The issue author confirmed that the Intel Arc fix works. No change in v0.1.2 |
-| [#7](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/7) Add Cheats/Enhancements | **Closed** as completed in v0.1.1 and extended in v0.1.2. This release adds Pass Through Gates, Super Armor, Damage Multiplier up to 10x and configurable port hotkeys. **Partially addressed**: the requested Red Orb Multiplier and infinite usable items are **not implemented** |
-| [#8](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/8) Unsupported God of War: Sons of Sparta build | **Open**, addressed in v0.1.2. The launcher recognizes the consolidated USA 1.01 package only after its executable and bundled modules match the supported 1.01 fingerprints. The original reporter has not confirmed the fix |
-| [#9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) Report ID: SOS-FMMSGD | **Open**, candidate fix. The Classic Render Pass path for legacy Intel Gen9/Gen9.5 drivers targets the `igvk64.dll` crash in SOS-FMMSGD. It is not confirmed on real HD Graphics 530 hardware; a new log is needed |
+| [#1](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/1) Make it work for cpu without avx2 | **Open**, addressed in v0.1.1. No confirmation from the reporter's hardware yet |
+| [#2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) startup crash on intel UHD 630 | **Open**. v0.1.2 starts on the reporter's system, but text, scenery and the map were reported missing. This release changes Intel Gen9 depth/stencil, vertex formats, interpolation and cache isolation. Offscreen tests and a manual run with the emulated profile passed; **awaiting validation on physical Intel hardware** |
+| [#3](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/3) Add DLSS/DLAA | **Open**, not implemented |
+| [#4](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/4) First stage ultrawide rendering issues | **Open**, **not fixed** |
+| [#5](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/5) Linux AppImage segfaults on Steam Deck in Il2Cpp GC stack scan | **Closed** in v0.1.1. The issue author confirmed the fix. No change in this release |
+| [#6](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/6) Linux - intel 255H with 140T ARC | **Closed** in v0.1.1. The issue author confirmed the fix. No change in this release |
+| [#7](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/7) Add Cheats/Enhancements | **Closed** as completed. **Partially addressed**: a Red Orb multiplier and infinite usable items are **not implemented** |
+| [#8](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/8) Unsupported God of War: Sons of Sparta build | **Closed**. Consolidated USA 1.01 packages are supported since v0.1.2, and the issue author confirmed that it works. No change in this release |
+| [#9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) Report ID: SOS-FMMSGD | **Open**. v0.1.2 starts on the reporter's HD Graphics 530, with missing text and corrupted graphics reported. Same Intel changes as Issue #2; **awaiting validation on physical Intel hardware** |
+| [#10](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/10) Problemas com Controles | **Open**, **not addressed**. On Steam Deck, external controllers are not accepted and some buttons trigger menu actions. Waiting for a Bug Report sent right after the problem, the controller model, its connection (Bluetooth or USB) and whether Steam Input is on |
 
-## Highlights
+## Supported Game Builds
 
-The features of v0.1.0 and v0.1.1 are unchanged:
-
-- **True Ultrawide Hor+**: 21:9 and 32:9 screens show more of the world at the sides with the same vertical view, without stretching the gameplay image. The HUD and menus keep their proportions
-- **Up to 4K**: render at 720p, Native (1080p), 1440p, 1800p or 4K
-- **High frame rates**: 30, 60 (the original), 90, **120**, 144, 165 or 240 FPS, or Unlimited, with drift-free frame pacing
-- **The Pit of Agonies from the beginning**: play the game's own The Pit of Agonies without finishing the story first
-- **Local two-player co-op in The Pit**: the original local co-op, with Kratos and Deimos on the same PC. The story campaign stays single-player
-- **Unlock The Pit Early**: the optional launcher setting that opens The Pit of Agonies in the title menu from the start
-- **Unlock Hermes Mode**: the optional launcher setting that offers the game's own Hermes Mode from the start, without finishing the campaign or entering the secret code
-- **Skip Intro**: skip the startup logos and video and continue to the title screen
-- **Xbox and PlayStation controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads
-- **Automatic controller prompts**: Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or forced to either
-
-Both unlock settings are optional and off by default. Your campaign save is never modified
-
-## Also included
-
-- **Cheats from v0.1.0 and v0.1.1**: God Mode, Infinite Spartan Spirit, Infinite Magic, Movement Speed, Jump Height, Add 1000 Blood Orbs and Add 10 Upgrade Materials. All are optional and **Off by default**; F10 menu changes are session-only
-- **Display**: Windowed and Borderless Fullscreen, monitor and graphics card selection, and the standard 16:9, 16:10, 4:3 and 5:4 shapes
-- **Graphics**: SMAA anti-aliasing, anisotropic texture filtering up to 16x, AMD FSR 1 upscaling and RCAS sharpening
-- Local **Trophies** (`NPWR58134_00`), **SaveData** with atomic writes and backups, and **Exit Game** in the title menu
-- **Bug Report** page in the launcher, sent only when you confirm, with log scrubbing, an optional crash dump and **My reports** history
-- Built-in launcher with a **self-updater** that keeps your installed game files, saves and settings
-- Native **Windows x64** build and native **Linux x86-64 AppImage** (no Proton or Wine)
+- `CUSA57767` USA **1.00** (base game) and `CUSA57767` USA **1.01** (the 1.01 update installed over 1.00, or a consolidated USA 1.01 package) are supported, with the same features
+- The **port version** (`@VERSION@`) identifies the launcher, runtime and renderer; the **game build** (1.00 or 1.01) identifies the original game content installed from your own `.pkg` files. They are independent
+- Every patch and hook is verified against the real executable of its build before anything is written. An unknown build or a changed byte refuses the feature instead of patching it
+- Online co-op needs the same port version and a supported game build on both PCs
+- Processors need AVX and POPCNT; AVX2 is not required
 
 ## Validation
 
-- The complete headless release gate has 95 groups: 94 passed in the full run, and the packaging group passed after its release-notes contract was corrected, so all 95 groups have passed
-- The `CUSA57767` USA 1.00 and 1.01 parity was validated against both real boot images, including the consolidated USA 1.01 package path
-- Windows and Linux feature parity was validated by code, compilation and the automated tests; gameplay, controller, audio and UI behaviour remain manual
-- The Windows Release build passed. The Linux Release build passed, with the Linux headless gate at PASS=17, FAIL=0, SKIPPED=4 (Windows-only groups)
-- The Linux build uses Ubuntu 20.04 and the GLIBC 2.31 baseline. The highest required symbols are GLIBC 2.30, GLIBCXX 3.4.32 and CXXABI 1.3.13
-- The build had zero compiler warnings and zero build errors. The Windows ZIP and Linux AppImage were validated, their dependencies and licenses were checked, and their SHA-256 hashes were verified
-- These are automated, headless checks. Linux and Steam Deck remain experimental, and runtime coverage is still more limited than on Windows; the cheats have not been gameplay-validated on Linux
+Validation: PENDING
 
-## VirusTotal
+These results are recorded after the final packaging run. Do not publish these notes while this line says PENDING:
 
-@VIRUSTOTAL_STATUS@
+- Complete headless release gate (`tools\test.ps1`): PENDING
+- Windows Release build, ZIP and package verification: PENDING
+- Linux x86-64 Release build, headless tests and AppImage on the Ubuntu 20.04 / GLIBC 2.31 baseline, with the highest required GLIBC, GLIBCXX and CXXABI symbols: PENDING
+- Compiler warnings and build errors: PENDING
+- Audit of both artifacts for game data, saves, logs, local paths and debug tools: PENDING
+- `CUSA57767` USA 1.00 and 1.01 parity against the real boot images: PENDING
 
-| File | SHA-256 | VirusTotal |
-| --- | --- | --- |
-| `@WINDOWS_ASSET@` | `@WINDOWS_SHA256@` | @WINDOWS_VIRUSTOTAL@ |
-| `@LINUX_ASSET@` | `@LINUX_SHA256@` | @LINUX_VIRUSTOTAL@ |
-| `sons_of_sparta.exe` | `@WINDOWS_EXE_SHA256@` | @WINDOWS_EXE_VIRUSTOTAL@ |
-| `trg-updater.exe` | `@UPDATER_EXE_SHA256@` | @UPDATER_EXE_VIRUSTOTAL@ |
+Gameplay, controller, audio and UI behaviour are tested manually. Linux and Steam Deck remain experimental, and the cheats and Online play have not been gameplay-validated there
 
-## Known limitations
+## Known Limitations
 
-- **Intel HD Graphics 530**: the Classic Render Pass workaround for SOS-FMMSGD has not been confirmed on that hardware yet. NVIDIA, AMD and modern Intel GPUs are unchanged, and the automated compatibility checks pass; a new Bug Report from the affected system is still needed
-- **Intel UHD 630**: the startup crash in [Issue #2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) is still open. Diagnostics and a candidate legacy Intel render-pass path are in place; no fix is confirmed
+- **Online co-op** has been played only with two instances on one Windows PC and the 1.01 build. Two separate computers or networks, the 1.00 build, Linux and Steam Deck are not validated. It needs a direct UDP path between the players, and the host needs an encoder or enough CPU for x264
+- **Leaderboards** track the port's own client and are not anti-cheat: a modified client or an editor that reproduces a recorded state is not detected
+- **Intel HD Graphics 530 and UHD 630**: the Classic Render Pass path and the changes of this release are not confirmed on real hardware ([Issue #2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2), [Issue #9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9))
+- **Freezes in the map photo and Eikon capture screens** (SOS-8RNBA6, SOS-76NZYH) have no proven cause and no fix
+- **Temple of Nike crash** (SOS-QWGKYT): the fix is awaiting confirmation, and five native functions remain without red-zone protection
+- **Steam Deck controllers** ([Issue #10](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/10)): not investigated yet, waiting for the reporter's information
 - **Skip Dialogue and Y/Triangle**: the game may use Y/Triangle for its own action while a line is showing. That native action is not blocked, so the shortcut can skip the line and perform the game's action
-- **Super Armor, Damage Multiplier and Pass Through Gates**: automated tests cover the native sites, damage, death, collision restoration and the menu, but special encounters, every boss and both local co-op players still need a manual session. 10x is not claimed safe for every protected or scripted encounter
-- **Pass Through Gates**: only gates, barriers and blocks with the supported name families and a static non-trigger collider are recognized. A gate outside those families stays solid, and entering an area out of the intended order may make the game react unexpectedly
-- **Reveal Full Map and Skip Dialogue**: both are read once when the game starts. Turn them Off and restart to return to the game's own map and dialogue behaviour
-- **Ultrawide**: the first-stage rendering issues in [Issue #4](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/4) are **not fixed** in v0.1.2. True Ultrawide keeps its known limitations
+- **Super Armor, Damage Multiplier and Pass Through Gates**: special encounters, every boss and both local co-op players still need a manual session. 10x is not claimed safe for every protected or scripted encounter
+- **Ultrawide**: the first-stage rendering issues in [Issue #4](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/4) are **not fixed**. True Ultrawide keeps its known limitations
 - **DLSS/DLAA**: the request in [Issue #3](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/3) is not implemented
-- **Processors without AVX2**: supported since v0.1.1 through the compatibility layer, but the game has not yet been played on such a processor. MOVBE and BMI1 are emulated there, which may cost performance
+- **Processors without AVX2**: supported through the compatibility layer, but the game has not yet been played on such a processor ([Issue #1](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/1))
 - **Shapes other than 16:9**: labelled experimental in the launcher; some 2D scenes may show the edges of the original backgrounds
 - **4K and above**: use the game's PlayStation 4 Pro mode and need a powerful graphics card
 - Linux and Steam Deck remain experimental. The headless tests cover both builds, but runtime coverage is still more limited than on Windows
-- The cheats are covered by automated tests on Linux and Steam Deck; they have not been gameplay-validated there
-
-Still open:
-
-- [Issue #1](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/1) processors without AVX2, addressed in v0.1.1 and awaiting confirmation on the reporter's hardware
-- [Issue #2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) Intel UHD 630 startup crash, **not fixed**
-- [Issue #3](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/3) DLSS/DLAA, not implemented
-- [Issue #4](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/4) ultrawide rendering issues in the first stage, **not fixed** in v0.1.2. True Ultrawide keeps its known limitations
-- [Issue #8](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/8) consolidated USA 1.01 package installation, addressed in this release and awaiting confirmation from the original reporter
-- [Issue #9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) Intel HD Graphics 530 (SOS-FMMSGD), candidate Classic Render Pass fix, awaiting confirmation on real hardware
 
 ## Downloads
 
@@ -203,6 +200,17 @@ Full installation and configuration information is in the [README](https://githu
 
 The `.sha256` files attached to the release contain the ZIP and AppImage hashes in the form `<sha256> <file name>`
 
+## VirusTotal
+
+@VIRUSTOTAL_STATUS@
+
+| File | SHA-256 | VirusTotal |
+| --- | --- | --- |
+| `@WINDOWS_ASSET@` | `@WINDOWS_SHA256@` | @WINDOWS_VIRUSTOTAL@ |
+| `@LINUX_ASSET@` | `@LINUX_SHA256@` | @LINUX_VIRUSTOTAL@ |
+| `sons_of_sparta.exe` | `@WINDOWS_EXE_SHA256@` | @WINDOWS_EXE_VIRUSTOTAL@ |
+| `trg-updater.exe` | `@UPDATER_EXE_SHA256@` | @UPDATER_EXE_VIRUSTOTAL@ |
+
 ## Credits
 
-The video core is derived from [shadPS4](https://github.com/shadps4-emu/shadPS4), and the loader, runtime and launcher grew from the earlier PS4 ports listed in the [README credits](https://github.com/saulob/god-of-war-sons-of-sparta-pc#credits). Thank you to everyone who sent Bug Reports and logs, opened issues, suggested improvements and tested v0.1.0 and v0.1.1: this release is built on them
+The video core is derived from [shadPS4](https://github.com/shadps4-emu/shadPS4), and the loader, runtime and launcher grew from the earlier PS4 ports listed in the [README credits](https://github.com/saulob/god-of-war-sons-of-sparta-pc#credits). Thank you to everyone who sent Bug Reports and logs, opened issues, suggested improvements and tested earlier releases: this release is built on them

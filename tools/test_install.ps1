@@ -86,7 +86,7 @@ if ($RecompLauncher) {
 
 function Build-Objects([string]$Tree, [string]$ObjDir, [string[]]$Names, [string[]]$Extra) {
     New-Item -ItemType Directory -Force -Path $ObjDir | Out-Null
-    $inc = @('-I', (Join-Path $Tree 'launcher'), '-I', (Join-Path $prefix 'include'))
+    $inc = @('-I', (Join-Path $Tree 'launcher'), '-I', (Join-Path $root 'src'), '-I', (Join-Path $prefix 'include'))
     $objects = @()
     foreach ($name in $Names) {
         $object = Join-Path $ObjDir (($name -replace '[\\/]', '_') + '.o')
@@ -98,7 +98,7 @@ function Build-Objects([string]$Tree, [string]$ObjDir, [string[]]$Names, [string
 }
 
 function Build-Test([string]$Tree, [string[]]$Objects, [string]$Exe, [string[]]$Extra) {
-    $inc = @('-I', (Join-Path $Tree 'launcher'), '-I', $trgInclude, '-I', (Join-Path $prefix 'include'))
+    $inc = @('-I', (Join-Path $Tree 'launcher'), '-I', (Join-Path $root 'src'), '-I', $trgInclude, '-I', (Join-Path $prefix 'include'))
     $object = Join-Path (Split-Path $Exe -Parent) 'install_tests.o'
     & $clangxx @cxxFlags @Extra @inc '-c' (Join-Path $root 'tests\install_tests.cpp') '-o' $object
     if ($LASTEXITCODE -ne 0) { return }

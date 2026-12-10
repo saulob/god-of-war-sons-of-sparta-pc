@@ -9,6 +9,10 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
 $temp = New-SosTestDirectory 'launcher'
+trap {
+    if (Test-Path -LiteralPath $temp) { Remove-SosTestDirectory $temp }
+    break
+}
 
 $version = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw),
     'project\(sons_of_sparta_pc VERSION (\d+\.\d+\.\d+)').Groups[1].Value
@@ -92,6 +96,11 @@ foreach ($name in 'options', 'settings', 'online_settings', 'page_icons', 'heade
     Compile $clangxx $flags20 (Join-Path $root "launcher\$name.cpp") $name
 }
 Compile $clangxx $flags20 (Join-Path $root 'launcher\localization\ui_text.cpp') 'ui_text'
+foreach ($source in @(@('launcher\save_integrity.cpp', 'save_integrity'), @('launcher\save_lineage.cpp', 'save_lineage'),
+                      @('src\net\json.cpp', 'net_json'), @('src\online\random.cpp', 'online_random'),
+                      @('src\online\sha256.cpp', 'online_sha256'))) {
+    Compile $clangxx $flags20 (Join-Path $root $source[0]) $source[1]
+}
 Compile $clangxx $flags20 $iconSource 'page_icon_data'
 foreach ($name in 'settings', 'platform') {
     Compile $clangxx @('-std=c++17', '-O1', '-D_CRT_SECURE_NO_WARNINGS') (Join-Path $root "third_party\trg-launcher\src\$name.cpp") "trg_$name"

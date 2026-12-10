@@ -1345,6 +1345,9 @@ void TestOnlineLockout() {
     Check(runtime_cheat_multiplier_value(int(cheats::Multiplier::Damage)) == cheats::kOff &&
               runtime_cheat_saved_multiplier(int(cheats::Multiplier::Damage)) == cheats::kOff,
           "the saved multipliers do not re-enable under Online Play");
+    Check(runtime_cheats_configured() == 1, "the settings still count as configured cheats under Online Play");
+    runtime_cheats_start_text("");
+    Check(runtime_cheats_configured() == 0, "settings without cheats are not configured cheats");
     runtime_cheat_toggle(int(cheats::Toggle::GodMode));
     runtime_cheat_cycle(int(cheats::Multiplier::Damage));
     runtime_cheat_action(int(cheats::Action::AddBloodOrbs));

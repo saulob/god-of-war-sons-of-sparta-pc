@@ -98,13 +98,13 @@ static void report_waiting_threads(void) {
                                                         frames, STALL_FRAMES);
         char object[192] = "";
         if (runtime_is_guest_code(rows[i].object)) runtime_describe_guest_address(rows[i].object, object, sizeof(object));
-        printf("[DEBUG_SAULO] Frame stall: '%s' in %s (0x%llx%s%s) for %llu ms, %zu guest return addresses above 0x%llx\n",
+        printf("Frame stall: '%s' in %s (0x%llx%s%s) for %llu ms, %zu guest return addresses above 0x%llx\n",
                rows[i].name, rows[i].point, (unsigned long long)rows[i].object, object[0] ? ", " : "", object,
                (unsigned long long)rows[i].waited_ms, found, (unsigned long long)rows[i].stack_address);
         for (size_t f = 0; f < found; ++f) {
             char where[192];
             runtime_describe_guest_address(frames[f], where, sizeof(where));
-            printf("[DEBUG_SAULO]   #%zu %s\n", f, where);
+            printf("Frame stall:   #%zu %s\n", f, where);
         }
     }
 }
@@ -112,10 +112,10 @@ static void report_waiting_threads(void) {
 void sos_stall_report(uint64_t stopped_ms, uint64_t flips) {
     char progress[768];
     dcpgpu_progress_summary(progress, sizeof(progress));
-    printf("[DEBUG_SAULO] Frame stall: no guest flip for %.1f s after flip %" PRIu64 "; %s\n", stopped_ms / 1000.0, flips,
+    printf("Frame stall: no guest flip for %.1f s after flip %" PRIu64 "; %s\n", stopped_ms / 1000.0, flips,
            progress);
     dcpgpu_fault_watch_summary(progress, sizeof(progress));
-    printf("[DEBUG_SAULO] Frame stall: %s\n", progress);
+    printf("Frame stall: %s\n", progress);
     runtime_thread_diag_dump();
     report_waiting_threads();
     runtime_sema_diag_dump();
@@ -126,7 +126,7 @@ void sos_stall_report(uint64_t stopped_ms, uint64_t flips) {
 static void print_progress(const char *what, double seconds) {
     char progress[768];
     dcpgpu_progress_summary(progress, sizeof(progress));
-    printf("[DEBUG_SAULO] %s %.1f s; %s\n", what, seconds, progress);
+    printf("%s %.1f s; %s\n", what, seconds, progress);
 }
 
 static void *watch(void *unused) {

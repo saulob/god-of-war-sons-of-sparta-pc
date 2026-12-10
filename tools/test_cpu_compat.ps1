@@ -82,7 +82,7 @@ function Test-CompatWiring([string]$Loader, [string]$Module) {
     if ($allow -lt 0) { $problems.Add('loader: the red-zone pass is not told about the stubs') }
     if ((At $Loader 'if (compat_area) protect(image + round_page(size) + stub_area, compat_area, 5);') -lt 0) { $problems.Add('loader: the stubs are not made executable') }
     if ((At $Loader 'return cpu_compat_processor_usable(isa_host_features(), cause, cause_size, advice, advice_size);') -lt 0) { $problems.Add('loader: the processor check is not the production policy') }
-    if ((At $Loader 'skip_launcher, force_launcher, system_usable, game_process,') -lt 0) { $problems.Add('loader: the launcher does not check the processor') }
+    if ((At $Loader 'force_launcher, system_usable, game_process,') -lt 0) { $problems.Add('loader: the launcher does not check the processor') }
     $check = At $Loader 'if (!cpu_usable(cause, sizeof(cause), advice, sizeof(advice))) fail(cause);'
     if ($check -lt 0 -or $check -gt (At $Loader 'FILE *f = fopen(boot, "rb");')) { $problems.Add('loader: an unusable processor is not refused before the game loads') }
     foreach ($handler in @(@('EXCEPTION_ILLEGAL_INSTRUCTION', 'Windows'), @('sig == SIGILL', 'Linux'))) {
@@ -394,7 +394,7 @@ try {
         @{ Name = 'refused boot image does not stop the game'; Loader = @(('        fail(message);' + $eol + '    }' + $eol + '    if (outcome.message[0])'), ('    }' + $eol + '    if (outcome.message[0])')) },
         @{ Name = 'red-zone pass not told about the stubs'; Loader = @('if (outcome.replaced) runtime_redzone_allow_branches(', 'if (0) (void)(') },
         @{ Name = 'CPU without AVX accepted by the loader'; Loader = @('if (!cpu_usable(cause, sizeof(cause), advice, sizeof(advice))) fail(cause);', '') },
-        @{ Name = 'launcher without the processor check'; Loader = @('skip_launcher, force_launcher, system_usable, game_process,', 'skip_launcher, force_launcher, NULL, game_process,') },
+        @{ Name = 'launcher without the processor check'; Loader = @('force_launcher, system_usable, game_process,', 'force_launcher, NULL, game_process,') },
         @{ Name = 'module #UD not emulated on Windows'; Loader = @('runtime_module_in_loaded_code((uintptr_t)info->ContextRecord->Rip)', '0') },
         @{ Name = 'module #UD not emulated on Linux'; Loader = @('runtime_module_in_loaded_code((uintptr_t)rip)', '0') },
         @{ Name = 'FMOD module not processed by the module loader'; Module = @('if (!install_module_compat(m,&compat)) { free(elf.data); abandon_module(m); return ERRNO(8); }', '') },

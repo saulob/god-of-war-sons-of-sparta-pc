@@ -112,6 +112,10 @@ class VideoReassembler {
                         fragment.capture_ms, now, std::vector<std::vector<uint8_t>>(total), 0};
       last_total_ = total;
       while (pending_.size() > kMaxPendingFrames) DropOldestPending();
+      if (!pending_.contains(fragment.frame)) {
+        Behind(fragment);
+        return;
+      }
     }
     if (partial.count != fragment.count || partial.parity != fragment.parity || partial.tail != fragment.tail ||
         partial.key != fragment.key || fragment.index >= partial.shards.size()) {

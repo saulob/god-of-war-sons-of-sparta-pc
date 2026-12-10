@@ -191,15 +191,15 @@ static void capture_report(void) {
 static void test_report(void) {
     capture_report();
     check("the report names the stall and the VideoOut/GPU stages",
-          contains("[DEBUG_SAULO] Frame stall: no guest flip for 3.0 s after flip 42; flip prepared=42, present=40\n"));
+          contains("Frame stall: no guest flip for 3.0 s after flip 42; flip prepared=42, present=40\n"));
     check("the report states the GPU command waits and draw pipe",
-          contains("[DEBUG_SAULO] Frame stall: GPU commands: 0 waiting\n"));
+          contains("Frame stall: GPU commands: 0 waiting\n"));
     check("a waiting thread is listed with its wait and the guest frames above it",
-          contains("[DEBUG_SAULO] Frame stall: 'main' in event queue wait (0x55) for 4000 ms, 2 guest return addresses above 0x7000\n") &&
-              contains("[DEBUG_SAULO]   #0 code+0xd\n") && contains("[DEBUG_SAULO]   #1 code+0x27\n"));
+          contains("Frame stall: 'main' in event queue wait (0x55) for 4000 ms, 2 guest return addresses above 0x7000\n") &&
+              contains("Frame stall:   #0 code+0xd\n") && contains("Frame stall:   #1 code+0x27\n"));
     check("a GPU memory fault names the faulting guest instruction",
           contains("'render' in GPU memory fault (0x") && contains(", code+0x3d) for 3500 ms, 1 guest return addresses") &&
-              contains("[DEBUG_SAULO]   #0 code+0x2e\n"));
+              contains("Frame stall:   #0 code+0x2e\n"));
     check("the thread, semaphore and PS4 call dumps run once, then the log is flushed",
           thread_dumps == 1 && sema_dumps == 1 && history_dumps == 1 && flushes == 1);
 }

@@ -232,7 +232,7 @@ int32_t TrophyService::RegisterContext(int32_t context, int32_t handle, uint64_t
     found->registered = true;
     const TrophyStore& store = StoreOf(found->user);
     std::printf("Trophies: progress %d/%zu\n", UnlockedInSet(store), set_->trophies.size());
-    std::printf("[DEBUG_SAULO] Trophies: user %d registered, progress file trophy/%s/%s\n", found->user, np_comm_id_.c_str(),
+    std::printf("Trophies: user %d registered, progress file trophy/%s/%s\n", found->user, np_comm_id_.c_str(),
                 store.file().filename().string().c_str());
     return 0;
 }

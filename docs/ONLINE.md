@@ -1,7 +1,9 @@
 # Online play: The Pit of Agonies
 
-Sons of Sparta PC can turn the game's original two-player local Pit into an invitation-only online session. Both players
-need the same supported game build (`CUSA57767` 1.00 or 1.01), the same port build, and a copy of this port.
+Sons of Sparta PC can turn the game's original two-player local Pit into an invitation-only online session. The original
+game offers local co-op only; the port adds online co-op through an integrated Remote Play of that mode, **exclusively in
+The Pit of Agonies**. The story campaign has no online play. Both players need the same supported game build
+(`CUSA57767` 1.00 or 1.01), the same port build, and a copy of this port.
 
 The service is the existing Cloudflare Worker `sons-of-sparta-bug-report`; its report Durable Object is untouched. A
 second SQLite-backed Durable Object, `SOSLobby`, holds identities, friendships, presence and the private two-seat
@@ -430,6 +432,8 @@ Run these commands from the repository root to review the dry run and deploy man
 .\tools\worker.ps1 -DryRun
 .\tools\worker.ps1
 ```
+
+The Worker forwards the peer key of `match.endpoint`; without it every session ends with "The lobby service did not deliver a session key". The published Worker has it. The repository sources and the deployed bundle are identical apart from the `worker_build` label, so v0.2.0 needs no new deployment. The Bug Report flow of the v0.1.0, v0.1.1 and v0.1.2 clients keeps working on this Worker (the `legacy_worker` Worker tests replay it from the released sources).
 
 The dashboard at `/admin` shares one `SOS_DASHBOARD_TOKEN` session between Bugs and Dashboard. `/admin/multiplayer`
 opens the metrics tab. The additive migrations keep `ReportObject` at `v1` and add `SOSLobby` in `v2`.

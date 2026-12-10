@@ -126,7 +126,7 @@ void OnlinePage::Tick(LauncherSettings& settings, const std::string& build, doub
     if (on != was_on_) {
         was_on_ = on;
         tab_ = OnlineTab::kSettings;
-        std::printf("[DEBUG_SAULO] Online session opt-in=%d UDP port=%u\n", on, online::ConnectionTestPort(config.udp_port));
+        std::printf("Online session opt-in=%d UDP port=%u\n", on, online::ConnectionTestPort(config.udp_port));
     }
     online_on_ = on;
     client_.Update(on, config, "sons-of-sparta-pc", build, now);
@@ -136,7 +136,7 @@ void OnlinePage::Tick(LauncherSettings& settings, const std::string& build, doub
         if (on && client_.TestConnection()) {
             tested_config_ = config;
             const bool cleared = ClearConnectionTest(settings);
-            std::printf("[DEBUG_SAULO] Connection test invalidated: user requested another test%s\n",
+            std::printf("Connection test invalidated: user requested another test%s\n",
                         cleared ? "" : " (could not write settings)");
             if (!cleared) {
                 settings.Set(kConnectionTestPortKey, "0");
@@ -149,7 +149,7 @@ void OnlinePage::Tick(LauncherSettings& settings, const std::string& build, doub
     if (text != last_test_text_) {
         last_test_text_ = text;
         if (online::DecodeConnectionFacts(text, last_test_, last_test_at_)) {
-            std::printf("[DEBUG_SAULO] Connection test result loaded port=%u\n", last_test_.udp_port);
+            std::printf("Connection test result loaded port=%u\n", last_test_.udp_port);
         }
     }
     const char* reason = ConnectionTestInvalidation(settings, config);
@@ -158,9 +158,9 @@ void OnlinePage::Tick(LauncherSettings& settings, const std::string& build, doub
     if (diagnostic != last_test_diagnostic_) {
         last_test_diagnostic_ = diagnostic;
         if (!reason && on) {
-            std::printf("[DEBUG_SAULO] Connection test result reused port=%u\n", last_test_.udp_port);
+            std::printf("Connection test result reused port=%u\n", last_test_.udp_port);
         } else if (reason && !text.empty()) {
-            std::printf("[DEBUG_SAULO] Connection test result invalidated: %s\n", reason);
+            std::printf("Connection test result invalidated: %s\n", reason);
         }
     }
 }
@@ -190,7 +190,7 @@ void OnlinePage::RecordFinishedTest(LauncherSettings& settings) {
     const uint16_t port = state.test->facts.udp_port;
     const std::string result = online::EncodeConnectionFacts(state.test->facts, int64_t(std::time(nullptr)));
     if (RecordConnectionTest(settings, *tested_config_, port, result)) {
-        std::printf("[DEBUG_SAULO] Connection test result saved port=%u\n", port);
+        std::printf("Connection test result saved port=%u\n", port);
     } else {
         std::printf("Connection test: could not save that it finished\n");
     }

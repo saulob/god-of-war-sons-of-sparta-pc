@@ -12,13 +12,13 @@ echo "==> Mirroring repository to $mirror"
 mkdir -p "$mirror"
 rsync -a --checksum --no-times --delete \
     --exclude='.git/' \
-    --exclude='build/' \
-    --exclude='dist/' \
-    --exclude='game/' \
-    --exclude='user/' \
-    --exclude='cache/' \
-    --exclude='logs/' \
-    --exclude='.venv/' \
+    --exclude='/build/' \
+    --exclude='/dist/' \
+    --exclude='/game/' \
+    --exclude='/user/' \
+    --exclude='/cache/' \
+    --exclude='/logs/' \
+    --exclude='/.venv/' \
     "$src_repo/" "$mirror/"
 
 chmod +x "$mirror/tools/"*.sh "$mirror/packaging/linux/AppRun"

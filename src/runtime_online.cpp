@@ -900,7 +900,7 @@ void StartGuestStream(const sos::online::Snapshot& snapshot) {
     runtime_stream_guest_start(WireSession(snapshot), SendToHost, ReceiveStreamDatagram, nullptr);
     StartGuestInput(WireSession(snapshot));
     SetGuestPhase(SOS_ONLINE_GUEST_CONNECTING, Now() + kJoinPhaseSeconds);
-    std::printf("[DEBUG_SAULO] guest connected: the host's game stream starts seat=%d session=%08x\n", snapshot.seat, WireSession(snapshot));
+    std::printf("guest connected: the host's game stream starts seat=%d session=%08x\n", snapshot.seat, WireSession(snapshot));
 }
 
 void SyncGuestPhase(double now, const sos::online::Snapshot& snapshot) {
@@ -922,13 +922,13 @@ void SyncGuestPhase(double now, const sos::online::Snapshot& snapshot) {
             g_viewed_host = snapshot.room ? snapshot.room->seats[0].name : std::string("the host");
         }
         SetGuestPhase(SOS_ONLINE_GUEST_VIEWING, 0);
-        std::printf("[DEBUG_SAULO] guest sees the host's game\n");
+        std::printf("guest sees the host's game\n");
     } else if (phase != SOS_ONLINE_GUEST_VIEWING && now >= g_guest_deadline) {
         LeaveRoom("stream_timeout");
         ClearPendingJoin();
         SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
         Notice(guest ? "Could not show the host's game." : "Could not join The Pit session.");
-        std::printf("[DEBUG_SAULO] guest preparation ended reason=timeout seat=%d\n", snapshot.seat);
+        std::printf("guest preparation ended reason=timeout seat=%d\n", snapshot.seat);
     }
 }
 
@@ -1162,7 +1162,7 @@ void runtime_online_configure(const char *settings_file, const char *user_dir, c
     g_pending_invite.clear();
     SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
     if (!g_enabled) {
-        std::printf("[DEBUG_SAULO] Online runtime opt-in=0\n");
+        std::printf("Online runtime opt-in=0\n");
         return;
     }
     const std::filesystem::path join_file = std::filesystem::path(g_user_dir) / "online_join.ini";
@@ -1183,7 +1183,7 @@ void runtime_online_configure(const char *settings_file, const char *user_dir, c
         if (at > 0 && at <= now && now - at <= 600 && !g_pending_invite.empty()) {
             g_pending_deadline = Now() + 30.0;
             SetGuestPhase(SOS_ONLINE_GUEST_LEAVING, 0);
-            std::printf("[DEBUG_SAULO] pending invitation from launcher\n");
+            std::printf("pending invitation from launcher\n");
         } else {
             g_pending_invite.clear();
             std::filesystem::remove(join_file, join_ec);
@@ -1378,7 +1378,7 @@ int runtime_online_leave_session(void) {
     SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
     const bool left = LeaveRoom("overlay");
     ResetSync();
-    if (left || pending) std::printf("[DEBUG_SAULO] Pit session ended reason=local_leave\n");
+    if (left || pending) std::printf("Pit session ended reason=local_leave\n");
     return left || pending;
 }
 

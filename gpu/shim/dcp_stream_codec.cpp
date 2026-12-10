@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "dcp_stream_codec.h"
+#include "online/stream_protocol.h"
 
 #include <algorithm>
 #include <chrono>
@@ -607,6 +608,12 @@ bool Decoder::Decode(const uint8_t* data, size_t size, DecodedPicture& out, std:
     }
     const auto downloaded = Clock::now();
     impl.download_ms = Millis(decoded, downloaded);
+    constexpr int kMaxPicture = sos::online::stream::kMaxDimension;
+    if (picture->width <= 0 || picture->height <= 0 || picture->width > kMaxPicture || picture->height > kMaxPicture) {
+        av_frame_unref(picture);
+        if (why) *why = "picture size outside the stream limits";
+        return false;
+    }
     if (!impl.scaler || impl.scaled_width != picture->width || impl.scaled_height != picture->height ||
         impl.scaled_format != picture->format) {
         sws_freeContext(impl.scaler);

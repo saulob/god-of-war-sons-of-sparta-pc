@@ -191,8 +191,8 @@ void TestAcquiredImageLifetime() {
           "a SUBOPTIMAL acquire leaves the recreation pending while its image is still to be presented");
     const std::string presenter = Source("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp");
     const size_t acquire_at = presenter.find("acquired = swapchain.AcquireNextImage();");
-    const size_t present_at = presenter.find("presented = swapchain.Present();");
-    Check(acquire_at != std::string::npos && present_at > acquire_at, "the frame path acquires, then presents");
+    const size_t present_at = presenter.find("presented = swapchain.Present();", acquire_at);
+    Check(acquire_at != std::string::npos && present_at != std::string::npos, "the frame path acquires, then presents");
     const std::string between = presenter.substr(acquire_at, present_at - acquire_at);
     size_t recreates = 0;
     for (size_t at = between.find("Recreate"); at != std::string::npos; at = between.find("Recreate", at + 1)) {
@@ -200,8 +200,9 @@ void TestAcquiredImageLifetime() {
     }
     Check(recreates == 1 && between.find("if (!acquired) {") < between.find("RecreateSwapchain()"),
           "the only recreation between an acquire and its present is the retry after an acquire with no image");
-    Check(InOrder(presenter, "presented = swapchain.Present();", "if (presented) {") &&
-              InOrder(presenter, "if (presented) {", "} else {\n        RecreateSwapchain();"),
+    const std::string after_acquire = presenter.substr(acquire_at);
+    Check(InOrder(after_acquire, "presented = swapchain.Present();", "if (presented) {") &&
+              InOrder(after_acquire, "if (presented) {", "} else {\n        RecreateSwapchain();"),
           "the pending recreation is taken right after the present");
     const size_t loading = presenter.find("void Presenter::PresentLoadingFrame() {");
     const size_t loading_end = presenter.find("swapchain.AcquireNextImage()", loading);

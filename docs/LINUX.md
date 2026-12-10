@@ -2,14 +2,15 @@
 
 God of War: Sons of Sparta PC targets **Linux x86_64** with a minimum baseline of **Ubuntu 20.04 (`glibc 2.31`)** so the AppImage runs across Ubuntu 20.04+, modern desktop distributions, and SteamOS / Steam Deck.
 
-> **Runtime status (v0.1.2):** Experimental. Linux builds, headless tests, ELF/glibc checks, and AppImage extraction checks are verified automatically. v0.1.2 includes fixes based on reports from real Linux and Steam Deck systems, but runtime coverage is still more limited than on Windows.
+> **Runtime status (v0.2.0):** Experimental. Linux builds, headless tests, ELF/glibc checks, and AppImage extraction checks are verified automatically. The release includes fixes based on reports from real Linux and Steam Deck systems, but runtime coverage is still more limited than on Windows. Online co-op has not been played on Linux or Steam Deck (see [ONLINE.md](ONLINE.md)).
 
-For v0.1.2 the Release executable and every bundled library were inspected after packaging: the highest imported
-`GLIBC_` version is **2.30**, the highest `GLIBCXX_` version is **3.4.32** and the highest `CXXABI_` version is
-**1.3.13**. The bundled `libstdc++.so.6` exports `GLIBCXX_3.4.35` and `CXXABI_1.3.17`, so `AppRun` can use it on a
-host whose C++ runtime is older. The pinned AppImage type-2 runtime is static musl and imports no `GLIBC_` symbols.
-The AppImage was extracted headlessly and audited for game data, local paths, debug sections and markers; none were
-found.
+`tools/package-linux.sh` inspects the Release executable and every bundled library after packaging and refuses any
+imported `GLIBC_` version above **2.31**, the baseline. The highest `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions of
+each release are measured on its final AppImage and listed in that release's notes. The reference values of the previous release
+were `GLIBC_2.30`, `GLIBCXX_3.4.32` and `CXXABI_1.3.13`. The bundled `libstdc++.so.6` exports `GLIBCXX_3.4.35` and
+`CXXABI_1.3.17`, so `AppRun` can use it on a host whose C++ runtime is older. The pinned AppImage type-2 runtime is
+static musl and imports no `GLIBC_` symbols. The packaging step extracts the AppImage headlessly and audits it for game
+data, local paths, debug sections and markers.
 
 ## Toolchain & Dependencies
 
@@ -56,6 +57,11 @@ From a Linux checkout (or inside an Ubuntu 20.04 WSL build container):
 - **Classic Render Pass** is selected only for Intel Gen9/Gen9.5 Windows devices on the proprietary 101.x driver, where
   the driver crashes in `vkCmdBeginRendering`. Linux, Mesa ANV and other GPUs keep Dynamic Rendering; forcing the
   workaround there would not be parity.
+- **Online play** (Remote Play of The Pit's co-op) has the same protocol, launcher pages and shortcuts on both
+  platforms. Only the video back ends differ: Windows tries NVENC, AMF and Media Foundation hardware encoders and D3D11VA
+  decoding, Linux and Steam Deck try NVENC and VA-API; x264 and software decoding are the fallback on both. Without the
+  system's `libva.so.2` and `libva-drm.so.2` the AppImage streams with x264. Online play has not been played on Linux or
+  Steam Deck, nor between a Windows and a Linux PC; see [ONLINE.md](ONLINE.md#what-has-been-validated).
 - **Allow overlay programs** is a Windows process option. Linux runs the same launcher and runtime without it.
 - The **updater** uses the Windows updater helper on Windows and replaces the original AppImage on Linux.
 - The **installer** uses Windows long-path and reparse-point handling; Linux uses device IDs for same-filesystem

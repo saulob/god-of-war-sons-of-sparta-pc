@@ -73,6 +73,8 @@ Identity LoadOrCreateIdentity(const fs::path& user_dir) {
   }
   fs::create_directories(user_dir, ec);
   const fs::path temp = user_dir / (std::string(kIdentityFileName) + ".new" + RandomHex(3));
+  std::ofstream(temp, std::ios::binary | std::ios::trunc).close();
+  fs::permissions(temp, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
   {
     std::ofstream out(temp, std::ios::binary | std::ios::trunc);
     out << "; Online identity of this installation. Keep it private: anyone with this file can play as you.\n"

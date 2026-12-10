@@ -147,9 +147,13 @@ public:
       if (closed_) return false;
       int n;
       if (ssl_) {
-        n = Ssl().SSL_write(ssl_, p, int(size));
+        int e = 0;
+        {
+          std::lock_guard<std::mutex> ssl_lock(ssl_mutex_);
+          n = Ssl().SSL_write(ssl_, p, int(size));
+          if (n <= 0) e = Ssl().SSL_get_error(ssl_, n);
+        }
         if (n <= 0) {
-          const int e = Ssl().SSL_get_error(ssl_, n);
           if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE) return false;
           if (!Wait(e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, 10000)) return false;
           continue;
@@ -172,9 +176,14 @@ public:
     for (;;) {
       if (closed_) return false;
       if (ssl_) {
-        const int n = Ssl().SSL_read(ssl_, out, int(size));
+        int e = 0;
+        int n;
+        {
+          std::lock_guard<std::mutex> ssl_lock(ssl_mutex_);
+          n = Ssl().SSL_read(ssl_, out, int(size));
+          if (n <= 0) e = Ssl().SSL_get_error(ssl_, n);
+        }
         if (n > 0) return got = size_t(n), true;
-        const int e = Ssl().SSL_get_error(ssl_, n);
         if (e != SSL_ERROR_WANT_READ && e != SSL_ERROR_WANT_WRITE) return false;
         if (!Wait(e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, timeout_ms)) return false;
       } else {
@@ -265,6 +274,7 @@ public:
     const uint8_t normal_closure[2] = {0x03, 0xE8};
     const std::vector<uint8_t> frame = ws::ClientFrame(8, normal_closure, sizeof(normal_closure), mask);
     if (ssl_) {
+      std::lock_guard<std::mutex> ssl_lock(ssl_mutex_);
       Ssl().SSL_write(ssl_, frame.data(), int(frame.size()));
     } else {
       ::send(fd_, frame.data(), frame.size(), MSG_NOSIGNAL | MSG_DONTWAIT);
@@ -283,6 +293,7 @@ private:
   std::atomic<bool> closing_{false};
   std::atomic<bool> closed_{false};
   std::mutex send_mutex_;
+  std::mutex ssl_mutex_;
   std::vector<uint8_t> pending_;
 
   friend std::unique_ptr<WebSocket> WebSocket::connect(const std::string&, int, std::string*);

@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "online_settings.h"
+#include "save_integrity.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -285,6 +286,7 @@ bool LauncherSettings::WriteFile(const Values& changes) {
     std::vector<std::string> lines;
     if (std::filesystem::exists(file_, ec)) {
         std::ifstream in(file_, std::ios::binary);
+        if (!in) return false;
         std::string line;
         while (std::getline(in, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -328,13 +330,13 @@ bool LauncherSettings::WriteFile(const Values& changes) {
             lines[it->second] = key + " = " + value;
         }
     }
-    std::ofstream out(file_, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
+    std::string text;
     for (size_t i = 0; i < lines.size(); ++i) {
         if (drop[i]) continue;
-        out << lines[i] << '\n';
+        text += lines[i];
+        text += '\n';
     }
-    return bool(out);
+    return WriteFileAtomic(file_, std::vector<uint8_t>(text.begin(), text.end()));
 }
 
 std::string FrameRateLabel(int fps) {

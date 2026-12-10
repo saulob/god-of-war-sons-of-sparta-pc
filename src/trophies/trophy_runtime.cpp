@@ -165,7 +165,7 @@ int32_t trophy_runtime_toolkit_register(int32_t user) {
     std::lock_guard<std::mutex> guard(session.lock);
     int32_t context = 0;
     const int32_t status = EnsureContext(session, user, context);
-    std::printf("[DEBUG_SAULO] Trophies: toolkit register user=%d context=%d result=0x%08x\n", user, context,
+    std::printf("Trophies: toolkit register user=%d context=%d result=0x%08x\n", user, context,
                 static_cast<uint32_t>(status));
     return status;
 }
@@ -173,7 +173,7 @@ int32_t trophy_runtime_toolkit_register(int32_t user) {
 int32_t trophy_runtime_toolkit_unlock(int32_t user, int32_t trophy_id) {
     ToolkitSession& session = Toolkit();
     if (UnlockBlocked()) {
-        std::printf("[DEBUG_SAULO] Trophies: unlock refused while watching the host's game\n");
+        std::printf("Trophies: unlock refused while watching the host's game\n");
         return sos::trophies::err::kAbort;
     }
     std::lock_guard<std::mutex> guard(session.lock);
@@ -183,7 +183,7 @@ int32_t trophy_runtime_toolkit_unlock(int32_t user, int32_t trophy_id) {
         int32_t platinum = sos::trophies::kNoTrophy;
         status = Service().UnlockTrophy(context, session.handle, trophy_id, &platinum);
     }
-    std::printf("[DEBUG_SAULO] Trophies: toolkit unlock user=%d trophy=%d result=0x%08x\n", user, trophy_id,
+    std::printf("Trophies: toolkit unlock user=%d trophy=%d result=0x%08x\n", user, trophy_id,
                 static_cast<uint32_t>(status));
     return status;
 }

@@ -2,6 +2,7 @@ from pathlib import Path
 import json
 import os
 import re
+import subprocess
 import sys
 
 
@@ -207,10 +208,53 @@ def test_contract(profile):
     assert 'cmp -s "$root/recomplauncher.json" "$dir/recomplauncher.json"' in linux
     assert 'check_appdir "$extract_tmp/squashfs-root"' in linux
 
+UPDATER_TAGS = ("v0.1.0", "v0.1.1", "v0.1.2")
+
+
+def tagged(tag, relative):
+    result = subprocess.run(["git", "-C", str(ROOT), "show", f"{tag}:{relative}"], capture_output=True, text=True,
+                            encoding="utf-8")
+    return result.stdout if result.returncode == 0 else None
+
+
+def cpp_strings(source, array):
+    body = re.search(rf"{array}\[\] = \{{(.*?)\}};", source, re.S)
+    return re.findall(r'"([^"]*)"', body.group(1)) if body else []
+
+
+def legacy_refuses(source, entry):
+    names = set(cpp_strings(source, "kProtectedNames") + cpp_strings(source, "kProtectedFiles"))
+    path = entry.lower()
+    if any(segment in names for segment in path.split("/")):
+        return True
+    leaf = path.rsplit("/", 1)[-1]
+    return "." in leaf and leaf[leaf.rfind("."):] in cpp_strings(source, "kProtectedExtensions")
+
+
+def test_legacy_updaters():
+    version = re.search(r"project\(sons_of_sparta_pc VERSION ([0-9.]+)", read("CMakeLists.txt"))[1]
+    wrapper = f"SonsOfSpartaPC-v{version}-windows-x64"
+    others = [f"{wrapper}/{leaf}" for leaf in ("sons_of_sparta.exe", "SDL3.dll", "README.txt", "LICENSE.txt",
+                                                "licenses/THIRD-PARTY-LICENSES.txt")]
+    manifest = f"{wrapper}/recomplauncher.json"
+    for tag in UPDATER_TAGS:
+        paths, zip_source, controller = (tagged(tag, f) for f in (
+            "launcher/updater/update_paths.cpp", "launcher/updater/update_zip.cpp", "launcher/updater/update_controller.cpp"))
+        assert paths and zip_source and controller, f"{tag}: the shipped updater sources are not readable (git tag missing?)"
+        assert ".json" in cpp_strings(paths, "kProtectedExtensions"), tag
+        assert "recomplauncher" not in zip_source.lower() and "recomplauncher" not in paths.lower(), tag
+        assert legacy_refuses(paths, manifest), f"{tag}: the legacy updater would install the manifest ZIP"
+        for entry in others:
+            assert not legacy_refuses(paths, entry), f"{tag}: the legacy updater also refuses {entry}"
+        assert "ExtractZip(download_path, staging_path, limits, error)" in controller, tag
+    assert "IsManifestArchivePath(normalized)" in read("launcher/updater/update_zip.cpp")
+    assert "if (normalized_path == kReleaseManifest) return false;" in read("launcher/updater/update_paths.cpp")
+
 
 def main():
     profile = load_json(read("recomplauncher.json"))
     test_contract(profile)
+    test_legacy_updaters()
     schema_path = Path(os.environ.get("SOS_RECOMPLAUNCHER_SCHEMA",
                                      ROOT / "cache/recomplauncher/recomplauncher.schema.json"))
     if not schema_path.is_file():

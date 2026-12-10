@@ -312,7 +312,7 @@ void TestVersion() {
     const size_t at = cmake.find("project(sons_of_sparta_pc VERSION ");
     Check(at != std::string::npos, "project version is declared");
     const std::string declared = at == std::string::npos ? "" : cmake.substr(at + 34, 5);
-    Check(declared == "0.1.2", "project version is 0.1.2");
+    Check(declared == "0.2.0", "project version is 0.2.0");
     Check(std::string(SOS_PORT_VERSION) == declared, "launcher version comes from the project version");
     const std::string tagged = "v" + declared;
     const std::string packaged = ReadFile(kRoot / "packaging" / "README.txt");
@@ -323,8 +323,13 @@ void TestVersion() {
     Check(Contains(ReadFile(kRoot / "docs" / "LINUX.md"), "Runtime status (" + tagged + ")"), "LINUX.md names the project version");
     Check(Contains(ReadFile(kRoot / "docs" / "BUG_REPORT.md"), "The PC port version (`" + declared + "`)"),
           "BUG_REPORT.md names the project version");
-    Check(Contains(ReadFile(kRoot / "packaging" / "release-notes.md"), "## What's fixed in " + tagged),
-          "release notes describe the project version");
+    const std::string notes = ReadFile(kRoot / "packaging" / "release-notes.md");
+    Check(Contains(notes, "# God of War: Sons of Sparta PC v@VERSION@ - Exclusive Online Co-op, Leaderboards and Trophies") &&
+              Contains(notes, "## Release highlights") && Contains(notes, "| Report | Area / symptom | Status in v@VERSION@ |") &&
+              Contains(notes, "| Issue | Status in v@VERSION@ |"),
+          "release notes take the project version from the release run");
+    Check(Contains(ReadFile(kRoot / "docs" / ("release-" + declared + ".md")), "**Windows users upgrading from"),
+          "the manual upgrade warning of this version exists");
     Check(Contains(ReadFile(kRoot / ".recomp.json"), "Public native PC release " + tagged + ","),
           "recomp metadata names the project version");
     // "release over vX.Y.Z" names the previous release on purpose.
@@ -339,17 +344,15 @@ void TestVersion() {
     Check(Contains(ReadFile(kRoot / "launcher" / "CMakeLists.txt"), "SOS_PORT_VERSION=\"${PROJECT_VERSION}\""),
           "launcher and updater definition comes from the project version");
     Check(Contains(ReadFile(kRoot / "launcher" / "update_config.cpp"), "SOS_PORT_VERSION"), "updater reports the port version");
-    const std::string literal = "0.2.0";
-    for (const char* folder : {"launcher", "src", "assets", "packaging", "tests", "tools"}) {
+    for (const char* folder : {"launcher", "src", "assets", "tests", "tools"}) {
         for (const fs::path& path : SourceFiles(kRoot / folder)) {
             const std::string name = Relative(path);
             if (name.find("third_party/") != std::string::npos || name == "tests/launcher_tests.cpp") {
                 continue;
             }
-            Check(!Contains(ReadFile(path), literal), name + " has no 0.2.0");
+            Check(!Contains(ReadFile(path), declared), name + " does not repeat the project version");
         }
     }
-    Check(!Contains(cmake, literal), "CMakeLists.txt has no 0.2.0");
 }
 
 void TestApplicationIcon() {
@@ -477,6 +480,10 @@ void TestSettings() {
     Check(Contains(text, "display_mode = borderless") || Contains(text, "display_mode=borderless"), "display mode written");
     Check(Contains(text, "vsync = 0") || Contains(text, "vsync=0"), "booleans are written as 0/1");
     Check(Contains(text, "God of War: Sons of Sparta user settings"), "settings file header names the game");
+    size_t temporary_files = 0;
+    for (const auto& entry : fs::directory_iterator(file.parent_path()))
+        temporary_files += entry.path().filename().string().find(".tmp") != std::string::npos ? 1 : 0;
+    Check(temporary_files == 0, "saving settings leaves no temporary file beside the settings file");
     {
         std::ofstream(file, std::ios::app) << "custom_line = keep\n# a comment\n";
     }

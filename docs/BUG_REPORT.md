@@ -4,7 +4,9 @@ God of War: Sons of Sparta PC sends problem reports from the launcher's **Bug Re
 Sons Cloudflare Worker at `wss://sons-of-sparta-bug-report.saulobenigno.workers.dev/ws`. A clean installation
 works without any endpoint configuration. The protocol, validation, privacy model, report store, receipts,
 player test feedback and private dashboard are adapted from the Dragon's Crown Pro port's incident reporting
-system. No multiplayer account, lobby, friends list or online gameplay is involved.
+system. Sending a report needs no account and attaches no Online play identity, friends list or lobby state. The same
+Worker also hosts the Online play lobby and the Leaderboards (see [ONLINE.md](ONLINE.md)); reports and lobby use
+separate objects and separate endpoints.
 
 ## Production endpoint
 
@@ -30,7 +32,7 @@ The player writes a description (10 to 500 characters) and chooses one recent lo
 | Field | Source |
 |---|---|
 | `description` | What the player wrote, trimmed and scrubbed |
-| `launcher_version` | The PC port version (`0.1.2`) |
+| `launcher_version` | The PC port version (`0.2.0`) |
 | `game_build`, `game_version`, `cusa` | The installed game build (`CUSA57767` 1.00 or 1.01) |
 | `operating_system` | Windows version or Linux distribution |
 | `log_file` | The selected `sons_of_sparta_NNN.log` |

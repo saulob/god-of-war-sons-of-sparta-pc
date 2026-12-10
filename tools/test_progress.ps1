@@ -269,7 +269,9 @@ Equal $names.Count (@($names | Select-Object -Unique)).Count 'runner group names
 Check ($names -contains 'progress-reporter') 'progress tests are registered in the runner'
 Check ($names -contains 'build-parity' -and $names -contains 'build-parity-selftest') 'build parity is registered in the runner'
 Equal $groups.Count ([regex]::Matches($runner, "(?m)^    @\{ Name = ")).Count 'every group declares build-specific or shared host scope'
-Check ($names[0] -eq 'build-parity') 'build parity runs first'
+$leading = @('temp-dirs', 'recomplauncher-prepare', 'recomplauncher-updater', 'recomplauncher-manifest')
+Equal ($names[0..($leading.Count - 1)] -join ',') ($leading -join ',') 'the temporary directory guard and the RecompLauncher groups run first'
+Check ($names[$leading.Count] -eq 'build-parity') 'build parity runs right after them, before every other group'
 
 # Spinner
 foreach ($case in @(@(0, '|'), @(1, '/'), @(2, '-'), @(3, '\'), @(4, '|'), @(7, '\'), @(1000001, '/'), @(-1, '\'))) {

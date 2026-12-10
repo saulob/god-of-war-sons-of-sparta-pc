@@ -181,10 +181,10 @@ if ($failures.Count -eq 0 -and $packaging -and (Test-Path -LiteralPath $notesTem
     } else {
         "VirusTotal: PENDING`n`nNot every file below has been checked with VirusTotal yet. Do not publish these notes until each row links its scan`n`n$caveat"
     }
-    $manualUpgrade = if ($version -eq '0.1.3') {
-        $warning = @(Get-Content -LiteralPath (Join-Path $root 'docs\release-0.1.3.md') -Encoding UTF8 |
-                     Where-Object { $_.StartsWith('> **Windows users upgrading') })
-        if ($warning.Count -ne 1) { Stop-Tool 'Missing the 0.1.3 manual upgrade warning' }
+    $upgradeDoc = Join-Path $root "docs\release-$version.md"
+    $manualUpgrade = if (Test-Path -LiteralPath $upgradeDoc -PathType Leaf) {
+        $warning = @(Get-Content -LiteralPath $upgradeDoc -Encoding UTF8 | Where-Object { $_.StartsWith('> **Windows users upgrading') })
+        if ($warning.Count -ne 1) { Stop-Tool "docs\release-$version.md must hold exactly one manual upgrade warning" }
         $warning[0]
     } else { '' }
     $notes = (Get-Content -LiteralPath $notesTemplate -Raw -Encoding UTF8) `

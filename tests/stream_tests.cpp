@@ -319,6 +319,16 @@ static void TestPendingBound() {
     Check(receiver.TakeReady().size() == 1, "the receiver recovers after a flood of partial frames");
 }
 
+static void TestOldestFrameArrivesWhenPendingIsFull() {
+    stream::VideoReassembler receiver(9);
+    Feed(receiver, Unit(1, true, 4000), 0.0);
+    receiver.TakeReady();
+    for (uint32_t frame = 12; frame < 12 + stream::kMaxPendingFrames; ++frame) Feed(receiver, Unit(frame, false, 5000), 0.0, {0, 1});
+    Feed(receiver, Unit(10, false, 5000), 0.0, {0, 1});
+    Feed(receiver, Unit(40, true, 4000), 0.0);
+    Check(receiver.TakeReady().size() == 1, "an older frame arriving while the pending list is full is dropped, not read after erase");
+}
+
 static void TestReadyBound() {
     stream::VideoReassembler receiver(9);
     Feed(receiver, Unit(1, true, 1000), 0.0);
@@ -1293,6 +1303,7 @@ int main() {
     TestWholeFrameLoss();
     TestAssemblyTimeout();
     TestPendingBound();
+    TestOldestFrameArrivesWhenPendingIsFull();
     TestReadyBound();
     TestStreamAndSessionChanges();
     TestPlayoutSynchronisation();

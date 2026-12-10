@@ -126,7 +126,7 @@ static int32_t trophy_request_user(const unsigned char *request, int32_t *user) 
     if (asked<0) *user=fallback;
     else if (runtime_user_player(asked)) *user=asked;
     else {
-        printf("[DEBUG_SAULO] Trophies: toolkit request for user %d, who is not logged in, refused\n",asked);
+        printf("Trophies: toolkit request for user %d, who is not logged in, refused\n",asked);
         return asked>=LOCAL_USER_FIRST && asked<=LOCAL_USER_LAST ? NP_TROPHY_ERROR_USER_NOT_LOGGED_IN : NP_TROPHY_ERROR_INVALID_USER_ID;
     }
     return 0;

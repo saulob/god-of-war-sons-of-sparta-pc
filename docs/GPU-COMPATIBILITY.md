@@ -75,10 +75,13 @@ is selected before the first Vulkan command of the pass.
 Both reports ran 0.1.2. In that version a classic pass that used only the depth or only the stencil
 aspect of a combined depth/stencil image declared the other aspect `DONT_CARE`, so the driver was
 free to discard stencil masks after a depth-only pass and depth after a stencil-only pass. The
-current renderer stores and loads the inactive aspect. The current renderer also decodes
-`B10G11R11` vertex attributes in the shader when the device cannot fetch that format, as these
-drivers report. Neither report has been re-run on the current renderer, so the link between these
-defects and each symptom (text, platforms, scenery, map) is not proven yet.
+v0.2.0 renderer stores and loads the inactive aspect. It also decodes `B10G11R11` vertex attributes
+in the shader when the device cannot fetch that format, as these drivers report, and returns the
+provoking vertex for a flat attribute read through `V_INTERP_MOV_F32 P0` on every interpolation
+route. Neither reporter has run v0.2.0 on the affected hardware, so the link between these defects
+and each symptom (text, platforms, scenery, map) is not proven. The headless offscreen tests
+(`intel-gen9-render` group) and a manual run of the game under the emulated profile below passed;
+they exercise the capability path, not the Intel driver.
 
 ## Emulating the legacy Intel profile
 
@@ -118,8 +121,9 @@ dynamic rendering. That is a diagnostic signal, not a silent fallback.
 
 ## Known limitations
 
-- The HD Graphics 530 workaround has not been validated on real HD Graphics 530 hardware. The
-  next release needs a Bug Report or a manual run from the reporter.
+- Neither the Classic Render Pass workaround nor the v0.2.0 depth/stencil, format and interpolation
+  changes have been validated on real HD Graphics 530 or UHD 630 hardware (issues #2 and #9). A Bug
+  Report or a manual run from an affected system is still needed.
 - The driver branch match is intentionally limited to Gen9/Gen9.5 Windows Intel devices. A newer
   driver for those devices is still covered by the branch match; a different Intel architecture is
   not.

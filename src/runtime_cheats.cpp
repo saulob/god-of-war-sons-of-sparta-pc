@@ -96,6 +96,7 @@ std::atomic<bool> used{false};
 std::atomic<void (*)(int)> activity_sink{nullptr};
 std::atomic<bool> any_available{false};
 std::atomic<bool> online_locked{false};
+std::atomic<bool> settings_configured{false};  // the settings file asked for cheats, also while Online Play clears them
 
 constexpr UnitId UnitOf(Toggle toggle) {
     switch (toggle) {
@@ -1199,7 +1200,7 @@ void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatB
         }
         for (int s = 0; !why && s < spec.site_count; ++s) {
             const int site = spec.sites[s];
-            uint8_t* stub = stubs + size_t(site) * SOS_CHEAT_STUB_SIZE;
+            uint8_t* stub = stubs ? stubs + size_t(site) * SOS_CHEAT_STUB_SIZE : nullptr;
             if (!sos_cheat_site_verify(image, size, build, site, &why)) {
                 break;
             }
@@ -1248,13 +1249,15 @@ void runtime_cheats_start_text(const char* settings_text) {
     for (Unit& unit : units) {
         unit.pending = false;
     }
+    const Saved parsed = ParseSaved(settings_text ? settings_text : "");
+    settings_configured.store(!(parsed == Saved{}), std::memory_order_relaxed);
     if (online_locked.load(std::memory_order_relaxed)) {
         saved = Saved{};
         session.Reset();
         std::printf("Cheats: disabled for Online Play\n");
         return;
     }
-    saved = ParseSaved(settings_text ? settings_text : "");
+    saved = parsed;
     session.Reset();
     for (const ToggleInfo& info : kToggles) {
         const bool on = session.Effective(info.toggle, saved);
@@ -1399,6 +1402,7 @@ int runtime_cheats_gameplay_active(void) {
 }
 
 int runtime_cheats_configured(void) {
+    if (settings_configured.load(std::memory_order_relaxed)) return 1;
     for (size_t toggle = 0; toggle < kToggleCount; ++toggle) {
         if (runtime_cheat_saved_toggle(int(toggle))) return 1;
     }

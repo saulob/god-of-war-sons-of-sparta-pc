@@ -155,7 +155,7 @@ void Poll() {
         ++serial;
         icon_pending = true;
         ReadIconImage(current.icon, pending_icon);
-        std::printf("[DEBUG_SAULO] Trophies: notification id=%d grade=%d sound=%d\n", current.id, int(current.grade),
+        std::printf("Trophies: notification id=%d grade=%d sound=%d\n", current.id, int(current.grade),
                     settings.sound ? 1 : 0);
         if (settings.sound) {
             const float gain = notice::VolumeGain(settings);
