@@ -131,6 +131,8 @@ THREAD_LOCALS = {
     "gpu/shim/dcp_write_log.cpp": ["static thread_local const std::uint32_t tid"],
     # The crash trace caches each thread's OS id; a trivially destructible integer, nothing to tear down.
     "gpu/shim/common/gpu_trace.cpp": ["static thread_local const u32 tid"],
+    # The paced frame's previous submit time; trivially destructible.
+    "src/local_game.h": ["thread_local std::chrono::steady_clock::time_point previous"],
 }
 
 
@@ -176,7 +178,8 @@ def shutdown_checks(tree):
     window = tree[DCPGPU]
     thread = function_body(window, "g_window_thread = std::thread(")
     results.append(("closing the window ends the process on the window thread: log finalised and flushed, then _Exit(0)",
-                    in_order(thread, "while (window->PollEvents())", "runtime_log_mark_clean_exit();", "runtime_log_finalize();",
+                    in_order(thread, "while (window->PollEvents())", "runtime_online_leave();", "runtime_log_mark_clean_exit();",
+                             "runtime_log_finalize();",
                              "runtime_log_flush();", "std::_Exit(0);")))
     destroys = [path for path, raw in scanned.items() if path.startswith("gpu/") and re.search(
         r"\bdelete\s+(?:g_)?window\b|(?:unique|shared)_ptr<\s*(?:Frontend::)?WindowSDL|make_(?:unique|shared)<\s*(?:Frontend::)?WindowSDL", raw)]

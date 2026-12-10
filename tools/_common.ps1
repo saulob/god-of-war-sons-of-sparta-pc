@@ -6,43 +6,147 @@ $script:RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $script:ProjectSlug = 'sons_of_sparta'
 $script:BuildLog = $null
 
-function Get-SosTestTempBase {
-    $base = Get-Item -LiteralPath ([IO.Path]::GetTempPath())
-    for ($dir = $base; $null -ne $dir; $dir = $dir.Parent) {
-        if (($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $dir.Name -in @('.git', '.claude')) {
-            throw "unsafe test temp directory: $($dir.FullName)"
+# 8.3 short names (TMP is often E:\CLAUDE~1) are not matched by .NET directory enumeration.
+function Get-SosLongPath([string]$Path) {
+    if ($PSVersionTable.PSVersion.Major -ge 6 -and -not $IsWindows) { return $Path }
+    if (-not ('SosLongPath' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SosLongPath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetLongPathNameW(string shortPath, StringBuilder longPath, uint size);
+    public static string Expand(string path) {
+        var buffer = new StringBuilder(32768);
+        uint length = GetLongPathNameW(path, buffer, (uint)buffer.Capacity);
+        return length == 0 || length >= buffer.Capacity ? null : buffer.ToString();
+    }
+}
+'@
+    }
+    $long = [SosLongPath]::Expand($Path)
+    if (-not $long) { throw "cannot resolve the long form of $Path" }
+    return $long
+}
+
+# The canonical directory of an existing absolute path: every segment resolved from the drive root (long names, real
+# case), refusing ".", "..", .git, .claude, wildcards and reparse points anywhere on the way.
+function Get-SosCanonicalDirectory([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathRooted($Path) -or
+        $Path -match '(^|[\\/])(\.{1,2}|\.git|\.claude)([\\/]|$)') {
+        throw "unsafe test directory path: '$Path'"
+    }
+    $absolute = [IO.Path]::GetFullPath($Path)
+    if ($absolute.Contains('~')) { $absolute = Get-SosLongPath $absolute }
+    $anchor = [IO.Path]::GetPathRoot($absolute)
+    $item = Get-Item -Force -LiteralPath $anchor -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "reparse point in test directory path: $anchor" }
+    foreach ($part in ($absolute.Substring($anchor.Length).TrimEnd('\', '/') -split '[\\/]')) {
+        if (-not $part) { continue }
+        if ($part -match '[*?]|[. ]$') { throw "unsafe test directory path segment: $part" }
+        $children = @($item.GetDirectories($part))
+        if ($children.Count -ne 1) { throw "cannot resolve test directory: $Path" }
+        $item = $children[0]
+        if ($item.Name -in '.git', '.claude' -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "unsafe test directory entry: $($item.FullName)"
         }
     }
-    if ($base.FullName.TrimEnd('\').StartsWith($script:RepoRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or
-        $base.FullName.TrimEnd('\') -eq $script:RepoRoot.TrimEnd('\')) {
-        throw 'the test temp directory is inside the repository'
-    }
-    return $base.FullName
+    return $item
 }
+
+function Test-SosRepositoryOverlap([string]$Path) {
+    $repo = $script:RepoRoot.TrimEnd('\') + '\'
+    $dir = $Path.TrimEnd('\') + '\'
+    return $dir.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase) -or $repo.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-SosTestTempBase {
+    $base = (Get-SosCanonicalDirectory ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
+    if ((Test-SosRepositoryOverlap $base) -or $null -eq [IO.Path]::GetDirectoryName($base)) {
+        throw "unsafe test temp directory: $base"
+    }
+    return $base
+}
+
+# Each directory remembers the canonical base it was created in. Cleanup checks against that captured base, never
+# against TMP/TEMP at cleanup time, which a test may have redirected or restored in between.
+$script:SosTestDirectories = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
 
 function New-SosTestDirectory([string]$Name) {
     if ($Name -notmatch '^[a-z0-9_]+$') { throw 'invalid test directory name' }
     $base = Get-SosTestTempBase
     $path = Join-Path $base ("sos_${Name}_test_" + [guid]::NewGuid().ToString('N'))
-    return (New-Item -ItemType Directory -Path $path).FullName
+    $created = New-Item -ItemType Directory -Path $path -ErrorAction Stop
+    $canonical = (Get-SosCanonicalDirectory $created.FullName).FullName
+    $script:SosTestDirectories[$canonical] = $base
+    return $canonical
 }
 
-function Remove-SosTestDirectory([string]$Path) {
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not [IO.Path]::IsPathRooted($Path)) { throw 'invalid test directory path' }
-    $base = Get-SosTestTempBase
-    $dir = Get-Item -LiteralPath (Resolve-Path -LiteralPath $Path).ProviderPath
-    if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $null -eq $dir.Parent -or $dir.Parent.FullName.TrimEnd('\') -ne $base.TrimEnd('\') -or
-        $dir.Name -notmatch '^sos_[a-z0-9_]+_test_[0-9a-f]{32}$' -or
-        ($script:RepoRoot.TrimEnd('\') + '\').StartsWith($dir.FullName.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+function Remove-SosTestDirectory([string]$Path, [switch]$AllowSubdirectories) {
+    $dir = Get-SosCanonicalDirectory $Path
+    $base = $null
+    if (-not $script:SosTestDirectories.TryGetValue($dir.FullName, [ref]$base)) {
+        throw "refusing to remove a directory this run did not create: $Path"
+    }
+    if ($dir -isnot [IO.DirectoryInfo] -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $null -eq $dir.Parent -or $dir.Parent.FullName.TrimEnd('\') -ne $base -or
+        $dir.Name -notmatch '^sos_[a-z0-9_]+_test_[0-9a-f]{32}$' -or (Test-SosRepositoryOverlap $dir.FullName)) {
         throw "refusing to remove test directory: $Path"
     }
-    $files = @(Get-ChildItem -LiteralPath $dir.FullName -Force)
-    if ($files | Where-Object { $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }) {
-        throw "unexpected contents in test directory: $Path"
+    $dirs = [Collections.Generic.List[string]]::new()
+    $files = [Collections.Generic.List[string]]::new()
+    $dirs.Add($dir.FullName)
+    for ($i = 0; $i -lt $dirs.Count; ++$i) {
+        foreach ($entry in Get-ChildItem -LiteralPath $dirs[$i] -Force) {
+            if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $entry.Name -in @('.git', '.claude') -or
+                ($entry.PSIsContainer -and -not $AllowSubdirectories)) {
+                throw "unexpected contents in test directory: $($entry.FullName)"
+            }
+            if ($entry.PSIsContainer) { $dirs.Add($entry.FullName) } else { $files.Add($entry.FullName) }
+        }
     }
-    foreach ($file in $files) { Remove-Item -LiteralPath $file.FullName }
-    [IO.Directory]::Delete($dir.FullName)
+    foreach ($file in $files) { Remove-Item -LiteralPath $file }
+    for ($i = $dirs.Count - 1; $i -ge 0; --$i) { [IO.Directory]::Delete($dirs[$i]) }
+    [void]$script:SosTestDirectories.Remove($dir.FullName)
+}
+
+# Runs $Body with TMP and TEMP pointing at a fresh owned directory. Both paths are captured before the redirection, the
+# variables are restored before cleanup, and anything a test left behind stops the run instead of being deleted.
+function Invoke-SosIsolatedTemp([string]$Name, [scriptblock]$Body) {
+    $owned = New-SosTestDirectory $Name
+    $savedTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+    $savedTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+    try {
+        [Environment]::SetEnvironmentVariable('TMP', $owned, 'Process')
+        [Environment]::SetEnvironmentVariable('TEMP', $owned, 'Process')
+        & $Body $owned
+    } finally {
+        [Environment]::SetEnvironmentVariable('TMP', $savedTmp, 'Process')
+        [Environment]::SetEnvironmentVariable('TEMP', $savedTemp, 'Process')
+        $residue = @(Get-ChildItem -LiteralPath $owned -Force | ForEach-Object FullName)
+        if ($residue.Count) { throw "test residue left in ${owned}: $($residue -join ', ')" }
+        Remove-SosTestDirectory $owned
+    }
+}
+
+# Runs $Body with TMP and TEMP pointing at a new folder inside the owned test directory $Owner, so whatever a test program
+# leaves in its temp folder (a crash, an uncaught exception) is removed with the owner. Both variables are restored first.
+function Invoke-SosScratchTemp([string]$Owner, [scriptblock]$Body) {
+    $owner = (Get-SosCanonicalDirectory $Owner).FullName
+    if (-not $script:SosTestDirectories.ContainsKey($owner)) { throw "not a test directory of this run: $Owner" }
+    $scratch = Join-Path $owner ('scratch_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $scratch | Out-Null
+    $savedTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+    $savedTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+    try {
+        [Environment]::SetEnvironmentVariable('TMP', $scratch, 'Process')
+        [Environment]::SetEnvironmentVariable('TEMP', $scratch, 'Process')
+        & $Body $scratch
+    } finally {
+        [Environment]::SetEnvironmentVariable('TMP', $savedTmp, 'Process')
+        [Environment]::SetEnvironmentVariable('TEMP', $savedTemp, 'Process')
+    }
 }
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan; Write-BuildLogLine "==> $Text" }
@@ -447,8 +551,8 @@ function Sync-GpuDependencies {
     }
 }
 
-# FFmpeg for AvPlayer is built from gpu\ffmpeg.txt by tools\build-ffmpeg.sh (LGPL, the game's codecs only), never taken
-# from MSYS2, whose GPL-3.0-or-later build cannot ship with this GPL-2.0-only program.
+# FFmpeg is built from gpu\ffmpeg.txt by tools\build-ffmpeg.sh with the licence it pins, never taken from MSYS2, whose
+# GPL-3.0-or-later build cannot ship with this GPL-2.0-only program.
 function Read-FFmpegPin {
     $pin = @{}
     foreach ($line in Get-Content -LiteralPath (Join-Path $script:RepoRoot 'gpu\ffmpeg.txt')) {
@@ -456,7 +560,7 @@ function Read-FFmpegPin {
         $key, $value = $line -split '\s+', 2
         $pin[$key] = $value
     }
-    foreach ($key in 'version', 'url', 'sha256', 'configure') { if (-not $pin[$key]) { throw "gpu\ffmpeg.txt has no $key" } }
+    foreach ($key in 'version', 'url', 'sha256', 'license', 'configure') { if (-not $pin[$key]) { throw "gpu\ffmpeg.txt has no $key" } }
     return $pin
 }
 
@@ -485,16 +589,16 @@ function Sync-FFmpeg {
     return $prefix
 }
 
-# An FFmpeg DLL is the LGPL build: its licence string says so and its configuration has no --enable-gpl.
-function Test-LgplFFmpegDll([string]$Path) {
+# An FFmpeg DLL is the pinned build: it carries the licence gpu\ffmpeg.txt names, never a version 3 licence.
+function Test-PinnedFFmpegDll([string]$Path) {
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Path))
-    return $text.Contains('LGPL version 2.1 or later') -and -not $text.Contains('--enable-gpl')
+    return $text.Contains((Read-FFmpegPin).license) -and -not $text.Contains('version 3 or later')
 }
 
 # The FFmpeg DLLs sit beside the loader, as in a release; the build installs them from the pinned prefix.
 function Install-FFmpegRuntime([string]$Prefix, [string]$Directory) {
     foreach ($dll in Get-ChildItem -LiteralPath (Join-Path $Prefix 'bin') -Filter '*.dll' -File) {
-        if (-not (Test-LgplFFmpegDll $dll.FullName)) { Stop-Tool "$($dll.Name) is not the LGPL FFmpeg of gpu\ffmpeg.txt" }
+        if (-not (Test-PinnedFFmpegDll $dll.FullName)) { Stop-Tool "$($dll.Name) is not the FFmpeg of gpu\ffmpeg.txt" }
         $target = Join-Path $Directory $dll.Name
         if (-not (Test-Path -LiteralPath $target) -or (Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $dll.FullName).Hash) {
             Copy-Item -LiteralPath $dll.FullName -Destination $target -Force
@@ -502,5 +606,76 @@ function Install-FFmpegRuntime([string]$Prefix, [string]$Directory) {
     }
 }
 
+function Get-PeImports([string]$Objdump, [string]$Path) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $lines = & $Objdump -p $Path 2>$null } finally { $ErrorActionPreference = $prev }
+    if ($LASTEXITCODE -ne 0) { Stop-Tool "llvm-objdump -p failed on $Path" }
+    $imports = New-Object System.Collections.Generic.List[string]
+    foreach ($line in $lines) {
+        if ($line -match '^\s*DLL Name:\s*(\S+)') { $imports.Add($Matches[1]) }
+    }
+    return @($imports | Sort-Object -Unique)
+}
+
+function Test-WindowsSystemDll([string]$Name) {
+    $lower = $Name.ToLowerInvariant()
+    if ($lower -match '^(api-ms-win-|ext-ms-win-)') { return $true }
+    $sys = @(
+        'advapi32.dll', 'avrt.dll', 'bcrypt.dll', 'cfgmgr32.dll', 'comctl32.dll', 'comdlg32.dll',
+        'crypt32.dll', 'd3d11.dll', 'd3d12.dll', 'dbghelp.dll', 'dinput8.dll', 'dwmapi.dll',
+        'dwrite.dll', 'dxgi.dll', 'gdi32.dll', 'hid.dll', 'imm32.dll', 'iphlpapi.dll', 'kernel32.dll',
+        'kernelbase.dll', 'mmdevapi.dll', 'msvcrt.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll',
+        'opengl32.dll', 'powrprof.dll', 'propsys.dll', 'psapi.dll', 'rpcrt4.dll', 'secur32.dll',
+        'setupapi.dll', 'shell32.dll', 'shlwapi.dll', 'ucrtbase.dll', 'user32.dll', 'userenv.dll',
+        'usp10.dll', 'uxtheme.dll', 'version.dll', 'vulkan-1.dll', 'winhttp.dll', 'winmm.dll', 'ws2_32.dll',
+        'xinput1_4.dll', 'xinput9_1_0.dll', 'api-ms-win-core-synch-l1-2-0.dll', 'synchronization.dll'
+    )
+    return $sys -contains $lower
+}
+
+
+function Test-FFmpegDllName([string]$Name) {
+    return $Name -match '^(avcodec|avformat|avutil|swresample|swscale|avfilter|avdevice)-\d+\.dll$'
+}
+
+# The pinned FFmpeg imports Windows system DLLs and its own libraries only: x264 is static inside avcodec.
+function Get-FFmpegImportProblems([hashtable]$ImportsByDll) {
+    $problems = New-Object System.Collections.Generic.List[string]
+    foreach ($name in @($ImportsByDll.Keys | Sort-Object)) {
+        foreach ($import in $ImportsByDll[$name]) {
+            if ((Test-WindowsSystemDll $import) -or (Test-FFmpegDllName $import)) { continue }
+            $problems.Add("FFmpeg DLL $name imports $import, which the pinned build (static x264, no autodetected libraries) does not use")
+        }
+    }
+    return $problems
+}
+
+function Get-FFmpegFolderImportProblems([string]$Objdump, [string]$Folder) {
+    $imports = @{}
+    foreach ($dll in @(Get-ChildItem -LiteralPath $Folder -Filter '*.dll' -File | Where-Object { Test-FFmpegDllName $_.Name })) {
+        $imports[$dll.Name] = @(Get-PeImports $Objdump $dll.FullName)
+    }
+    if ($imports.Count -eq 0) { return @("No FFmpeg DLL in $Folder") }
+    return Get-FFmpegImportProblems $imports
+}
+
+# Every component built into the FFmpeg DLLs ships its notice beside them.
+function Get-FFmpegLicenseProblems([string]$LicenseFolder) {
+    $pin = Read-FFmpegPin
+    $required = @('BUILD.txt', 'LICENSE.md', 'COPYING.LGPLv2.1')
+    if ($pin.license -like 'GPL*') { $required += 'COPYING.GPLv2' }
+    if ($pin.configure -match '--enable-libx264') { $required += 'x264-COPYING.txt' }
+    if ($pin.configure -match '--enable-ffnvcodec') { $required += 'nv-codec-headers.txt' }
+    if ($pin.windows -match '--enable-amf') { $required += 'AMF-headers.txt' }
+    $problems = New-Object System.Collections.Generic.List[string]
+    foreach ($name in $required) {
+        $file = Join-Path $LicenseFolder $name
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+            $problems.Add("Missing FFmpeg notice: licenses/ffmpeg/$name")
+        }
+    }
+    return $problems
+}
 # The local evidence of the supported builds (boot images, game folders) and its summary.
 . (Join-Path $PSScriptRoot '_evidence.ps1')

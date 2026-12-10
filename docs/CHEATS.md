@@ -51,8 +51,9 @@ settings file, and the next game starts with no overrides.
 
 The run log has one line when the session starts, `Cheats: off` or `Cheats: active God Mode, Damage Multiplier 2x`, one line
 per menu change (`Cheats: Jump Height 4x (this session)`), and `Cheats: used this session` the first time a cheat really
-turns On or an item is added. That flag (`runtime_cheats_used`) never goes back to false in the process; nothing uses it yet
-and trophies are not blocked.
+turns On or an item is added. That flag (`runtime_cheats_used`) never goes back to false in the process. Trophies are not
+blocked; cheat use keeps Pit runs and new trophy unlocks off the Leaderboards and marks the progression that benefited
+(docs/ONLINE.md, Save integrity).
 
 ## Architecture
 
@@ -108,7 +109,9 @@ Nothing from the PS5 port's offsets was reused: the PS4 builds have a different 
 | God Mode HP | `Vitals::OffsetHp(float)` | `0x477f226` | `0x47836c6` | `vaddss xmm2, xmm0, [rbx+0x40]` (where every path adds the change) | player: HP = max, grey 0, a negative change 0 |
 | God Mode grey | `Vitals::OffsetGreyHp(float)` | `0x477f8d7` | `0x4783d77` | `vaddss xmm0, xmm0, [rbx+0x44]` | player: HP = max, grey 0, a positive grey change 0 |
 | Spirit | `SpartanSpirit::OffsetSpartanSpirit(float, bool)` | `0x4773e15` | `0x47782b5` | `vaddss xmm0, xmm1, [rbx+0x20]` | player: current = max, a loss 0 |
-| Magic | `ManaState::OffsetMana(float, bool)` | `0x476327a` | `0x476771a` | `vmovss [rbx+0x28], xmm0` (the store of the new value) | player: the stored value is the maximum |
+| Magic | `ManaState::OffsetMana(float, bool)` | `0x476327a` | `0x476771a` | `vmovss [rbx+0x28], xmm0` | keep current player mana on a loss |
+| Magic | `EventModule_AffectMana::AffectMana` | `0x47fc290` | `0x48025c0` | `vmovss [r15+0x28], xmm0` | keep current player mana on a loss |
+| Magic | `TickModule_OffsetManaPerSec::Tick` | `0x4a66bc4` | `0x4a6d3f4` | `vaddss xmm0, xmm0, [rbx+0x28]` | cancel negative player mana deltas |
 | Damage | `EventModule_Damage::ApplyModule` | `0x4805e1a` | `0x480c14a` | `vmovss xmm0, [r13+0x10]` on the private cloned `DamageConfig` | scales the cloned config's damage before `TakeDamage`; no shared config mutation, no host frame during damage/death |
 | Movement | `PlayerMovement::TickPseudoPhysics` | `0x490aca6` | `0x49114d6` | `call GetSlopeAlignedVersionOfMovementDelta` with `deltaFromMovementInputsThisFrame` | the player's input delta times 2 |
 | Jump | `MoveStateJump.<DelayStartJumping>d__27::MoveNext` | `0x48feea3` | `0x49056d3` | the instruction after `call GetJumpAngleAsForwardDirectionVector` (no branch reaches it) | the player's upward direction times sqrt(factor) |
@@ -133,8 +136,9 @@ clamps HP to its maximum after. A grey-health increase becomes 0. Only a `Vitals
 **Infinite Spartan Spirit**: at `OffsetSpartanSpirit`'s add, the player's meter is set to its maximum and a loss becomes 0;
 a gain still goes through (and the game clamps it).
 
-**Infinite Magic**: the value `OffsetMana` stores becomes the player's maximum, so a cost takes nothing and a gain leaves it
-full.
+**Infinite Magic**: protects the current balance from spending through the standalone and inlined mana updates. The
+event checks its target GameObject, and the tick checks the target from which the game looked up the mana component in
+its children. Restoration, the native cast eligibility check, and mana notifications still run.
 
 **Super Armor**: independent of God Mode. Damage and lethal death run first in `Hittable.ExecuteHitEvent` through `damageModule.ApplyModule` and `Vitals.OffsetHp` / `MarkAsDead`, so the player still loses HP and can die when God Mode is Off. While Super Armor is On, four hooks suppress hit reactions and knockback impulses for objects reported as players by `Utilities.PawnUtils.IsPlayer`: `HitReactor.OnHitReceived` sets the game's native `HitEventData.hitAffectedBySuperArmor` flag (`+0x43`) so `HitReactionElement.CheckIfConditionsAreMet` skips normal hit stun, stagger, knockdown and attack-interrupting reactions while preserving any special reaction explicitly marked `allowedInSuperArmor`, and the three hit-impulse hooks zero or skip knockback impulses without touching gravity, jumps, dodges, attacks or enemy knockback. Works with God Mode On or Off and applies to any player pawn recognized by `PawnUtils.IsPlayer` (including local co-op, though live co-op gameplay requires manual verification).
 

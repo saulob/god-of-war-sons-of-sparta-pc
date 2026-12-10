@@ -551,6 +551,7 @@ private:
     mutable std::mutex classic_render_pass_mutex;
     mutable std::map<GpuCompat::ClassicPass, vk::UniqueRenderPass> classic_render_passes;
     bool classic_render_pass{};
+    bool emulated_intel_gen9{};
     vk::PhysicalDeviceProperties properties;
     vk::PhysicalDeviceMemoryProperties memory_properties;
     vk::PhysicalDeviceVulkan11Properties vk11_props;

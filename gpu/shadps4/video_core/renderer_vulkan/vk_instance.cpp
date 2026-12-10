@@ -322,6 +322,19 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
 
     available_extensions = GetSupportedExtensions(physical_device);
     format_properties = GetFormatProperties(physical_device);
+    emulated_intel_gen9 = GpuCompat::EmulatesIntelGen9(std::getenv("SOS_EMULATE_GPU"));
+    if (emulated_intel_gen9) {
+        std::erase_if(available_extensions, [](const std::string& name) {
+            return !GpuCompat::IntelGen9HasExtension(name);
+        });
+        for (auto& [format, format_props] : format_properties) {
+            const vk::FormatFeatureFlags2 missing{
+                GpuCompat::IntelGen9MissingFeatures(static_cast<u32>(format))};
+            format_props.linearTilingFeatures &= ~missing;
+            format_props.optimalTilingFeatures &= ~missing;
+            format_props.bufferFeatures &= ~missing;
+        }
+    }
     properties = physical_device.getProperties();
     memory_properties = physical_device.getMemoryProperties();
     CollectDeviceParameters();
@@ -355,10 +368,11 @@ vk::RenderPass Instance::GetClassicRenderPass(const GpuCompat::ClassicPass& desc
     vk::AttachmentDescriptionStencilLayout stencil_layout{};
     vk::AttachmentReferenceStencilLayout stencil_ref{};
     const u32 color_count = std::min(desc.color_count, GpuCompat::MaxClassicColorAttachments);
-    u32 count = 0;
+    static_assert(GpuCompat::UnusedClassicAttachment == VK_ATTACHMENT_UNUSED);
+    const auto indices = GpuCompat::MapClassicAttachments(desc);
     for (u32 i = 0; i < color_count; ++i) {
         color_refs[i] = {
-            .attachment = VK_ATTACHMENT_UNUSED,
+            .attachment = indices.colors[i],
             .layout = vk::ImageLayout::eUndefined,
             .aspectMask = vk::ImageAspectFlagBits::eColor,
         };
@@ -367,7 +381,7 @@ vk::RenderPass Instance::GetClassicRenderPass(const GpuCompat::ClassicPass& desc
             continue;
         }
         const auto layout = static_cast<vk::ImageLayout>(color.layout);
-        attachments[count] = {
+        attachments[indices.colors[i]] = {
             .format = static_cast<vk::Format>(color.format),
             .samples = static_cast<vk::SampleCountFlagBits>(color.samples),
             .loadOp = static_cast<vk::AttachmentLoadOp>(color.load),
@@ -377,14 +391,14 @@ vk::RenderPass Instance::GetClassicRenderPass(const GpuCompat::ClassicPass& desc
             .initialLayout = layout,
             .finalLayout = layout,
         };
-        color_refs[i].attachment = count++;
         color_refs[i].layout = layout;
     }
 
     const auto& ds = desc.depth_stencil;
     if (ds.Used()) {
+        const u32 depth_index = indices.depth_stencil;
         const auto layout = static_cast<vk::ImageLayout>(ds.layout);
-        attachments[count] = {
+        attachments[depth_index] = {
             .format = static_cast<vk::Format>(ds.format),
             .samples = static_cast<vk::SampleCountFlagBits>(ds.samples),
             .loadOp = static_cast<vk::AttachmentLoadOp>(ds.load),
@@ -401,15 +415,14 @@ vk::RenderPass Instance::GetClassicRenderPass(const GpuCompat::ClassicPass& desc
         if (desc.stencil_aspect()) {
             aspects |= vk::ImageAspectFlagBits::eStencil;
         }
-        depth_ref = {.attachment = count, .layout = layout, .aspectMask = aspects};
+        depth_ref = {.attachment = depth_index, .layout = layout, .aspectMask = aspects};
         if (desc.SeparateStencilLayout()) {
             stencil_layout.stencilInitialLayout = static_cast<vk::ImageLayout>(ds.stencil_layout);
             stencil_layout.stencilFinalLayout = static_cast<vk::ImageLayout>(ds.stencil_layout);
-            attachments[count].pNext = &stencil_layout;
+            attachments[depth_index].pNext = &stencil_layout;
             stencil_ref.stencilLayout = static_cast<vk::ImageLayout>(ds.stencil_layout);
             depth_ref.pNext = &stencil_ref;
         }
-        ++count;
     }
 
     const vk::SubpassDescription2 subpass{
@@ -419,7 +432,7 @@ vk::RenderPass Instance::GetClassicRenderPass(const GpuCompat::ClassicPass& desc
         .pDepthStencilAttachment = ds.Used() ? &depth_ref : nullptr,
     };
     auto pass = Check(device->createRenderPass2Unique({
-        .attachmentCount = count,
+        .attachmentCount = indices.count,
         .pAttachments = attachments.data(),
         .subpassCount = 1,
         .pSubpasses = &subpass,
@@ -908,7 +921,12 @@ bool Instance::CreateDevice() {
     const bool intel_windows = driver_id == vk::DriverId::eIntelProprietaryWindows;
     classic_render_pass = GpuCompat::NeedsClassicRenderPass(GetVendorID(), device_id, intel_windows,
                                                             driver_version);
-    if (classic_render_pass) {
+    if (emulated_intel_gen9) {
+        classic_render_pass = true;
+        fmt::print("GPU compatibility: emulating legacy Intel Gen9 capabilities "
+                   "(SOS_EMULATE_GPU=intel-gen9) on vendor={:#06x} device={:#06x} driver={}\n",
+                   GetVendorID(), device_id, GetDriverVersionName());
+    } else if (classic_render_pass) {
         fmt::print("GPU compatibility: Intel legacy detected, vendor={:#06x} device={:#06x} "
                    "driver={} driver_id={}\n",
                    GetVendorID(), device_id, GetDriverVersionName(), u32(driver_id));

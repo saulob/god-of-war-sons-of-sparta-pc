@@ -9,6 +9,7 @@
 #include "video_core/cache_files.h"
 #include "video_core/cache_storage.h"
 #include "video_core/pipeline_cache_policy.h"
+#include "video_core/renderer_vulkan/vk_gpu_compat.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 
@@ -17,6 +18,7 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <optional>
@@ -114,7 +116,9 @@ void DataBase::Open() {
 
     const auto& game_info = Common::ElfInfo::Instance();
     const auto serial = game_info.GameSerial();
-    const auto folder = PipelineCachePolicy::CacheFolderName(serial, game_info.AppVer());
+    const bool emulated = Vulkan::GpuCompat::EmulatesIntelGen9(std::getenv("SOS_EMULATE_GPU"));
+    const auto folder = PipelineCachePolicy::CacheFolderName(serial, game_info.AppVer(),
+                                                             emulated ? "intel-gen9" : "");
     corrupt_entries = 0;
 
     using namespace Common::FS;
@@ -126,7 +130,7 @@ void DataBase::Open() {
         cache_path = root / std::filesystem::path{folder + ".zip"};
         const auto legacy = root / std::filesystem::path{std::string{serial} + ".zip"};
         std::error_code error;
-        if (legacy != cache_path && !std::filesystem::exists(cache_path, error) &&
+        if (!emulated && legacy != cache_path && !std::filesystem::exists(cache_path, error) &&
             std::filesystem::exists(legacy, error)) {
             std::filesystem::rename(legacy, cache_path, error);
             std::printf("Pipeline cache: %s the shared cache archive for %s\n",
@@ -145,7 +149,9 @@ void DataBase::Open() {
         cache_path = root / folder;
         std::error_code error;
         std::filesystem::create_directories(cache_path, error);
-        AdoptLegacyStore(root, serial, folder);
+        if (!emulated) {
+            AdoptLegacyStore(root, serial, folder);
+        }
     }
 
     queue = std::make_shared<RequestQueue>();

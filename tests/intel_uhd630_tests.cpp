@@ -251,8 +251,13 @@ void TestRenderingTrace() {
     trace.End();
     Check(lines.size() == 1 && lines[0] == "Runtime: first rendering pass with an unbound color attachment: colors=2 "
                                            "unbound_colors=0x3 depth=yes stencil=yes null_depth_stencil_view=no "
-                                           "area=1280x720 layers=1",
+                                           "area=1280x720 layers=1 backend=dynamic_rendering",
           "the first pass with an unbound colour attachment is logged once");
+    DcpRendering::Tracker classic{[](const char* line) { lines.emplace_back(line); }};
+    classic.Begin(depth_only, 8912, {}, true);
+    classic.End();
+    Check(lines.size() >= 2 && lines.back().ends_with(" backend=classic_render_pass"),
+          "the unbound attachment diagnostic identifies the actual classic backend");
 
     const DcpRendering::Shape widest{.colors = 8, .unbound_colors = 0xa5, .depth = true, .stencil = true,
                                      .null_depth_stencil_view = true, .width = 16384, .height = 16384, .layers = 2048};
@@ -369,6 +374,22 @@ void TestClassicPasses() {
     stencil_only.depth_stencil.depth_aspect = false;
     Check(ClassicPassComplete(stencil_only), "stencil-only pass is representable");
 
+    auto inactive_stencil = depth(130, 1, false);
+    PreserveCombinedDepthStencil(inactive_stencil);
+    Check(inactive_stencil.load == LoadOp::Clear && inactive_stencil.store == StoreOp::Store &&
+              inactive_stencil.stencil_load == LoadOp::Load &&
+              inactive_stencil.stencil_store == StoreOp::Store && !inactive_stencil.stencil_aspect,
+          "a classic depth clear preserves stencil on a combined image");
+    auto inactive_depth = depth(130, 1, true);
+    inactive_depth.depth_aspect = false;
+    inactive_depth.load = LoadOp::DontCare;
+    inactive_depth.store = StoreOp::DontCare;
+    PreserveCombinedDepthStencil(inactive_depth);
+    Check(inactive_depth.load == LoadOp::Load && inactive_depth.store == StoreOp::Store &&
+              inactive_depth.stencil_load == LoadOp::Clear &&
+              inactive_depth.stencil_store == StoreOp::Store && !inactive_depth.depth_aspect,
+          "a classic stencil clear preserves depth on a combined image");
+
     ClassicPass color_depth_stencil{};
     color_depth_stencil.color_count = 2;
     color_depth_stencil.colors[0] = color(37, 1);
@@ -398,10 +419,23 @@ void TestClassicPasses() {
     Check(!ClassicPassCompatible(report_pass, sample_mismatch), "sample-count mismatch is incompatible");
 
     ClassicPass gap{};
-    gap.color_count = 2;
-    gap.colors[0] = color(37, 1);
+    gap.color_count = 5;
+    gap.colors[1] = color(37, 1);
+    gap.colors[3] = color(44, 1);
+    gap.depth_stencil = depth(130, 1, true);
     Check(ClassicPassComplete(gap) && ClassicPassCompatible(gap, ClassicPassCompatibleOnly(gap)),
           "an unbound slot inside an MRT mask compacts to VK_ATTACHMENT_UNUSED");
+    const auto indices = MapClassicAttachments(gap);
+    Check(indices.colors[0] == UnusedClassicAttachment && indices.colors[1] == 0 &&
+              indices.colors[2] == UnusedClassicAttachment && indices.colors[3] == 1 &&
+              indices.colors[4] == UnusedClassicAttachment && indices.depth_stencil == 2 &&
+              indices.count == 3,
+          "MRT holes retain their shader locations and share framebuffer and clear indices");
+    gap.colors = {};
+    const auto unbound = MapClassicAttachments(gap);
+    Check(unbound.colors[0] == UnusedClassicAttachment && unbound.depth_stencil == 0 &&
+              unbound.count == 1,
+          "when every color slot is unbound the depth stencil view and clear are at index zero");
 }
 
 void TestRenderingMode() {
@@ -436,8 +470,10 @@ void TestWiring() {
               Contains(scheduler, "cmdbuf.beginRenderPass(info, vk::SubpassContents::eInline);") &&
               Contains(scheduler, "cmdbuf.endRenderPass();"),
           "every representable guest pass uses Classic Render Pass, pairs begin/end and defers framebuffer destruction");
-    Check(Contains(scheduler, "clearValueCount = clear_count,") &&
-              Contains(scheduler, "for (u32 i = 0; i < state.num_color_attachments; ++i) {"),
+    Check(Contains(scheduler, "clearValueCount = indices.count,") &&
+              Contains(scheduler, "views[indices.colors[i]]") &&
+              Contains(scheduler, "clears[indices.depth_stencil]") &&
+              Contains(scheduler, "GpuCompat::PreserveCombinedDepthStencil(pass.depth_stencil);"),
           "classic clear values cover every bound attachment in framebuffer order");
     Check(Contains(scheduler, "GPU compatibility: Classic Render Pass cannot represent this pass"),
           "an unrepresentable pass is named, not silently sent to the driver");
@@ -465,7 +501,8 @@ void TestWiring() {
     Check(Contains(instance, "GpuCompat::NeedsClassicRenderPass(") &&
               Contains(instance, "GPU compatibility: Classic Render Pass enabled") &&
               Contains(instance, "DcpRendering::SetMode(classic_render_pass ? \"classic_render_pass\"") &&
-              Contains(instance, "createRenderPass2Unique"),
+              Contains(instance, "createRenderPass2Unique") &&
+              Contains(instance, ".attachment = indices.colors[i],"),
           "the device selects the classic path before the first pass and records it in crash diagnostics");
 
     const std::string guard = Source("src/crash_guard.c");
@@ -500,6 +537,32 @@ void TestWiring() {
 
 } // namespace
 
+void TestIntelGen9Emulation() {
+    using namespace Vulkan::GpuCompat;
+    Check(EmulatesIntelGen9("intel-gen9"), "SOS_EMULATE_GPU=intel-gen9 selects the Intel Gen9 profile");
+    Check(!EmulatesIntelGen9(nullptr) && !EmulatesIntelGen9("") && !EmulatesIntelGen9("intel") &&
+              !EmulatesIntelGen9("intel-gen9x") && !EmulatesIntelGen9("INTEL-GEN9"),
+          "an unset or other SOS_EMULATE_GPU value keeps the real device");
+    for (const char* name : {"VK_KHR_swapchain", "VK_KHR_push_descriptor", "VK_EXT_vertex_input_dynamic_state",
+                             "VK_EXT_provoking_vertex", "VK_EXT_robustness2"}) {
+        Check(IntelGen9HasExtension(name), std::string("the Intel Gen9 profile keeps ") + name);
+    }
+    for (const char* name : {"VK_KHR_fragment_shader_barycentric", "VK_AMD_shader_explicit_vertex_parameter",
+                             "VK_EXT_extended_dynamic_state3", "VK_EXT_attachment_feedback_loop_layout",
+                             "VK_KHR_pipeline_binary", "VK_KHR_maintenance5", "VK_NV_framebuffer_mixed_samples",
+                             "VK_AMD_mixed_attachment_samples"}) {
+        Check(!IntelGen9HasExtension(name), std::string("the Intel Gen9 profile drops ") + name);
+    }
+    using namespace FormatFeature;
+    Check((IntelGen9MissingFeatures(15) & (SampledImage | ColorAttachment)) == (SampledImage | ColorAttachment),
+          "R8Srgb cannot be sampled or rendered (R8Unorm fallback)");
+    Check(IntelGen9MissingFeatures(122) == VertexBuffer, "B10G11R11 loses only its vertex buffer support");
+    Check(IntelGen9MissingFeatures(128) == DepthStencilAttachment, "D16UnormS8Uint cannot be a depth attachment");
+    Check(!IntelGen9MissingFeatures(37) && !IntelGen9MissingFeatures(126) && !IntelGen9MissingFeatures(129) &&
+              !IntelGen9MissingFeatures(130),
+          "R8G8B8A8Unorm, D32Sfloat, D24UnormS8Uint and D32SfloatS8Uint keep every feature");
+}
+
 int main() {
     TestSyntheticDriverImage();
     TestLoadedDll();
@@ -508,6 +571,7 @@ int main() {
     TestUhd630Profile();
     TestClassicPasses();
     TestRenderingMode();
+    TestIntelGen9Emulation();
     TestWiring();
     std::printf("intel-uhd630: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

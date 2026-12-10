@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <memory>
 #include <shared_mutex>
 #include <thread>
@@ -19,6 +20,16 @@
 #include "core/libraries/kernel/posix_error.h"
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
+
+// DEBUG_SAULO: guest frame stall report (src/runtime_stall.c).
+#ifdef DCP_EQUEUE_TEST_HOOKS
+static void NoteGuestWait(const char*, std::uintptr_t) {}
+#else
+extern "C" void runtime_thread_note_wait(const char* point, std::uintptr_t object);
+static void NoteGuestWait(const char* point, std::uintptr_t object) {
+    runtime_thread_note_wait(point, object);
+}
+#endif
 
 namespace Libraries::Kernel {
 
@@ -623,7 +634,9 @@ int PS4_SYSV_ABI sceKernelWaitEqueue(OrbisKernelEqueue eq, OrbisKernelEvent* ev,
         return ORBIS_KERNEL_ERROR_EINVAL;
     }
 
+    NoteGuestWait("event queue wait", static_cast<std::uintptr_t>(eq));
     const int count = equeue->WaitForEvents(ev, num, timo);
+    NoteGuestWait(nullptr, 0);
     if (count < 0) {
         *out = 0;
         return ORBIS_KERNEL_ERROR_EBADF;

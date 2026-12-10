@@ -97,8 +97,12 @@ set(SHIM_SOURCES
     shim/dcp_gpu_list.cpp
     shim/dcp_overlay_generic.cpp
     shim/dcp_png.cpp
+    shim/dcp_trophy_overlay.cpp
     shim/dcp_settings.cpp
     shim/dcp_startup_watch.cpp
+    shim/dcp_stream.cpp
+    shim/dcp_stream_codec.cpp
+    shim/dcp_stream_vulkan.cpp
     shim/dcp_write_log.cpp
     shim/dcpgpu.cpp
     shim/imgui_impl_gles3.cpp
@@ -124,14 +128,14 @@ target_compile_definitions(dcpgpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG IMGUI_IMP
 set_source_files_properties(shim/imgui_impl_gles3.cpp PROPERTIES
     INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/shim/gles3_shim)
 target_compile_options(dcpgpu PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers)
-target_link_libraries(dcpgpu PRIVATE $<LINK_ONLY:sos_startup_phase>)
+target_link_libraries(dcpgpu PRIVATE $<LINK_ONLY:sos_startup_phase> $<LINK_ONLY:sos_launcher_core>)
 target_link_libraries(dcpgpu PUBLIC Vulkan::Headers Vulkan::Vulkan fmt::fmt Boost::headers magic_enum tsl::robin_map
     VulkanMemoryAllocator PkgConfig::XXHASH PkgConfig::FFMPEG SDL3::SDL3 PNG::PNG miniz Zydis::Zydis sirit)
 if (WIN32)
     # NOMINMAX/WIN32_LEAN_AND_MEAN keep <windows.h> out of the way of std::min/max and the Vulkan/SDL headers.
     target_compile_definitions(dcpgpu PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
     target_compile_options(dcpgpu PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/shim/dcp_win_compat.h)
-    target_link_libraries(dcpgpu PUBLIC ws2_32 bcrypt ntdll synchronization winmm)
+    target_link_libraries(dcpgpu PUBLIC ws2_32 bcrypt ntdll synchronization winmm ole32)
 else()
     find_package(Threads REQUIRED)
     target_link_libraries(dcpgpu PUBLIC Threads::Threads ${CMAKE_DL_LIBS})

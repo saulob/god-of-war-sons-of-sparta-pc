@@ -24,6 +24,7 @@
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/renderer_backend.h"
+#include "local_game.h"
 
 extern Frontend::WindowSDL* g_window;
 std::unique_ptr<VideoCore::PresenterBackend> presenter;
@@ -85,10 +86,29 @@ static void ResetSubmissionLock(Platform::InterruptId irq) {
     cv_lock.notify_all();
 }
 
+// DEBUG_SAULO: guest frame stall report (src/runtime_stall.c).
+extern "C" void runtime_thread_note_wait(const char* point, std::uintptr_t object);
+
 static void WaitGpuIdle() {
     HLE_TRACE;
     std::unique_lock lock{m_wait_idle};
+    if (submission_lock == 0) {
+        return;
+    }
+    runtime_thread_note_wait("GPU idle wait", reinterpret_cast<std::uintptr_t>(&submission_lock));
     cv_lock.wait(lock, [] { return submission_lock == 0; });
+    runtime_thread_note_wait(nullptr, 0);
+}
+
+static std::unique_lock<std::mutex> LockSubmissions() {
+    std::unique_lock lock{m_submit_lock, std::try_to_lock};
+    if (!lock.owns_lock()) {
+        runtime_thread_note_wait("GPU submit lock", reinterpret_cast<std::uintptr_t>(&m_submit_lock));
+        lock.lock();
+        runtime_thread_note_wait(nullptr, 0);
+    }
+    WaitGpuIdle();
+    return lock;
 }
 
 // Write a special ending NOP packet with N DWs data block
@@ -263,8 +283,7 @@ void PS4_SYSV_ABI sceGnmDingDong(u32 gnm_vqid, u32 next_offs_dw) {
         return;
     }
 
-    std::scoped_lock lk{m_submit_lock};
-    WaitGpuIdle();
+    const auto lk = LockSubmissions();
 
     if (DebugState.ShouldPauseInSubmit()) {
         DebugState.PauseGuestThreads();
@@ -1391,8 +1410,7 @@ s32 PS4_SYSV_ABI sceGnmRequestFlipAndSubmitDoneForWorkload(u64 workload, u32* gp
         return ORBIS_GNM_ERROR_SUBMISSION_NOT_ENOUGH_RESOURCES;
     }
 
-    std::scoped_lock lk{m_submit_lock};
-    WaitGpuIdle();
+    const auto lk = LockSubmissions();
 
     // Write a PrepareFlip, then patch the flip request
     auto* nop = reinterpret_cast<PM4CmdNop*>(gpu_addr);
@@ -2369,8 +2387,7 @@ s32 PS4_SYSV_ABI sceGnmSubmitAndFlipCommandBuffersForWorkload(
     auto* cmdbuf = dcb_gpu_addrs[count - 1];
     const auto size_dw = dcb_sizes_in_bytes[count - 1] / 4;
 
-    std::scoped_lock lk{m_submit_lock};
-    WaitGpuIdle();
+    const auto lk = LockSubmissions();
 
     const s32 patch_result =
         PatchFlipRequest(cmdbuf, size_dw, vo_handle, buf_idx, flip_mode, flip_arg, nullptr /*unk*/);
@@ -2412,8 +2429,7 @@ s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffersForWorkload(u32 workload, u32 count,
         }
     }
 
-    std::scoped_lock lk{m_submit_lock};
-    WaitGpuIdle();
+    const auto lk = LockSubmissions();
 
     return PerformSubmit(count, const_cast<const u32**>(dcb_gpu_addrs), dcb_sizes_in_bytes,
                          const_cast<const u32**>(ccb_gpu_addrs), ccb_sizes_in_bytes);
@@ -2429,8 +2445,8 @@ s32 PS4_SYSV_ABI sceGnmSubmitCommandBuffers(u32 count, const u32* dcb_gpu_addrs[
 s32 PS4_SYSV_ABI sceGnmSubmitDone() {
     HLE_TRACE;
     LOG_DEBUG(Lib_GnmDriver, "called");
-    std::scoped_lock lk{m_submit_lock};
-    WaitGpuIdle();
+    sos::local_game::SubmitFrame();
+    const auto lk = LockSubmissions();
     if (!liverpool->IsGpuIdle()) {
         submission_lock = true;
     }

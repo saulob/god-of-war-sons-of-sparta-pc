@@ -1,0 +1,25 @@
+name = "sons-of-sparta-bug-report"
+main = "src/worker.js"
+compatibility_date = "2026-01-01"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "REPORTS"
+class_name = "ReportObject"
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "SOSLobby"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReportObject"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["SOSLobby"]
+
+[[ratelimits]]
+name = "WS_UPGRADE_LIMITER"
+namespace_id = "4101"
+simple = { limit = 30, period = 60 }

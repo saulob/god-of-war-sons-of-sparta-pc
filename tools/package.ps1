@@ -6,7 +6,7 @@
   SonsOfSpartaPC-v<version>-x86_64.AppImage (+ .sha256) built by tools/package-linux.sh.
   Builds CMake Release (build\cmake\clang64-release), verifies PE metadata (GUI subsystem 2, ProductVersion ==
   CMakeLists.txt VERSION), splits debug symbols to dist\<name>-symbols\, resolves transitive DLL imports via
-  llvm-objdump, verifies LGPL FFmpeg, collects all third-party and MSYS2 licenses, scans for forbidden files,
+  llvm-objdump, verifies the pinned FFmpeg, collects all third-party and MSYS2 licenses, scans for forbidden files,
   magic bytes, local machine paths (ASCII & UTF-16LE), DEBUG_SAULO, and updater-protected paths. The release
   stage is dist\<name>\, kept after packaging; dist\<name>.zip (+ .zip.sha256) is written from that exact folder and
   re-extracted to verify every file. Never publishes anything.
@@ -48,34 +48,6 @@ function Get-PeMachine([string]$Path) {
     $pe = [BitConverter]::ToInt32($bytes, 0x3C)
     if ($pe -lt 0 -or $pe + 6 -gt $bytes.Length) { return 0 }
     return [BitConverter]::ToUInt16($bytes, $pe + 4)
-}
-
-function Get-PeImports([string]$Objdump, [string]$Path) {
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try { $lines = & $Objdump -p $Path 2>$null } finally { $ErrorActionPreference = $prev }
-    if ($LASTEXITCODE -ne 0) { Stop-Tool "llvm-objdump -p failed on $Path" }
-    $imports = New-Object System.Collections.Generic.List[string]
-    foreach ($line in $lines) {
-        if ($line -match '^\s*DLL Name:\s*(\S+)') { $imports.Add($Matches[1]) }
-    }
-    return @($imports | Sort-Object -Unique)
-}
-
-function Test-WindowsSystemDll([string]$Name) {
-    $lower = $Name.ToLowerInvariant()
-    if ($lower -match '^(api-ms-win-|ext-ms-win-)') { return $true }
-    $sys = @(
-        'advapi32.dll', 'avrt.dll', 'bcrypt.dll', 'cfgmgr32.dll', 'comctl32.dll', 'comdlg32.dll',
-        'crypt32.dll', 'd3d11.dll', 'd3d12.dll', 'dbghelp.dll', 'dinput8.dll', 'dwmapi.dll',
-        'dwrite.dll', 'dxgi.dll', 'gdi32.dll', 'hid.dll', 'imm32.dll', 'iphlpapi.dll', 'kernel32.dll',
-        'kernelbase.dll', 'mmdevapi.dll', 'msvcrt.dll', 'ntdll.dll', 'ole32.dll', 'oleaut32.dll',
-        'opengl32.dll', 'powrprof.dll', 'propsys.dll', 'psapi.dll', 'rpcrt4.dll', 'secur32.dll',
-        'setupapi.dll', 'shell32.dll', 'shlwapi.dll', 'ucrtbase.dll', 'user32.dll', 'userenv.dll',
-        'usp10.dll', 'uxtheme.dll', 'version.dll', 'vulkan-1.dll', 'winhttp.dll', 'winmm.dll', 'ws2_32.dll',
-        'xinput1_4.dll', 'xinput9_1_0.dll', 'api-ms-win-core-synch-l1-2-0.dll', 'synchronization.dll'
-    )
-    return $sys -contains $lower
 }
 
 function Get-DllClosure([string]$Objdump, [string[]]$Roots, [string[]]$SearchDirs) {
@@ -125,7 +97,8 @@ function Test-ReleaseFolder([string]$Folder, [string]$Version, [string]$Objdump)
     }
     $exe = Join-Path $Folder 'sons_of_sparta.exe'
     $updater = Join-Path $Folder 'trg-updater.exe'
-    foreach ($req in 'sons_of_sparta.exe', 'trg-updater.exe', 'README.txt', 'LICENSE.txt',
+    $manifestName = 'recomplauncher.json'
+    foreach ($req in 'sons_of_sparta.exe', 'trg-updater.exe', 'README.txt', 'LICENSE.txt', $manifestName,
                      'assets\launcher\header-art.png', 'assets\launcher\sponsor-heart.png', 'licenses\THIRD-PARTY-LICENSES.txt',
                      'licenses\VENDOR.txt', 'licenses\components\Boost\LICENSE_1_0.txt') {
         if (-not (Test-Path -LiteralPath (Join-Path $Folder $req) -PathType Leaf)) {
@@ -178,6 +151,11 @@ function Test-ReleaseFolder([string]$Folder, [string]$Version, [string]$Objdump)
         }
     }
 
+    if ($Objdump) {
+        foreach ($p in @(Get-FFmpegFolderImportProblems $Objdump $Folder)) { $problems.Add($p) }
+    }
+    foreach ($p in @(Get-FFmpegLicenseProblems (Join-Path $Folder 'licenses\ffmpeg'))) { $problems.Add($p) }
+
     $protected = Get-UpdaterProtectedRules
     $forbiddenNames = @('eboot.bin', 'boot.bin', 'param.sfo', 'content.bin', 'sons_of_sparta.ini', 'renderdoc.dll', 'header-art-source.png')
     $forbiddenExts = @('.pkg', '.pdb', '.debug', '.dmp', '.ilk', '.log', '.self', '.prx', '.sprx', '.sfo', '.trp', '.sav', '.part')
@@ -205,14 +183,25 @@ function Test-ReleaseFolder([string]$Folder, [string]$Version, [string]$Objdump)
         if ($forbiddenExts -contains $extLower) { $problems.Add("Forbidden extension in package: $rel") }
         if ($nameLower -like 'vklayer_*' -or $nameLower -like 'renderdoc*') { $problems.Add("Forbidden debug/layer file: $rel") }
         if ($protected.Files -contains $nameLower) { $problems.Add("Updater-protected filename staged: $rel") }
-        if ($protected.Exts -contains $extLower) { $problems.Add("Updater-protected extension staged: $rel") }
+        if ($rel -ceq $manifestName) {
+            $reference = Join-Path $root $manifestName
+            $match = [Convert]::ToBase64String([IO.File]::ReadAllBytes($reference)) -ceq
+                     [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName))
+            if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $match) {
+                $problems.Add("$manifestName must be a regular file identical to the repository copy")
+            }
+            try {
+                $profile = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+                if ($profile.format -isnot [ValueType] -or $profile.format -ne 1) { throw 'expected format 1' }
+            } catch { $problems.Add("Invalid ${manifestName}: $_") }
+        } elseif ($protected.Exts -contains $extLower) { $problems.Add("Updater-protected extension staged: $rel") }
         foreach ($seg in $segments) {
             if ($protected.Names -contains $seg) { $problems.Add("Updater-protected path segment '$seg' in $rel") }
         }
 
         if ($extLower -eq '.dll' -and ($nameLower -like 'av*.dll' -or $nameLower -like 'sw*.dll')) {
-            if (-not (Test-LgplFFmpegDll $f.FullName)) {
-                $problems.Add("FFmpeg DLL is not the pinned LGPL build: $rel")
+            if (-not (Test-PinnedFFmpegDll $f.FullName)) {
+                $problems.Add("FFmpeg DLL is not the pinned build: $rel")
             }
         }
 
@@ -379,12 +368,14 @@ try {
         $dllName = Split-Path $dllFile -Leaf
         Copy-Item -LiteralPath $dllFile -Destination (Join-Path $stageRoot $dllName) -Force
         Write-Host "  [dll]  $dllName <= $dllFile"
-        if ($pacman -and $dllFile.StartsWith($tc.Bin, [StringComparison]::OrdinalIgnoreCase)) {
+        if ($dllFile.StartsWith($tc.Bin, [StringComparison]::OrdinalIgnoreCase)) {
+            if (-not $pacman) { Stop-Tool "$dllName comes from MSYS2 but pacman is missing, so its package and licence cannot be recorded" }
             $prev = $ErrorActionPreference
             $ErrorActionPreference = 'Continue'
             try {
                 $pkg = (& $pacman -Qqo ($dllFile -replace '\\', '/') 2>$null | Out-String).Trim()
-                if ($LASTEXITCODE -eq 0 -and $pkg) { [void]$msysPackages.Add($pkg) }
+                if ($LASTEXITCODE -ne 0 -or -not $pkg) { Stop-Tool "$dllName is owned by no MSYS2 package" }
+                [void]$msysPackages.Add($pkg)
             } finally { $ErrorActionPreference = $prev }
         }
     }
@@ -395,6 +386,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $root "assets\launcher\$image") -Destination (Join-Path $stageRoot "assets\launcher\$image") -Force
     }
     Copy-Item -LiteralPath (Join-Path $root 'packaging\README.txt') -Destination (Join-Path $stageRoot 'README.txt') -Force
+    Copy-Item -LiteralPath (Join-Path $root 'recomplauncher.json') -Destination $stageRoot -Force
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stageRoot 'LICENSE.txt') -Force
     Copy-Item -LiteralPath (Join-Path $root 'packaging\licenses\THIRD-PARTY-LICENSES.txt') -Destination (Join-Path $licensesDir 'THIRD-PARTY-LICENSES.txt') -Force
     $componentsSrc = Join-Path $root 'packaging\licenses\components'
@@ -406,9 +398,8 @@ try {
     if (Test-Path -LiteralPath $ffmpegLicSrc) {
         $ffmpegLicDst = Join-Path $licensesDir 'ffmpeg'
         New-Item -ItemType Directory -Force -Path $ffmpegLicDst | Out-Null
-        foreach ($lf in 'LICENSE.md', 'COPYING.LGPLv2.1', 'BUILD.txt') {
-            $p = Join-Path $ffmpegLicSrc $lf
-            if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $ffmpegLicDst $lf) -Force }
+        foreach ($lf in Get-ChildItem -LiteralPath $ffmpegLicSrc -File | Where-Object Name -notlike 'dcp-*') {
+            Copy-Item -LiteralPath $lf.FullName -Destination (Join-Path $ffmpegLicDst $lf.Name) -Force
         }
     }
 
@@ -431,6 +422,8 @@ try {
                 $dstLic = Join-Path $licensesDir "msys2\$short"
                 New-Item -ItemType Directory -Force -Path $dstLic | Out-Null
                 Copy-Item -Path (Join-Path $srcLic '*') -Destination $dstLic -Recurse -Force
+            } else {
+                Stop-Tool "MSYS2 package $pkg is bundled but has no licence folder at $srcLic"
             }
         }
         [IO.File]::WriteAllText((Join-Path $licensesDir 'MSYS2-PACKAGES.txt'), ($pkgLines -join "`r`n") + "`r`n", (New-Object Text.UTF8Encoding($false)))

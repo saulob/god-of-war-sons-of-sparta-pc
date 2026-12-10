@@ -1,6 +1,6 @@
 # Headless checks of the launcher: page order, page icons at 100%, 150% and 225%, header art placement, settings,
 # key bindings, game process arguments, the game identity, the supported-build names, the TRG patch set and what the
-# launcher must not contain (Online, another game's identity). No window, game or network.
+# launcher must not contain (another game's identity). No window, game or network.
 [CmdletBinding()]
 param([switch]$LauncherOnly, [switch]$SettingsOnly)
 
@@ -9,6 +9,10 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
 $temp = New-SosTestDirectory 'launcher'
+trap {
+    if (Test-Path -LiteralPath $temp) { Remove-SosTestDirectory $temp }
+    break
+}
 
 $version = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw),
     'project\(sons_of_sparta_pc VERSION (\d+\.\d+\.\d+)').Groups[1].Value
@@ -22,14 +26,60 @@ $target = '--target=x86_64-w64-mingw32'
 $include = @('-I', (Join-Path $root 'launcher'), '-I', (Join-Path $root 'src'), '-I', (Join-Path $root 'gpu\shim'),
              '-I', (Join-Path $root 'third_party\trg-launcher\include'), '-I', (Join-Path $prefix 'include'))
 
-$icons = @(Get-ChildItem -LiteralPath (Join-Path $root 'assets\launcher\icons') -Filter '*.svg' | Sort-Object Name |
-           ForEach-Object { $_.FullName.Replace('\', '/') })
-$iconList = Join-Path $temp 'page_icons.txt'
 $iconSource = Join-Path $temp 'page_icon_data.cpp'
-[IO.File]::WriteAllText($iconList, ($icons -join ';'))
-& (Join-Path $tc.Bin 'cmake.exe') "-DINPUT_LIST=$($iconList.Replace('\', '/'))" "-DOUTPUT=$($iconSource.Replace('\', '/'))" `
-    '-DSYMBOL=kPageIconFiles' '-P' (Join-Path $root 'launcher\embed_files.cmake')
-if ($LASTEXITCODE -ne 0) { throw 'could not embed the page icons' }
+$iconTest = New-SosTestDirectory 'page_icons'
+try {
+    $cmake = Join-Path $tc.Bin 'cmake.exe'
+    $assetDir = (New-Item -ItemType Directory -Path (Join-Path $iconTest 'icons')).FullName
+    Get-ChildItem -LiteralPath (Join-Path $root 'assets\launcher\icons') -Filter '*.svg' |
+        Copy-Item -Destination $assetDir
+    [IO.File]::WriteAllText((Join-Path $iconTest 'CMakeLists.txt'), @'
+cmake_minimum_required(VERSION 3.24)
+project(page_icon_test LANGUAGES CXX)
+include("${SOS_ROOT}/launcher/page_icon_assets.cmake")
+sos_embed_page_icons("${CMAKE_CURRENT_SOURCE_DIR}/icons")
+add_library(page_icon_probe STATIC "${SOS_PAGE_ICON_SOURCE}")
+set_target_properties(page_icon_probe PROPERTIES PREFIX "" SUFFIX ".a")
+target_include_directories(page_icon_probe PRIVATE "${SOS_ROOT}/launcher")
+add_dependencies(page_icon_probe sos_page_icons)
+'@)
+    $iconBuild = Join-Path $iconTest 'build'
+    & $cmake -S $iconTest -B $iconBuild -G Ninja "-DCMAKE_CXX_COMPILER=$($clangxx.Replace('\', '/'))" "-DSOS_ROOT=$($root.Replace('\', '/'))"
+    if ($LASTEXITCODE -ne 0) { throw 'could not configure the icon generator' }
+    $generated = Join-Path $iconBuild 'generated\page_icon_data.cpp'
+    $archive = Join-Path $iconBuild 'page_icon_probe.a'
+    function Build-PageIcons {
+        & $cmake --build $iconBuild --target page_icon_probe
+        if ($LASTEXITCODE -ne 0) { throw 'could not generate the embedded page icons' }
+    }
+    Build-PageIcons
+    $first = (Get-FileHash -LiteralPath $generated).Hash
+    $unchanged = (Get-Item -LiteralPath $generated).LastWriteTimeUtc
+    $archiveFirst = (Get-FileHash -LiteralPath $archive).Hash
+    $archiveTime = (Get-Item -LiteralPath $archive).LastWriteTimeUtc
+    Build-PageIcons
+    if ((Get-Item -LiteralPath $generated).LastWriteTimeUtc -ne $unchanged -or
+        (Get-Item -LiteralPath $archive).LastWriteTimeUtc -ne $archiveTime) {
+        throw 'an unchanged icon rebuilt the generated resource'
+    }
+    $onlineIcon = Join-Path $assetDir 'online.svg'
+    $original = [IO.File]::ReadAllBytes($onlineIcon)
+    [IO.File]::AppendAllText($onlineIcon, "<!-- incremental build -->`n")
+    [IO.File]::SetLastWriteTimeUtc($onlineIcon, $unchanged.AddDays(-1))
+    Build-PageIcons
+    if ((Get-FileHash -LiteralPath $generated).Hash -eq $first -or
+        (Get-FileHash -LiteralPath $archive).Hash -eq $archiveFirst) {
+        throw 'an Online SVG with an older timestamp did not invalidate the generated resource'
+    }
+    [IO.File]::WriteAllBytes($onlineIcon, $original)
+    [IO.File]::SetLastWriteTimeUtc($onlineIcon, $unchanged.AddDays(-1))
+    Build-PageIcons
+    if ((Get-FileHash -LiteralPath $generated).Hash -ne $first) { throw 'the original Globe did not regenerate' }
+    Copy-Item -LiteralPath $generated -Destination $iconSource
+    Write-Host 'Page icon generator: 3 incremental checks passed'
+} finally {
+    Remove-SosTestDirectory $iconTest -AllowSubdirectories
+}
 
 $objects = New-Object System.Collections.Generic.List[string]
 function Compile([string]$Compiler, [string[]]$Flags, [string]$Source, [string]$Name) {
@@ -42,10 +92,15 @@ function Compile([string]$Compiler, [string[]]$Flags, [string]$Source, [string]$
 $flags20 = @('-std=c++20', '-Wall', '-Wextra', '-Werror', '-O1')
 $root_text = $root.Replace('\', '/')
 Compile $clangxx ($flags20 + (Get-StringDefine 'SOS_SOURCE_DIR' $root_text)) (Join-Path $root 'tests\launcher_tests.cpp') 'launcher_tests'
-foreach ($name in 'options', 'settings', 'page_icons', 'header_art', 'game_process', 'game_files', 'game_profile', 'crypto_win', 'resolution') {
+foreach ($name in 'options', 'settings', 'online_settings', 'page_icons', 'header_art', 'game_process', 'game_files', 'game_profile', 'crypto_win', 'resolution') {
     Compile $clangxx $flags20 (Join-Path $root "launcher\$name.cpp") $name
 }
 Compile $clangxx $flags20 (Join-Path $root 'launcher\localization\ui_text.cpp') 'ui_text'
+foreach ($source in @(@('launcher\save_integrity.cpp', 'save_integrity'), @('launcher\save_lineage.cpp', 'save_lineage'),
+                      @('src\net\json.cpp', 'net_json'), @('src\online\random.cpp', 'online_random'),
+                      @('src\online\sha256.cpp', 'online_sha256'))) {
+    Compile $clangxx $flags20 (Join-Path $root $source[0]) $source[1]
+}
 Compile $clangxx $flags20 $iconSource 'page_icon_data'
 foreach ($name in 'settings', 'platform') {
     Compile $clangxx @('-std=c++17', '-O1', '-D_CRT_SECURE_NO_WARNINGS') (Join-Path $root "third_party\trg-launcher\src\$name.cpp") "trg_$name"
@@ -68,7 +123,8 @@ if ($LauncherOnly -or $SettingsOnly) {
 
 # The window fit and the data folder tests share the launcher's objects.
 $shared = @($objects | Where-Object { (Split-Path $_ -Leaf) -ne 'launcher_tests.o' })
-foreach ($test in @(@{ Name = 'window_fit_tests'; Extra = @() }, @{ Name = 'paths_tests'; Extra = @('paths') })) {
+foreach ($test in @(@{ Name = 'window_fit_tests'; Extra = @() }, @{ Name = 'paths_tests'; Extra = @('paths') },
+                    @{ Name = 'online_settings_tests'; Extra = @() })) {
     $testObjects = New-Object System.Collections.Generic.List[string]
     $object = Join-Path $temp ($test.Name + '.o')
     & $clangxx $target @flags20 @include '-c' (Join-Path $root "tests\$($test.Name).cpp") '-o' $object
@@ -83,7 +139,14 @@ foreach ($test in @(@{ Name = 'window_fit_tests'; Extra = @() }, @{ Name = 'path
     $testExe = Join-Path $temp ($test.Name + '.exe')
     & $clangxx $target @testObjects @shared '-L' (Join-Path $prefix 'lib') '-lSDL3' '-lshell32' '-lole32' '-lcomdlg32' '-lwinhttp' '-lbcrypt' '-o' $testExe
     if ($LASTEXITCODE -ne 0) { throw "could not link $($test.Name)" }
-    & $testExe
+    if ($test.Name -eq 'online_settings_tests') {
+        $settingsFile = Join-Path $temp 'online-round-trip.ini'
+        & $testExe $settingsFile
+        if ($LASTEXITCODE -ne 0) { $result = $LASTEXITCODE }
+        & $testExe $settingsFile '--verify-restart'
+    } else {
+        & $testExe
+    }
     if ($LASTEXITCODE -ne 0) { $result = $LASTEXITCODE }
 }
 

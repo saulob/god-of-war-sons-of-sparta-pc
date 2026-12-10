@@ -21,6 +21,12 @@
 #include <unistd.h>
 #endif
 
+#ifdef SOS_RECOMPLAUNCHER_TEST
+#include "recomplauncher.h"
+#include "paths.h"
+#include "sos_launcher.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -1337,6 +1343,11 @@ void TestConsolidated(const fs::path& temp, const std::string& source) {
         return WritePackage(temp / "packages" / filename, contents, sfo, source);
     };
     const fs::path package = make_package("consolidated.pkg", tree, tree.at("sce_sys/param.sfo"));
+#ifdef SOS_RECOMPLAUNCHER_TEST
+    const auto managed = sos::RecompGameRoots(temp / "managed-consolidated");
+    Check(sos::RunPrepare({package, {}}, managed, [] { return false; }, stdout, hooks, builds) == sos::kPrepareOk &&
+              sos::LastPreparedBuild(managed, builds) == &target, "one consolidated 1.01 package prepares headlessly");
+#endif
     const auto installed = sos::InstallGame(package, roots, hooks, builds);
     const auto paths = sos::BuildPaths(roots, target);
     Check(installed.ok() && installed.build == &target && Has(installed.recognition, "known consolidated metadata variant") &&
@@ -1798,8 +1809,93 @@ bool FixtureInRepository(const fs::path& repository) {
     return false;
 }
 
+#ifdef SOS_RECOMPLAUNCHER_TEST
+void TestRecompLauncher(const fs::path& temp, const std::string& source) {
+    const auto data = temp / sos::PathFromUtf8("dados \xc3\xa9");
+    const auto exe = temp / "release";
+    fs::create_directory(data);
+    fs::create_directory(exe);
+    Check(sos::ValidateRecompData(data, exe).root == data, "absolute Unicode data directory");
+    for (const auto& bad : {fs::path(), fs::path("."), data / "..", data / "missing", exe, temp, data.root_path()})
+        Check(!sos::ValidateRecompData(bad, exe).error.empty(), "reject unsafe data directory");
+    const auto set_env = [](const char* key, const fs::path& value) {
+#ifdef _WIN32
+        SetEnvironmentVariableW(fs::path(key).c_str(), value.empty() ? nullptr : value.c_str());
+#else
+        if (value.empty()) unsetenv(key);
+        else setenv(key, value.c_str(), 1);
+#endif
+    };
+    set_env("RECOMPLAUNCHER", {});
+    Check(!sos::RecompLauncherManaged() && sos::ResolvePaths({}, exe).user_dir == exe / "user",
+          "standalone default remains beside the executable");
+    set_env("RECOMPLAUNCHER", "1");
+    set_env("RECOMPLAUNCHER_DATA", {});
+    Check(sos::RecompLauncherManaged() && !sos::ResolvePaths({}, exe).error.empty(),
+          "managed mode suppresses the updater and refuses missing data");
+    set_env("RECOMPLAUNCHER_DATA", data);
+    auto paths = sos::ResolvePaths({"wrong", "wrong", "wrong", "wrong", "wrong"}, exe);
+    Check(paths.error.empty() && paths.user_dir == data / "user" && paths.logs_dir == data / "logs",
+          "managed paths ignore standalone overrides");
+    std::error_code ec;
+    fs::create_directory_symlink(exe, data / "logs", ec);
+    if (!ec) {
+        Check(!sos::ValidateRecompData(data, exe).error.empty(), "reject a linked writable tree");
+        fs::remove(data / "logs", ec);
+    }
+
+    const auto base = WritePackage(temp / sos::PathFromUtf8("jogo \xc3\xa9.pkg"), BaseTree("v1"), BaseSfo(), source);
+    const auto update = WritePackage(temp / "update.pkg", UpdateTree(), UpdateSfo(), source);
+    const auto base_arg = "--game=" + sos::Utf8(base);
+    const auto update_arg = "--update=" + sos::Utf8(update);
+    sos::PrepareRequest request;
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {}, {"--game="}, {"--game=relative.pkg"}, {"--game=folder"}, {base_arg, base_arg},
+             {base_arg, "--update="}, {base_arg, "--unknown"}})
+        Check(!sos::ParsePrepareArguments(args, request).empty(), "reject invalid arguments");
+    Check(sos::ParsePrepareArguments(std::vector{base_arg}, request).empty() && request.update.empty(),
+          "accept base alone when optional update was omitted");
+
+    const auto roots = sos::RecompGameRoots(data);
+    const auto settings = data / "user" / "sons_of_sparta.ini";
+    const auto save = data / "user" / "data" / "savedata" / "save";
+    RawWrite(settings, "frame_rate=60");
+    RawWrite(save, "save");
+    Recorder recorder;
+    const auto run = [&](const std::function<bool()>& stop, sos::InstallHooks hooks) {
+        return sos::RunPrepare(request, roots, stop, stdout, hooks, g_builds);
+    };
+    Check(run([] { return true; }, HooksFor(recorder)) == sos::kPrepareCancelled &&
+              !sos::LastPreparedBuild(roots, g_builds), "cancel before starting");
+    int checks = 0;
+    Check(run([&] { return ++checks > 2; }, HooksFor(recorder)) == sos::kPrepareCancelled &&
+              !sos::LastPreparedBuild(roots, g_builds), "cancel while preparing");
+    auto broken = HooksFor(recorder);
+    broken.build_image = [](const fs::path&, const fs::path&) { return "synthetic image failure"; };
+    Check(run([] { return false; }, broken) == sos::kPrepareFailed &&
+              !sos::LastPreparedBuild(roots, g_builds), "failed image preparation does not activate content");
+    Check(run([] { return false; }, HooksFor(recorder)) == sos::kPrepareOk &&
+              sos::LastPreparedBuild(roots, g_builds) == &g_builds[0], "base installs through headless prepare");
+    Check(sos::ParsePrepareArguments(std::vector{base_arg, update_arg}, request).empty() &&
+              run([] { return false; }, HooksFor(recorder)) == sos::kPrepareOk &&
+              sos::LastPreparedBuild(roots, g_builds) == &g_builds[1], "optional official update installs over base");
+    auto no_rebuild = HooksFor(recorder);
+    no_rebuild.build_image = broken.build_image;
+    Check(run([] { return false; }, no_rebuild) == sos::kPrepareOk, "repeated preparation reuses installed content");
+    request.update = base;
+    Check(run([] { return false; }, no_rebuild) == sos::kPrepareRejected &&
+              sos::LastPreparedBuild(roots, g_builds) == &g_builds[1],
+          "reject wrong update input and preserve the ready build");
+    Check(RawRead(settings) == "frame_rate=60" && RawRead(save) == "save" && fs::is_empty(exe),
+          "preparation preserves settings, saves and the executable folder");
+}
+#endif
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+#ifdef SOS_RECOMPLAUNCHER_TEST
+    if (argc > 1 && std::string_view(argv[1]) == "--sos-prepare") return sos_recomplauncher_prepare(argc, argv);
+#endif
 #ifdef _WIN32
     if (argc == 2 && std::string_view(argv[1]) == "--manifest") return ManifestCheck();
 #endif
@@ -1843,6 +1939,9 @@ int main(int argc, char** argv) {
     std::printf("process long paths: %s\n", ProcessLongPaths() ? "on" : "off (MAX_PATH applies)");
 #ifdef SOS_INSTALL_BASELINE
     int result = RunBaseline(g_sandbox, source);
+#elif defined(SOS_RECOMPLAUNCHER_TEST)
+    TestRecompLauncher(g_sandbox, source);
+    TestConsolidated(g_sandbox, source);
 #else
     SetFault({});
     TestWin32Limit(g_sandbox);

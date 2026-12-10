@@ -7,10 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_np_toolkit2_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'np_toolkit2'
 $source = Join-Path $temp 'test.c'
 @'
 #include "runtime.h"
@@ -26,7 +23,14 @@ int runtime_log_printf(const char *format, ...) {
     return result;
 }
 void runtime_log_flush(void) { fflush(stdout); }
-int runtime_user_player(int32_t user) { return user >= 1 && user <= 4 ? user : 0; }
+static int32_t logged_out_user;
+int runtime_user_player(int32_t user) { return user >= 1 && user <= 4 && user != logged_out_user ? user : 0; }
+
+static int32_t trophy_result, trophy_last_user, trophy_last_id, trophy_register_calls, trophy_unlock_calls;
+int32_t trophy_runtime_toolkit_register(int32_t user) { trophy_last_user = user; ++trophy_register_calls; return trophy_result; }
+int32_t trophy_runtime_toolkit_unlock(int32_t user, int32_t id) {
+    trophy_last_user = user; trophy_last_id = id; ++trophy_unlock_calls; return trophy_result;
+}
 
 #define ERR_SIGNED_OUT ((int32_t)0x80550006)
 #define ERR_ALREADY ((int32_t)0x80552e03)
@@ -91,6 +95,54 @@ int main(void) {
     check("a second term reports not initialized", core_term(term) == ERR_NOT_INIT);
     check("init works again after term", core_init(params) == 0);
 
+    ObjFn unlock_ctor = resolve("uS05QSvf+tY"), register_ctor = resolve("wkgY4lDEV9k");
+    SubmitFn unlock = resolve("QJWQZHC0y4Q"), register_pack = resolve("buMmdpEwRuM");
+    IntFn function_of = resolve("El4tFb9f8dk"), service_of = resolve("lzIgWzHltTc");
+    check("the trophy register and unlock entry points resolve", unlock_ctor && register_ctor && unlock && register_pack);
+    unsigned char trophy_request[GUARD + 0x20 + GUARD];
+    memset(trophy_request, 0xa5, sizeof(trophy_request));
+    unsigned char *tr = trophy_request + GUARD;
+    check("the Unlock constructor sets the trophy service and function and clears 0x1c bytes",
+          unlock_ctor(tr) == tr && service_of(tr) == 17 && function_of(tr) == 98 && *(int32_t *)(tr + 8) == -1 &&
+          bytes_are(tr + 12, 0x1c - 12, 0) && bytes_are(tr + 0x1c, 4 + GUARD, 0xa5) && bytes_are(trophy_request, GUARD, 0xa5));
+    memset(trophy_request, 0xa5, sizeof(trophy_request));
+    check("the RegisterTrophyPack constructor sets service and function and clears 0x18 bytes",
+          register_ctor(tr) == tr && service_of(tr) == 17 && function_of(tr) == 97 && *(int32_t *)(tr + 8) == -1 &&
+          bytes_are(tr + 12, 0x18 - 12, 0) && bytes_are(tr + 0x18, 8 + GUARD, 0xa5));
+
+    unlock_ctor(tr);
+    *(int32_t *)(tr + 0x18) = 12;
+    unsigned char trophy_response[0x18];
+    memset(trophy_response, 0, sizeof(trophy_response));
+    check("an unlock for no user goes to the initial user", unlock(tr, trophy_response) == 0 && trophy_last_user == 1 && trophy_last_id == 12);
+    *(int32_t *)(tr + 8) = 3;
+    check("an unlock for a logged-in user goes to that user", unlock(tr, trophy_response) == 0 && trophy_last_user == 3);
+    *(int32_t *)(tr + 8) = 9;
+    {
+        const int before = trophy_unlock_calls;
+        check("an unlock for a user id that does not exist is refused as an invalid user and never reaches the trophy service",
+              unlock(tr, trophy_response) == (int32_t)0x80551625 && trophy_unlock_calls == before);
+        *(int32_t *)(tr + 8) = 3;
+        logged_out_user = 3;
+        check("an unlock for a local user that is not logged in is refused as not logged in and never reaches the trophy service",
+              unlock(tr, trophy_response) == (int32_t)0x8055161d && register_pack(tr, trophy_response) == (int32_t)0x8055161d &&
+              trophy_unlock_calls == before);
+        logged_out_user = 0;
+    }
+    *(int32_t *)(tr + 8) = -1;
+    trophy_result = (int32_t)0x8055160c;
+    check("the native result is returned unchanged", unlock(tr, trophy_response) == (int32_t)0x8055160c);
+    trophy_result = 0;
+    check("register reaches the trophy service for the user", register_pack(tr, trophy_response) == 0 && trophy_register_calls == 1 && trophy_last_user == 1);
+    check("a trophy request without a request is incorrect arguments", unlock(NULL, trophy_response) == ERR_ARGS && register_pack(NULL, trophy_response) == ERR_ARGS);
+    {
+        const int before = trophy_unlock_calls;
+        unsigned char term_params[1] = {0};
+        core_term(term_params);
+        check("a trophy unlock before init never reaches the trophy service", unlock(tr, trophy_response) == ERR_NOT_INIT && trophy_unlock_calls == before);
+        core_init(params);
+    }
+
     ObjFn request_ctor = resolve("HvTorT+TclQ");
     static unsigned char request[GUARD + CTOR_NID_SIZE + GUARD];
     memset(request, 0xa5, sizeof(request));
@@ -146,14 +198,16 @@ $result = $LASTEXITCODE
 # A just-built test.exe can stay locked for a moment (an antivirus scan, the process still ending): retry, and never
 # let the cleanup of a temp folder decide the result of the checks.
 for ($attempt = 0; $attempt -lt 10 -and (Test-Path -LiteralPath $temp); ++$attempt) {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $temp) { Start-Sleep -Milliseconds 500 }
+    try { Remove-SosTestDirectory $temp -AllowSubdirectories } catch { Start-Sleep -Milliseconds 500 }
 }
+if (Test-Path -LiteralPath $temp) { Write-Warning "could not remove $temp"; $result = 1 }
 
 $python = (Get-Command python -ErrorAction SilentlyContinue)
 if ($python) {
-    & $python.Source (Join-Path $root 'scripts\np_toolkit2_check.py')
-    if ($LASTEXITCODE -ne 0) { $result = 1 }
+    foreach ($check in 'np_toolkit2_check.py', 'np_toolkit_trophy_check.py') {
+        & $python.Source (Join-Path $root "scripts\$check")
+        if ($LASTEXITCODE -ne 0) { $result = 1 }
+    }
 } else {
     Write-Host '  [warn] python is not installed; the plugin import coverage check was skipped'
 }

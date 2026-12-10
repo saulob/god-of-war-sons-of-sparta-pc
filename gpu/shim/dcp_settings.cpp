@@ -4,6 +4,7 @@
 #include "dcp_graphics.h"
 #include "dcp_keys.h"
 #include "dcp_renderer.h"
+#include "sos_keys.h"
 
 #include <algorithm>
 #include <climits>
@@ -50,7 +51,11 @@ int ParseInt(const std::string& value, int fallback) {
 }
 
 void Set(Values& v, const std::string& key, const std::string& value) {
-    if (key == "show_fps") {
+    if (sos::trophies::notice::IsSettingKey(key)) {
+        sos::trophies::notice::Settings notice = TrophyNotice(v);
+        sos::trophies::notice::ApplySetting(notice, key, value);
+        StoreTrophyNotice(v, notice);
+    } else if (key == "show_fps") {
         v.show_fps = ParseBool(value, v.show_fps);
     } else if (key == "show_ping") {
         v.show_ping = ParseBool(value, v.show_ping);
@@ -123,8 +128,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.unlock_ultimate_tower = ParseBool(value, v.unlock_ultimate_tower);
     } else if (key == "frame_rate") {
         v.frame_rate = DcpFramePacing::ParseFrameRate(value);
+    } else if (key == SOS_ONLINE_CHORD_KEY) {
+        if (const int chord = sos_online_chord_from_name(value.c_str()); chord >= 0) v.online_chord = chord;
     } else if (const int scancode = dcp_key_from_name(value.c_str()); scancode != 0) {
-        std::atomic<int>* const hotkeys[] = {&v.menu_key, &v.window_mode_key};
+        std::atomic<int>* const hotkeys[] = {&v.menu_key, &v.window_mode_key, &v.online_menu_key};
         for (int i = 0; i < DCP_KEY_COUNT - DCP_KEY_FIRST_HOTKEY; ++i) {
             if (key == dcp_key_actions[DCP_KEY_FIRST_HOTKEY + i].ini_key) {
                 *hotkeys[i] = scancode;
@@ -280,6 +287,11 @@ bool SaveDisplayMode() {
 
 bool SaveEntries(const Entries& entries) {
     return WriteEntries(entries);
+}
+
+std::string UserFolder() {
+    std::scoped_lock lock{file_mutex};
+    return file_path.has_parent_path() ? Utf8(file_path.parent_path()) : std::string();
 }
 
 } // namespace DcpSettings

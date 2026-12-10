@@ -70,12 +70,43 @@ proven-safe path.
 The renderer does not attempt to recover from an access violation inside the driver. The safe path
 is selected before the first Vulkan command of the pass.
 
+## Missing graphics on Intel HD 530 and UHD 630 (issues #2 and #9)
+
+Both reports ran 0.1.2. In that version a classic pass that used only the depth or only the stencil
+aspect of a combined depth/stencil image declared the other aspect `DONT_CARE`, so the driver was
+free to discard stencil masks after a depth-only pass and depth after a stencil-only pass. The
+v0.2.0 renderer stores and loads the inactive aspect. It also decodes `B10G11R11` vertex attributes
+in the shader when the device cannot fetch that format, as these drivers report, and returns the
+provoking vertex for a flat attribute read through `V_INTERP_MOV_F32 P0` on every interpolation
+route. Neither reporter has run v0.2.0 on the affected hardware, so the link between these defects
+and each symptom (text, platforms, scenery, map) is not proven. The headless offscreen tests
+(`intel-gen9-render` group) and a manual run of the game under the emulated profile below passed;
+they exercise the capability path, not the Intel driver.
+
+## Emulating the legacy Intel profile
+
+`SOS_EMULATE_GPU=intel-gen9` makes any Vulkan 1.3 GPU report only the device extensions and format
+features that the HD 530 (101.2115) and UHD 630 (101.2135) drivers report, and selects Classic
+Render Pass. Interpolation then takes the driver fallback route with the integer fix, without
+barycentrics, extended dynamic state 3, attachment feedback loops or pipeline binaries. It
+reproduces the capability path, not the Intel driver itself: a problem that appears only on the
+real hardware points to the driver, and its absence on another GPU does not prove the opposite.
+
+The variable is read at startup only and changes no setting. The emulated profile keeps its
+pipeline cache in a folder of its own (`<serial>-<version>-intel-gen9`), so switching it on or off
+never clears or reuses the cache of the real GPU.
+
+A flat attribute read through `V_INTERP_MOV_F32 P0` now returns the provoking vertex on every
+interpolation route. Before, the barycentric and AMD routes returned the first vertex of the
+primitive even when the last vertex was the provoking one.
+
 ## Diagnostics
 
 The first GPU log line names the selected path:
 
 ```text
 GPU compatibility: Classic Render Pass enabled (legacy Intel Vulkan driver, driver family 101)
+GPU compatibility: emulating legacy Intel Gen9 capabilities (SOS_EMULATE_GPU=intel-gen9) on vendor=0x10de ...
 GPU compatibility: Dynamic Rendering enabled, vendor=0x10de device=... driver=...
 ```
 
@@ -90,8 +121,9 @@ dynamic rendering. That is a diagnostic signal, not a silent fallback.
 
 ## Known limitations
 
-- The HD Graphics 530 workaround has not been validated on real HD Graphics 530 hardware. The
-  next release needs a Bug Report or a manual run from the reporter.
+- Neither the Classic Render Pass workaround nor the v0.2.0 depth/stencil, format and interpolation
+  changes have been validated on real HD Graphics 530 or UHD 630 hardware (issues #2 and #9). A Bug
+  Report or a manual run from an affected system is still needed.
 - The driver branch match is intentionally limited to Gen9/Gen9.5 Windows Intel devices. A newer
   driver for those devices is still covered by the branch match; a different Intel architecture is
   not.

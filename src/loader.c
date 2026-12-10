@@ -18,16 +18,22 @@
 #include "startup_profile.h"
 #include "game_build.h"
 #include "dcpgpu.h"
+#include "runtime_stall.h"
 #include "sos_launcher.h"
 #include "skip_intro.h"
 #include "sos_skip_intro.h"
+#include "startup_overlay.h"
 #include "sos_skip_dialogue.h"
 #include "sos_hermes_unlock.h"
 #include "sos_pit_unlock.h"
+#include "sos_pit_stats.h"
+#include "pit_telemetry.h"
+#include "runtime_integrity.h"
 #include "sos_reveal_full_map.h"
 #include "sos_reveal_map_points.h"
 #include "sos_exit_game.h"
 #include "runtime_cheats.h"
+#include "sos_pit_online.h"
 #include "controller_prompts.h"
 #include "prompt_dialog.h"
 #include "image_glyphs.h"
@@ -300,7 +306,11 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
             runtime_memory_commit_fault(fault_address, (int)record->ExceptionInformation[0]))
             return EXCEPTION_CONTINUE_EXECUTION;
         const int64_t cost = sos_cost_begin();
-        if (gpu_enabled && dcpgpu_handle_fault(info, (void *)record->ExceptionInformation[1])) {
+        const int fault_wait = gpu_enabled && runtime_thread_note_fault_begin((uintptr_t)info->ContextRecord->Rip,
+                                                                               (uintptr_t)info->ContextRecord->Rsp);
+        const int gpu_fault = gpu_enabled && dcpgpu_handle_fault(info, (void *)record->ExceptionInformation[1]);
+        runtime_thread_note_fault_end(fault_wait);
+        if (gpu_fault) {
             sos_cost_end(SOS_COST_GPU_FAULT, cost, 1);
             runtime_redzone_after_fault(info->ContextRecord);
             return EXCEPTION_CONTINUE_EXECUTION;
@@ -376,7 +386,13 @@ static void posix_fault_handler(int sig, siginfo_t *si, void *uc_void) {
         const uintptr_t fault_address = (uintptr_t)si->si_addr;
         if (runtime_memory_wait_carve(fault_address)) return;
         const int64_t cost = sos_cost_begin();
-        if (gpu_enabled && dcpgpu_handle_fault(uc_void, si->si_addr)) {
+        const ucontext_t *context = (const ucontext_t *)uc_void;
+        const int fault_wait = gpu_enabled && context &&
+            runtime_thread_note_fault_begin((uintptr_t)context->uc_mcontext.gregs[REG_RIP],
+                                            (uintptr_t)context->uc_mcontext.gregs[REG_RSP]);
+        const int gpu_fault = gpu_enabled && dcpgpu_handle_fault(uc_void, si->si_addr);
+        runtime_thread_note_fault_end(fault_wait);
+        if (gpu_fault) {
             sos_cost_end(SOS_COST_GPU_FAULT, cost, 1);
             return;
         }
@@ -740,6 +756,18 @@ static ImportClass classify_import(const char *name, const char *symbol, int lin
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    /* The launcher's graphics probe, in a process of its own so that a driver that hangs or crashes cannot take the
+       launcher with it. Nothing else starts. */
+    if (argc == 3 && !strcmp(argv[1], SOS_GPU_PROBE_OPTION)) {
+#ifdef _WIN32
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+#endif
+        const int probed = sos_gpu_probe_child(argv[2]);
+        fflush(NULL);
+        _Exit(probed);
+    }
+    if (argc > 1 && !strcmp(argv[1], "--sos-prepare"))
+        return sos_recomplauncher_prepare(argc, argv);
 #ifndef _WIN32
     sos_ignore_sigpipe();
 #endif
@@ -751,7 +779,8 @@ int main(int argc, char **argv) {
     int check_imports = 0, cpu_only = 0, list_all = 0, skip_launcher = 0, force_launcher = 0, game_child = 0;
     const char *boot = NULL, *app0 = NULL, *content_profile = NULL;
     const char *prepare_view = NULL, *prepare_image = NULL;
-    const char *user_dir = "user", *logs_dir = "logs", *log_file = NULL;
+    static const char default_user_dir[] = "user", default_logs_dir[] = "logs";
+    const char *user_dir = default_user_dir, *logs_dir = default_logs_dir, *log_file = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--check-imports")) check_imports = 1;
         else if (!strcmp(argv[i], "--list-all")) list_all = 1;
@@ -775,7 +804,34 @@ int main(int argc, char **argv) {
         }
     }
 
-    char log_path[4200];
+    SosPaths paths = {0};
+    const SosPathRequest path_request = { boot, content_profile, app0, user_dir, logs_dir };
+    const int managed = sos_recomplauncher_managed();
+    int resolved_paths = 0;
+    if (managed) {
+        if (prepare_view || !sos_resolve_paths(&path_request, &paths)) {
+            fprintf(stderr, "%s\n", paths.error[0] ? paths.error : "Invalid managed startup");
+            return 1;
+        }
+        resolved_paths = 1;
+        logs_dir = paths.logs_dir;
+        if (!game_child || !sos_managed_child_log(logs_dir, log_file)) log_file = NULL;
+    }
+#ifndef _WIN32
+    else if (!prepare_view && ((getenv("APPIMAGE") && *getenv("APPIMAGE")) ||
+                              (getenv("SOS_PORTABLE_DIR") && *getenv("SOS_PORTABLE_DIR")))) {
+        const SosPathRequest portable = { boot, content_profile, app0,
+                                         user_dir == default_user_dir ? NULL : user_dir,
+                                         logs_dir == default_logs_dir ? NULL : logs_dir };
+        if (!sos_resolve_paths(&portable, &paths)) {
+            fprintf(stderr, "%s\n", paths.error);
+            return 1;
+        }
+        resolved_paths = 1;
+        logs_dir = paths.logs_dir;
+    }
+#endif
+    char log_path[4200] = {0};
     /* An existing --log file is continued: the session log tools\build.ps1 -Run started. */
     int log_started = 0;
     if (log_file) log_started = runtime_log_continue(log_file, log_path, sizeof(log_path));
@@ -827,10 +883,8 @@ int main(int argc, char **argv) {
     runtime_thread_reserve_tls();
 #endif
 
-    SosPaths paths;
     sos_startup_phase("configuration load");
-    const SosPathRequest path_request = { boot, content_profile, app0, user_dir, logs_dir };
-    if (!sos_resolve_paths(&path_request, &paths)) fail(paths.error);
+    if (!resolved_paths && !sos_resolve_paths(&path_request, &paths)) fail(paths.error);
     static char settings_file[4200];
     snprintf(settings_file, sizeof(settings_file), "%s/sons_of_sparta.ini", paths.user_dir);
     runtime_log_set_detailed(sos_detailed_logging(settings_file));
@@ -847,7 +901,7 @@ int main(int argc, char **argv) {
         if (!sos_logs_directory(paths.logs_dir, log_started ? log_path : NULL, log_folder, sizeof(log_folder)))
             snprintf(log_folder, sizeof(log_folder), "%s", paths.logs_dir);
         const SosLauncherConfig launcher = { paths.app0, paths.image_dir, paths.user_dir, settings_file, log_folder,
-                                            skip_launcher, force_launcher, system_usable, game_process,
+                                            skip_launcher && !force_launcher, force_launcher, system_usable, game_process,
                                             log_started ? log_path : NULL };
         sos_startup_phase("launcher handoff");
         const SosLauncherResult launched = sos_launcher_run(&launcher);
@@ -881,7 +935,8 @@ int main(int argc, char **argv) {
             return 0;
         }
 #endif
-        if (!sos_resolve_paths(&path_request, &paths)) fail(paths.error);
+        const SosPathRequest selected = {boot, content_profile, app0, paths.user_dir, paths.logs_dir};
+        if (!sos_resolve_paths(&selected, &paths)) fail(paths.error);
     }
     printf("Overlay compatibility: %s game process\n", game_child ? "separate" : "original");
     if (!check_imports) {
@@ -911,8 +966,8 @@ int main(int argc, char **argv) {
         if (!check_imports && !cpu_only) {
             /* A first run rewrites the icon bundle (long, legitimate): its own phase, which the watchdog never reports. */
             sos_startup_phase("controller icon preparation");
-            sos_prepare_controller_icons(app0, paths.image_dir, sos_controller_prompts_from_file(settings_file), icons_supported,
-                                         &controller_icons);
+            sos_prepare_controller_icons(app0, paths.image_dir, user_dir, sos_controller_prompts_from_file(settings_file),
+                                         icons_supported, &controller_icons);
             sos_startup_stage_result("controller icon preparation", 1, "%s",
                                      controller_icons.assets[0] ? "prepared copies in use" : "game files in use");
         }
@@ -933,6 +988,8 @@ int main(int argc, char **argv) {
             puts("Controller icons: prepared copies in use");
         runtime_savedata_configure("CUSA57767");
         trophy_runtime_configure(app0, user_dir);
+        trophy_runtime_set_unlock_gate(runtime_online_viewing);
+        runtime_savedata_set_write_gate(runtime_online_saves_held);
         runtime_pad_set_settings(settings_file);
     }
     dcpgpu_register_kernel();
@@ -1035,15 +1092,17 @@ int main(int argc, char **argv) {
     const size_t point_stub_bytes = reveal_full_map_wanted ? SOS_REVEAL_MAP_POINT_STUB_BYTES : 0;
     const size_t dialogue_stub_offset = SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES + SOS_PROMPT_DIALOG_STUB_BYTES +
         SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES + SOS_EXIT_GAME_STUB_BYTES + SOS_IMAGE_GLYPHS_STUB_BYTES +
-        SOS_CHEAT_STUB_BYTES + point_stub_bytes;
+        SOS_CHEAT_STUB_BYTES + point_stub_bytes + SOS_PIT_ONLINE_STUB_BYTES;
     const size_t dialogue_stub_bytes = skip_dialogue_wanted ? SOS_SKIP_DIALOGUE_STUB_BYTES : 0;
-    const size_t stub_area = round_page(dialogue_stub_offset + dialogue_stub_bytes);
+    const size_t stats_stub_offset = dialogue_stub_offset + dialogue_stub_bytes;
+    const size_t stub_area = round_page(stats_stub_offset + SOS_PIT_STATS_STUB_BYTES);
     char compat_key[64] = "";
     {
         SosGameBuild compat_build;
         if (sos_game_build(paths.image_dir, &compat_build))
             snprintf(compat_key, sizeof(compat_key), "%s-%s", compat_build.title_id, compat_build.version);
     }
+    runtime_online_configure(settings_file, user_dir, compat_key[0] ? compat_key : NULL);
     const CpuCompatPlan compat = cpu_compat_plan(CPU_COMPAT_BOOT_IMAGE, compat_key, isa_host_features(), cpu_compat_forced());
     const size_t compat_area = round_page(compat.stub_bytes);
     image = allocate(round_page(size) + stub_area + compat_area);
@@ -1112,6 +1171,7 @@ int main(int argc, char **argv) {
             printf("Controller prompts: Automatic requested but unavailable: not a supported game build\n");
         }
     }
+    sos_startup_overlay_begin(skip_intro_wanted);
     if (runtime_memory_prepare()) fail("guest memory unavailable");
     {
         uint64_t sdk = 0;
@@ -1127,8 +1187,10 @@ int main(int argc, char **argv) {
             gpu_enabled = 1;
             printf("GPU: window and presenter ready, %u HLE symbols\n", dcpgpu_symbol_count());
             sos_startup_milestone("GPU ready");
-        } else
+        } else {
+            sos_startup_overlay_cancel();
             printf("GPU: video core not started (see the log)\n");
+        }
     }
 
     sos_startup_phase("module registration");
@@ -1285,9 +1347,11 @@ int main(int argc, char **argv) {
             char skip_key[64];
             snprintf(skip_key, sizeof(skip_key), "%s-%s", skip_build.title_id, skip_build.version);
             char skip_message[160];
-            sos_skip_intro_apply(image, size, skip_key, image + round_page(size), stub_area, skip_message, sizeof(skip_message));
+            sos_skip_intro_set_ready_callback(sos_startup_overlay_ready);
+            if (!sos_skip_intro_apply(image, size, skip_key, image + round_page(size), stub_area, skip_message, sizeof(skip_message)))
+                sos_startup_overlay_cancel();
             printf("Skip Intro: %s\n", skip_message);
-        }
+        } else sos_startup_overlay_cancel();
     }
     if (hermes_unlock_wanted) {
         char hermes_message[200] = "unavailable: not a supported game build";
@@ -1359,9 +1423,28 @@ int main(int argc, char **argv) {
         uint8_t *cheat_stubs = image + round_page(size) + SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES +
                                SOS_PROMPT_DIALOG_STUB_BYTES + SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES +
                                SOS_EXIT_GAME_STUB_BYTES + SOS_IMAGE_GLYPHS_STUB_BYTES;
+        runtime_cheats_set_online(runtime_online_play_enabled());
         runtime_cheats_install(image, size, prompt_key[0] ? prompt_key : NULL, cheat_stubs, SOS_CHEAT_STUB_BYTES, cheat_message,
                                sizeof(cheat_message));
         printf("Cheats: hooks %s\n", cheat_message);
+    }
+    {
+        char online_message[200] = "unavailable";
+        uint8_t *online_stubs = image + round_page(size) + SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES +
+                                SOS_PROMPT_DIALOG_STUB_BYTES + SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES +
+                                SOS_EXIT_GAME_STUB_BYTES + SOS_IMAGE_GLYPHS_STUB_BYTES + SOS_CHEAT_STUB_BYTES + point_stub_bytes;
+        const int online_hooks = sos_pit_online_install(image, size, compat_key[0] ? compat_key : prompt_key, online_stubs,
+                                                        SOS_PIT_ONLINE_STUB_BYTES, online_message, sizeof(online_message));
+        if (online_hooks < 0) fail(online_message);
+        printf("Pit Online: %s (%d hooks)\n", online_message, online_hooks);
+    }
+    {
+        char stats_message[200] = "unavailable";
+        const int stats_hooks = sos_pit_stats_install(image, size, compat_key[0] ? compat_key : prompt_key,
+                                                      image + round_page(size) + stats_stub_offset, SOS_PIT_STATS_STUB_BYTES,
+                                                      stats_message, sizeof(stats_message));
+        if (stats_hooks < 0) fail(stats_message);
+        printf("Pit Statistics: %s (%d hooks)\n", stats_message, stats_hooks);
     }
     const char *map_status = sos_reveal_full_map_apply(image, size, prompt_key, reveal_full_map_wanted);
     printf("Reveal Full Map: %s\n", map_status);
@@ -1430,8 +1513,11 @@ int main(int argc, char **argv) {
         sos_startup_milestone("linked modules initialized");
     }
     runtime_cheats_start(settings_file);
+    runtime_integrity_start(user_dir, sos_pit_stats_in_pit);
+    pit_telemetry_service_start(settings_file, user_dir, compat_key[0] ? compat_key : prompt_key);
     sos_startup_phase("guest entry");
     start_stall_watchdog();
+    runtime_stall_watch_start();
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);
     printf("Runtime: Unity bootstrap entered\n");
     sos_startup_milestone("Unity bootstrap entered");

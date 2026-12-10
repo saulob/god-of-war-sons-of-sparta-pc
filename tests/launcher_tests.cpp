@@ -15,6 +15,8 @@
 #include <string_view>
 #include <vector>
 
+#include "crypto.h"
+#include "embedded_file.h"
 #include "game_files.h"
 #include "game_process.h"
 #include "game_profile.h"
@@ -33,6 +35,10 @@
 
 namespace fs = std::filesystem;
 using namespace sos;
+
+namespace sos {
+extern const EmbeddedFile kPageIconFiles[];
+}
 
 namespace {
 
@@ -80,14 +86,15 @@ std::vector<fs::path> SourceFiles(const fs::path& folder) {
 std::string Relative(const fs::path& path) { return path.lexically_relative(kRoot).generic_string(); }
 
 void TestPages() {
-    const std::vector<std::string> expected = {"Play",     "Display",  "Graphics",   "Gameplay", "Cheats",
-                                               "Controls", "Trophies", "Bug Report", "About"};
+    const std::vector<std::string> expected = {"Play",     "Display",  "Graphics", "Gameplay",   "Online", "Leaderboards",
+                                               "Cheats",   "Controls", "Trophies", "Bug Report", "About"};
     std::vector<std::string> actual;
     for (const PageId page : kPageOrder) {
         actual.emplace_back(PageName(page));
     }
-    Check(actual == expected, "page order is Play, Display, Graphics, Gameplay, Cheats, Controls, Trophies, Bug Report, About");
-    Check(std::count(actual.begin(), actual.end(), "Online") == 0, "no Online page");
+    Check(actual == expected,
+          "page order is Play, Display, Graphics, Gameplay, Online, Leaderboards, Cheats, Controls, Trophies, Bug Report, About");
+    Check(std::count(actual.begin(), actual.end(), "Online") == 1, "Online page present");
     Check(std::count(actual.begin(), actual.end(), "Cheats") == 1, "Cheats page present");
     Check(std::count(actual.begin(), actual.end(), "Bug Report") == 1, "Bug Report page present");
     Check(std::count(actual.begin(), actual.end(), "Trophies") == 1, "Trophies page present");
@@ -95,7 +102,31 @@ void TestPages() {
 
 int IconPixels(float scale) { return static_cast<int>(21.0f * scale + 0.5f); }
 
+void TestOnlineGlobe() {
+    const PageIconAsset* asset = FindPageIcon(PageId::kOnline);
+    Check(asset && std::string_view(asset->file) == "online.svg" && asset->optical_scale == 0.90f,
+          "Online maps to the reference Globe at the reference optical scale");
+    const EmbeddedFile* file = kPageIconFiles;
+    while (file->name && std::string_view(file->name) != "online.svg") ++file;
+    Check(file->name != nullptr, "the compiled icon table contains online.svg");
+    if (!file->name) return;
+
+    std::string blob = "blob " + std::to_string(file->size);
+    blob.push_back('\0');
+    blob.append(reinterpret_cast<const char*>(file->data), file->size);
+    uint8_t digest[20]{};
+    Check(crypto::Sha1(reinterpret_cast<const uint8_t*>(blob.data()), blob.size(), digest) &&
+              std::string_view(reinterpret_cast<const char*>(digest), sizeof(digest)) ==
+                  "\xf9\x9a\x13\x4b\x39\x91\xd0\xf5\xdc\xad\x6a\xe7\x95\x14\xc5\x5c\x72\x17\x5c\x0c",
+          "the linked Online SVG has the Alienation and Dragon's Crown Globe Git blob hash");
+    for (const int pixels : {21, 32, 47}) {
+        Check(RenderPageIcon(PageId::kOnline, pixels) == RasterizeIcon(file->data, file->size, 0.90f, pixels),
+              "the sidebar rasterizes the embedded Globe at " + std::to_string(pixels) + " pixels");
+    }
+}
+
 void TestIcons() {
+    TestOnlineGlobe();
     const fs::path icons = kRoot / "assets" / "launcher" / "icons";
     std::set<std::string> referenced;
     for (const PageId page : kPageOrder) {
@@ -145,8 +176,22 @@ void TestIcons() {
             on_disk.insert(entry.path().filename().string());
         }
     }
-    Check(on_disk == referenced, "icons folder holds exactly the page icons");
-    Check(on_disk.count("online.svg") == 0, "no online.svg");
+    for (const FileIconAsset& medal : kMedalCoin) referenced.insert(medal.file);
+    referenced.insert(kIneligibleIcon.file);
+    referenced.insert("medal.svg");
+    Check(on_disk == referenced, "icons folder holds exactly the page and Leaderboards icons");
+    for (size_t i = 0; i < std::size(kMedalCoin); ++i) {
+        const std::vector<uint8_t> coin = RenderFileIcon(kMedalCoin[i], 48), number = RenderFileIcon(kMedalNumber[i], 48);
+        const auto covered = [](const std::vector<uint8_t>& rgba) {
+            size_t count = 0;
+            for (size_t at = 3; at < rgba.size(); at += 4) count += rgba[at] > 127;
+            return count;
+        };
+        Check(!coin.empty() && !number.empty() && coin != number && covered(coin) > covered(number),
+              "a medal draws its coin and its numeral as separate layers, placed alike");
+    }
+    Check(!RenderFileIcon(kIneligibleIcon, 24).empty(), "the ineligible mark renders");
+    Check(on_disk.count("online.svg") == 1, "online.svg present");
     Check(fs::is_regular_file(icons / "SOURCES.md"), "icons SOURCES.md kept");
     const std::string sources = ReadFile(icons / "SOURCES.md");
     for (const std::string& file : on_disk) {
@@ -267,7 +312,7 @@ void TestVersion() {
     const size_t at = cmake.find("project(sons_of_sparta_pc VERSION ");
     Check(at != std::string::npos, "project version is declared");
     const std::string declared = at == std::string::npos ? "" : cmake.substr(at + 34, 5);
-    Check(declared == "0.1.2", "project version is 0.1.2");
+    Check(declared == "0.2.0", "project version is 0.2.0");
     Check(std::string(SOS_PORT_VERSION) == declared, "launcher version comes from the project version");
     const std::string tagged = "v" + declared;
     const std::string packaged = ReadFile(kRoot / "packaging" / "README.txt");
@@ -278,8 +323,13 @@ void TestVersion() {
     Check(Contains(ReadFile(kRoot / "docs" / "LINUX.md"), "Runtime status (" + tagged + ")"), "LINUX.md names the project version");
     Check(Contains(ReadFile(kRoot / "docs" / "BUG_REPORT.md"), "The PC port version (`" + declared + "`)"),
           "BUG_REPORT.md names the project version");
-    Check(Contains(ReadFile(kRoot / "packaging" / "release-notes.md"), "## What's fixed in " + tagged),
-          "release notes describe the project version");
+    const std::string notes = ReadFile(kRoot / "packaging" / "release-notes.md");
+    Check(Contains(notes, "# God of War: Sons of Sparta PC v@VERSION@ - Exclusive Online Co-op, Leaderboards and Trophies") &&
+              Contains(notes, "## Release highlights") && Contains(notes, "| Report | Area / symptom | Status in v@VERSION@ |") &&
+              Contains(notes, "| Issue | Status in v@VERSION@ |"),
+          "release notes take the project version from the release run");
+    Check(Contains(ReadFile(kRoot / "docs" / ("release-" + declared + ".md")), "**Windows users upgrading from"),
+          "the manual upgrade warning of this version exists");
     Check(Contains(ReadFile(kRoot / ".recomp.json"), "Public native PC release " + tagged + ","),
           "recomp metadata names the project version");
     // "release over vX.Y.Z" names the previous release on purpose.
@@ -294,17 +344,15 @@ void TestVersion() {
     Check(Contains(ReadFile(kRoot / "launcher" / "CMakeLists.txt"), "SOS_PORT_VERSION=\"${PROJECT_VERSION}\""),
           "launcher and updater definition comes from the project version");
     Check(Contains(ReadFile(kRoot / "launcher" / "update_config.cpp"), "SOS_PORT_VERSION"), "updater reports the port version");
-    const std::string literal = "0.2.0";
-    for (const char* folder : {"launcher", "src", "assets", "packaging", "tests", "tools"}) {
+    for (const char* folder : {"launcher", "src", "assets", "tests", "tools"}) {
         for (const fs::path& path : SourceFiles(kRoot / folder)) {
             const std::string name = Relative(path);
             if (name.find("third_party/") != std::string::npos || name == "tests/launcher_tests.cpp") {
                 continue;
             }
-            Check(!Contains(ReadFile(path), literal), name + " has no 0.2.0");
+            Check(!Contains(ReadFile(path), declared), name + " does not repeat the project version");
         }
     }
-    Check(!Contains(cmake, literal), "CMakeLists.txt has no 0.2.0");
 }
 
 void TestApplicationIcon() {
@@ -432,6 +480,10 @@ void TestSettings() {
     Check(Contains(text, "display_mode = borderless") || Contains(text, "display_mode=borderless"), "display mode written");
     Check(Contains(text, "vsync = 0") || Contains(text, "vsync=0"), "booleans are written as 0/1");
     Check(Contains(text, "God of War: Sons of Sparta user settings"), "settings file header names the game");
+    size_t temporary_files = 0;
+    for (const auto& entry : fs::directory_iterator(file.parent_path()))
+        temporary_files += entry.path().filename().string().find(".tmp") != std::string::npos ? 1 : 0;
+    Check(temporary_files == 0, "saving settings leaves no temporary file beside the settings file");
     {
         std::ofstream(file, std::ios::app) << "custom_line = keep\n# a comment\n";
     }
@@ -511,10 +563,16 @@ void TestSettings() {
         Check(managed.count(action.ini_key) == 1, std::string("managed key binding: ") + action.ini_key);
     }
     Check(managed.count(SOS_SKIP_DIALOGUE_BUTTON_KEY) == 1, "managed Skip Dialogue controller button");
+    Check(managed.count(SOS_ONLINE_CHORD_KEY) == 1, "managed online menu controller combination");
     Check(managed.count("asian_menu_buttons") == 0 && managed.count("local_coop") == 0, "no Asian Menu Buttons or co-op setting");
-    for (const std::string& key : managed) {
-        Check(key.find("online") == std::string::npos && key.find("lobby") == std::string::npos, "no online setting: " + key);
+    for (const char* key : {kOnlineEnabledKey, kOnlineNameKey, kOnlineLobbyVisibleKey, kOnlineLobbyKey, kOnlineStunKey,
+                            kOnlineUpnpKey, kOnlineUdpPortKey}) {
+        Check(managed.count(key) == 1, std::string("managed online setting: ") + key);
     }
+    Check(IsValidSetting(kOnlineEnabledKey, "0") && IsValidSetting(kOnlineEnabledKey, "1") &&
+          !IsValidSetting(kOnlineEnabledKey, "2"), "online enabled is a boolean");
+    Check(IsValidSetting(kOnlineNameKey, "Alpha_1") && !IsValidSetting(kOnlineNameKey, "two words"), "online name rules");
+    Check(IsValidSetting(kOnlineUdpPortKey, "7201") && !IsValidSetting(kOnlineUdpPortKey, "70000"), "online port rules");
 
     {
         LauncherSettings settings(file);
@@ -630,6 +688,39 @@ void TestSettings() {
               "one physical button, shown as Y, Triangle or both by prompt style");
         Check(CheatsMenuHelp("Press F10 while playing.", "F8") == "Press F8 while playing.",
               "the cheats help follows the Cheats menu hotkey");
+    }
+    {
+        LauncherSettings settings(file);
+        ResetKeys(settings);
+        Check(SavedKey(settings, SOS_KEY_HOTKEY_ONLINE_MENU) == SDL_SCANCODE_F9 && SavedOnlineChord(settings) == 0 &&
+                  std::string(sos_online_chords[0].label) == "L3 + R3",
+              "the online menu defaults to F9 and L3 + R3");
+        Check(PortHotkeyConflict(settings, SOS_KEY_HOTKEY_ONLINE_MENU, SDL_SCANCODE_F10) != nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_HOTKEY_CHEATS_MENU, SDL_SCANCODE_F9) != nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_HOTKEY_ONLINE_MENU, SDL_SCANCODE_SPACE) != nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_CROSS, SDL_SCANCODE_F9) != nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_CROSS, SDL_SCANCODE_W) == nullptr &&
+                  PortHotkeyConflict(settings, SOS_KEY_HOTKEY_ONLINE_MENU, SDL_SCANCODE_F7) == nullptr,
+              "the online menu key is shared with no hotkey and no game control");
+        Check(IsValidSetting(SOS_ONLINE_CHORD_KEY, "back+r3") && IsValidSetting(SOS_ONLINE_CHORD_KEY, "off") &&
+                  !IsValidSetting(SOS_ONLINE_CHORD_KEY, "banana"),
+              "a saved controller combination is one of the presets");
+        Check(OnlineChordUses(0, SDL_GAMEPAD_BUTTON_LEFT_STICK) && !OnlineChordUses(0, SDL_GAMEPAD_BUTTON_NORTH) &&
+                  !OnlineChordUses(sos_online_chord_from_name("off"), SDL_GAMEPAD_BUTTON_LEFT_STICK),
+              "a combination knows its own buttons");
+        SetKey(settings, SOS_KEY_HOTKEY_ONLINE_MENU, SDL_SCANCODE_F7);
+        settings.Set(SOS_ONLINE_CHORD_KEY, "r1+l3");
+        Check(settings.Save(), "the online shortcuts save");
+        SosKeyMap map;
+        sos_keys_load(Utf8(file).c_str(), &map);
+        Check(map.scancode[SOS_KEY_HOTKEY_ONLINE_MENU] == SDL_SCANCODE_F7 &&
+                  map.online_chord == sos_online_chord_from_name("r1+l3") &&
+                  SavedOnlineChord(LauncherSettings(file)) == map.online_chord,
+              "the runtime and the launcher read the saved online shortcuts");
+        ResetKeys(settings);
+        Check(SavedKey(settings, SOS_KEY_HOTKEY_ONLINE_MENU) == SDL_SCANCODE_F9 && SavedOnlineChord(settings) == 0 &&
+                  settings.Save(),
+              "Reset Keys restores both online shortcuts");
     }
 
     {
@@ -857,7 +948,76 @@ void TestProfile() {
     const std::string summary = SettingsSummary(LauncherSettings(fs::path()), &builds[0]);
     Check(Contains(summary, "Settings: God of War: Sons of Sparta PC v") && Contains(summary, "CUSA57767 1.00"),
           "run log settings line names the game and build");
-    Check(!Contains(Lower(summary), "online"), "run log settings has no online line");
+    Check(Contains(Lower(summary), "online play"), "run log settings names online play");
+}
+
+// Clears are gold; Defeats and Deaths red; every other card keeps a neutral icon. Deaths show a dash until a run observed
+// them, and an unknown value never takes an accent.
+void TestLeaderboardCards() {
+    const std::string page = ReadFile(kRoot / "launcher" / "leaderboard_page.cpp");
+    Check(Contains(page, "{\"Clears\", CountText(c->clears), M::kClears, StatAccent::kClear}") &&
+              Contains(page, "{\"Defeats\", CountText(c->defeats), M::kDefeats, StatAccent::kDefeat}") &&
+              Contains(page, "{\"Total Deaths\", Optional(c->deaths), M::kDeaths, StatAccent::kDefeat,"),
+          "Community: Clears gold, Defeats and Total Deaths red");
+    for (const char* neutral : {"{\"Pit Runs\", CountText(c->runs), M::kRuns}", "{\"Win Rate\", rate(c->win_rate), M::kWinRate}",
+                                "{\"Unique Participants\", CountText(c->participants), M::kParticipants}",
+                                "{\"Solo Runs\", CountText(c->solo_runs), M::kSolo}",
+                                "{\"Local Co-op Runs\", CountText(c->local_runs), M::kLocalCoop}",
+                                "{\"Online Co-op Runs\", CountText(c->online_runs), M::kOnlineCoop}",
+                                "{\"Online Duos\", CountText(c->duos), M::kDuos}", "{\"Rooms Cleared\", CountText(c->rooms_cleared), M::kRooms}",
+                                "{\"Time Played\", FormatDuration(c->play_ms), M::kTime}"}) {
+        Check(Contains(page, neutral), std::string("Community neutral card with its icon: ") + neutral);
+    }
+    const size_t records = page.find("void LeaderboardPage::DrawMyRecords(");
+    const std::string mine = records == std::string::npos ? std::string() : page.substr(records);
+    size_t cards = 0;
+    for (size_t at = mine.find("DrawCards(ui, {"); at != std::string::npos; at = mine.find("DrawCards(ui, {", at + 1)) ++cards;
+    Check(cards == 1 && !Contains(mine, "Competitive Records") && !Contains(mine, "The Pit Progress"),
+          "My Records: one card section, not Pit Progress plus Competitive Records");
+    std::string last = "";
+    bool order = true;
+    for (const char* label : {"\"Total Runs\"", "\"Clears\"", "\"Defeats\"", "\"Deaths\"", "\"Personal Best\"", "\"Deepest Run\"",
+                              "\"Global Rank\"", "\"Friends Rank\""}) {
+        const size_t at = mine.find(std::string("{") + label);
+        order = order && at != std::string::npos && (last.empty() || at > mine.find(last));
+        last = std::string("{") + label;
+    }
+    Check(order && Contains(mine, "              4);"), "My Records: eight cards in four columns, in the approved order");
+    Check(Contains(mine, "local(&LocalRecords::played), MetricIcon::kRuns") &&
+              Contains(mine, "local(&LocalRecords::cleared), MetricIcon::kClears, StatAccent::kClear") &&
+              Contains(mine, "local(&LocalRecords::defeated), MetricIcon::kDefeats, StatAccent::kDefeat") &&
+              Contains(mine, "Optional(local_deaths), MetricIcon::kDeaths, StatAccent::kDefeat"),
+          "My Records: Runs, Clears, Defeats and Deaths come from the local history");
+    Check(Contains(mine, "mine ? Optional(mine->best_score) : \"--\", MetricIcon::kTrophy") &&
+              Contains(mine, "MetricIcon::kRooms") && Contains(mine, "rank(&MyRecords::score_rank), MetricIcon::kGlobe") &&
+              Contains(mine, "rank(&MyRecords::friends_score_rank), MetricIcon::kFriends"),
+          "My Records: Personal Best, Deepest Run and the ranks come from the server answer and dash without it");
+    Check(!Contains(mine, "r->played + mine") && !Contains(mine, "mine->runs") && !Contains(mine, "mine->clears"),
+          "My Records: local and server counters are never added or repeated");
+    Check(Contains(page, "void LeaderboardPage::DrawEligibilitySummary(") && Contains(mine, "DrawEligibilitySummary(ui, *r)") &&
+              Contains(page, "\"Pending Submissions\"") && Contains(page, "r.ineligible() > 0 ? IntegrityColor(t, IntegrityTone::kIneligible) : t.dim"),
+          "My Records: a compact eligibility summary follows the cards; ineligible turns red only above zero");
+    Check(Contains(page, "Optional(r.PendingDelivery(account_))") && !Contains(page, "r.pending") && Contains(page, "DeliveryLabel(run, local_->records)"),
+          "Pending Submissions come from the delivery queue and show a dash when it cannot be read; runs are labelled by delivery");
+    const std::string service = ReadFile(kRoot / "src" / "pit_telemetry_service.cpp");
+    Check(Contains(service, "event.set(\"publish\", bool(g_sender))") && Contains(service, "MarkDelivery(g_user_dir"),
+          "history runs record their publication consent and the lobby's answer");
+    Check(Contains(mine, "DrawLocalRuns(ui)") && Contains(mine, "mine->duos") && Contains(mine, "mine->notes") && Contains(mine, "mine->has_trophies"),
+          "My Records: run history, mode, duo, trophy and rejected-result details are kept");
+    Check(Contains(page, "Pit Runs: every run that started. Clears: runs completed successfully. Defeats: runs that ended in defeat. "),
+          "the page tells Runs, Clears, Defeats and Deaths apart");
+    Check(Contains(page, "Historical death data unavailable"), "older runs say their deaths are unavailable");
+    Check(!Contains(page, "deaths are not counted by the game") && !Contains(page, "Enemies defeated and deaths"),
+          "the page no longer claims deaths cannot be counted");
+    Check(page.find("DrawMetricIcon(draw, ImVec2(min.x + layout.icon_x") < page.find("draw->AddText(number_font, number_h, ImVec2(min.x + layout.value_x") &&
+              page.find("CardLayout(pad, number_h, s,") != std::string::npos,
+          "the icon is drawn before the value, through the one shared layout");
+    Check(Contains(page, "known ? card.accent") && Contains(page, "card.value != \"--\""), "an unknown value never takes an accent");
+    Check(Contains(page, "StarMark()") && Contains(page, "MetricShapes(icon)") && Contains(page, "accent == StatAccent::kNone ? t.dim : tint"),
+          "icons come from the shared shapes; neutral icons are muted");
+    Check(Contains(page, "case Column::kClears:") && Contains(page, "RightAligned(CountText(row.clears), kGold)") &&
+              Contains(page, "row.deaths ? AccentTint(t, StatAccent::kDefeat) : t.dim"),
+          "Players table: gold Clears, red Deaths and a neutral dash when unknown");
 }
 
 void TestLauncherSource() {
@@ -867,7 +1027,8 @@ void TestLauncherSource() {
     has("c.note = \"Play applies the changes. Save keeps them without starting.\";", "footer note is exact");
     has("c.sponsor = {\"Sponsor on GitHub\", kSponsorUrl, sponsor_icon_};", "footer Sponsor on GitHub configured");
     has("c.save_on_play = false;", "Save and Play are separate");
-    has("WithAction(\n        kAccent, Hex(palette::kActionEdge), Hex(palette::kActionLink))", "Midnight theme with palette actions");
+    Check(Contains(source, "WithAction(") && Contains(source, "kAccent, Hex(palette::kActionEdge), Hex(palette::kActionLink)"),
+          "Midnight theme with palette actions");
     has("c.branding.fade_into_page = false;", "header does not fade into the page");
     has("{\"PC PORT   \\xC2\\xB7   \", \"\"}", "subtitle: PC PORT");
     has("{\"v\" SOS_PORT_VERSION \"   \\xC2\\xB7   \", \"\"}", "subtitle: version");
@@ -927,6 +1088,8 @@ void TestLauncherSource() {
     has("ControllerButtonRow(ui)", "Port hotkeys lists the Skip Dialogue controller button");
     has("action == SOS_KEY_HOTKEY_SKIP_DIALOGUE", "the controller button follows Window mode in Port hotkeys");
     has("PortHotkeyConflict(settings_, action, scancode)", "the port hotkeys refuse each other's keys");
+    has("OnlineChordRow(ui)", "Controls offers the online menu controller combination");
+    has("OnlineChordUses(SavedOnlineChord(settings_), button)", "Skip Dialogue refuses a button of the combination");
     has("CheatsMenuHelp(Tr(cheats::kLauncherHelp), menu_key)", "the Cheats page names the saved Cheats menu key");
     for (const char* label : {"ui.SponsorCard", "\"Game files\"", "\"Saves and settings\"", "\"Settings file\"", "\"Show settings file\"",
                               "\"Reset settings\"", "\"Reset all settings\"", "\"Diagnostics\"", "\"Detailed logging\"",
@@ -939,6 +1102,12 @@ void TestLauncherSource() {
         has(label, std::string("Play page ") + label);
     }
     Check(Contains(source, "case PageId::kCheats:") && Contains(source, "PageCheats(ui)"), "the Cheats page is drawn by PageCheats");
+    Check(Contains(source, "case PageId::kOnline:") && Contains(source, "online_page_->Draw(ui)") &&
+              Contains(source, "online_page_->Tick(settings_") && Contains(source, "online_page_->PlayNeedsTest(settings_)") &&
+              Contains(source, "online_page_->PointToConnectionTest()"),
+          "the Online page is drawn by OnlinePage and gates PLAY on its Connection test");
+    Check(fs::is_regular_file(kRoot / "launcher" / "online_page.cpp") && fs::is_regular_file(kRoot / "launcher" / "online_page.h"),
+          "the Online page implementation is present");
     Check(Contains(ReadFile(kRoot / "launcher" / "options.h"), "kCheats") &&
               Contains(ReadFile(kRoot / "launcher" / "page_icons.cpp"), "{PageId::kCheats, \"cheats.svg\""),
           "Cheats page id and icon are present");
@@ -979,32 +1148,32 @@ void TestDocumentation() {
     Check(Contains(readme, "## The Pit of Agonies") && Contains(readme, "Unlock The Pit Early"), "README explains The Pit option");
 }
 
-void TestNoOnlineBackend() {
-    for (const char* file : {"online_client.cpp", "online_client.h", "online_page.cpp", "online_page.h", "online_view.cpp",
-                             "online_view.h", "online_settings.cpp", "online_settings.h", "online_status_script.c",
-                             "controller_prompts.cpp", "exit_game_script.c", "menu_buttons.c", "text_fix.c",
-                             "frame_rate.c", "resolution.c"}) {
-        Check(!fs::exists(kRoot / "launcher" / file), std::string("launcher has no ") + file);
-    }
-    const std::vector<std::string> forbidden = {"online_page", "online_client", "online_view", "OnlinePage", "kOnline",
-                                                "online.svg", "Connection test", "PlayNeedsTest", "lobby", "Lobby",
-                                                "IncidentPage", "Worker URL"};
+void TestOnlineBackend() {
+    Check(fs::is_regular_file(kRoot / "launcher" / "online_page.cpp") && fs::is_regular_file(kRoot / "launcher" / "online_page.h"),
+          "the launcher has the Online page");
+    Check(fs::is_regular_file(kRoot / "src" / "online" / "online_service.cpp") &&
+              fs::is_regular_file(kRoot / "src" / "online" / "pit_sync.cpp"),
+          "the game has the online service and Pit sync");
+    const std::vector<std::string> forbidden = {"DCP_DASHBOARD_TOKEN", "dcp-lobby", "DragonsCrownPro", "alienation-lobby",
+                                                "ALN_DASHBOARD_TOKEN", "el-chavo-kart-pc", "ECK_LOBBY"};
     for (const fs::path& path : SourceFiles(kRoot / "launcher")) {
         const std::string name = Relative(path);
-        if (name.find("launcher/third_party/") == 0 || name.find("launcher/updater/third_party/") == 0) {
-            continue;
-        }
+        if (name.find("launcher/third_party/") == 0 || name.find("launcher/updater/third_party/") == 0) continue;
         const std::string text = ReadFile(path);
-        for (const std::string& word : forbidden) {
-            Check(!Contains(text, word), name + " has no " + word);
-        }
+        for (const std::string& word : forbidden) Check(!Contains(text, word), name + " has no " + word);
     }
     Check(Contains(ReadFile(kRoot / "launcher" / "bug_report_page.h"), "MyReports"),
           "the Bug Report page includes My reports");
     Check(Contains(ReadFile(kRoot / "launcher" / "bug_report_link.h"), "ResolveBugReportConfig"),
           "one endpoint resolver configures the report service");
+    const std::string launcher_source = ReadFile(kRoot / "launcher" / "launcher.cpp");
+    Check(Contains(launcher_source, "OnlinePlayRequested(settings_)") &&
+              Contains(launcher_source, "cheats::kOnlineLockoutText") &&
+              Contains(launcher_source, "KeepCheatsOffOnline();"),
+          "Online Play locks the launcher Cheats page and turns cheats off");
+    Check(Contains(launcher_source, "ApplyOnlineEnvironment(EffectiveOnlineConfig(settings))"),
+          "direct startup hands the same Online configuration to the game");
 }
-
 void TestNoAlienationLeftovers() {
     const std::string a = "alien", b = "ation";
     const std::vector<std::string> words = {a + b, "aln_", "cusa04430", "cusa00062", "alienation-pc", "ALN_", "AlnPng"};
@@ -1081,8 +1250,9 @@ int main(int argc, char** argv) {
     TestGameProcess();
     TestProfile();
     TestLauncherSource();
+    TestLeaderboardCards();
     TestDocumentation();
-    TestNoOnlineBackend();
+    TestOnlineBackend();
     TestNoAlienationLeftovers();
     TestTrgPatchSet();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

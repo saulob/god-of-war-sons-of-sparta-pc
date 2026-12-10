@@ -346,8 +346,8 @@ void TestSourceContracts() {
     const std::string serialization = Source("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp");
     const size_t version = serialization.find("static constexpr u32 ShaderBinaryVersion = ");
     Check(version != std::string::npos &&
-              std::stoul(serialization.substr(version + std::string("static constexpr u32 ShaderBinaryVersion = ").size())) >= 9,
-          "ShaderBinaryVersion bumped to 9 (shader output changed)");
+              std::stoul(serialization.substr(version + std::string("static constexpr u32 ShaderBinaryVersion = ").size())) >= 11,
+          "ShaderBinaryVersion includes the packed vertex input and flat P0 changes");
 
     const std::string platform = Source("gpu/shadps4/video_core/renderer_vulkan/vk_platform.cpp");
     for (const char* name : {"Win32", "Xlib", "Wayland", "Metal"}) {

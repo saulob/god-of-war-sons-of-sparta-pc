@@ -96,6 +96,7 @@ private:
     bool mouse_blocked = false; ///< window thread: the last state given to the mouse input
     void RefreshTitle();
     std::chrono::steady_clock::time_point fps_started{};
+    bool fps_streaming = false;
     u64 fps_frames = 0;
     double fps = -1.0; ///< frame rate shown in the title; negative: none
     std::string title_shown;

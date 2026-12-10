@@ -30,6 +30,9 @@ $shim = 'gpu/shim/dcpgpu.cpp'
 $loader = 'src/loader.c'
 
 $mutations = @(
+    # The emulated Intel Gen9 profile's own store
+    @{ Name = 'the emulated profile shares the real GPU store'; File = $storage; Old = 'emulated ? "intel-gen9" : ""'; New = '""' },
+    @{ Name = 'the emulated profile takes over the legacy store'; File = $storage; Old = "        if (!emulated) {`n            AdoptLegacyStore(root, serial, folder);`n        }"; New = '        AdoptLegacyStore(root, serial, folder);' },
     # The bounded IO queue
     @{ Name = 'the drain is unbounded'; File = $queue; Old = 'const bool expired = closed && Clock::now() >= deadline;'; New = 'const bool expired = false;' },
     @{ Name = 'Close is a stop request again (the drain is ignored)'; File = $storage; Old = '    queue->Close(CloseDrainLimit);'; New = '    io_worker.request_stop();' },
@@ -39,12 +42,14 @@ $mutations = @(
     @{ Name = 'Submit is accepted after Close'; File = $queue; Old = "            if (closed) {`n                return false;`n            }"; New = "            if (false) {`n                return false;`n            }" },
     @{ Name = 'a task that throws ends the IO thread'; File = $queue; Old = '} catch (...) {'; New = '} catch (const std::exception&) {' },
     # One store per game build
-    @{ Name = 'the version is missing from the identity'; File = $policy; Old = 'return {.game = GameIdentity(serial, version), .format = format};'; New = 'return {.game = GameIdentity(serial, {}), .format = format};' },
-    @{ Name = 'the cache folder ignores the version'; File = $policy; Old = "    if (!version.empty()) {`n        name += '-';`n        name += version;`n    }"; New = '' },
+    @{ Name = 'the version is missing from the identity'; File = $policy; Old = '.game = GameIdentity(serial, version),'; New = '.game = GameIdentity(serial, {}),' },
+    @{ Name = 'the Vulkan backend is missing from the identity'; File = $policy; Old = 'return std::uint64_t(classic_render_pass) |'; New = 'return 0u |' },
+    @{ Name = 'the vertex input mode is missing from the identity'; File = $policy; Old = '(std::uint64_t(dynamic_vertex_input) << 1)'; New = '0u' },
+    @{ Name = 'the cache folder ignores the version'; File = $policy; Old = 'for (const auto part : {version, emulated_profile}) {'; New = 'for (const auto part : {emulated_profile}) {' },
     @{ Name = 'the GPU side never gets the version'; File = $shim; Old = 'info.app_ver = config.version ? config.version : "";'; New = '' },
     @{ Name = 'the loader does not pass the version'; File = $loader; Old = 'render_target.display_height, game_version };'; New = 'render_target.display_height };' },
     @{ Name = 'the legacy store is rebuilt (deleted) instead of kept'; File = $policy; Old = "    if (profile_match && verdict == StoreVerdict::Legacy) {`n        return StoreAction::Adopt;`n    }"; New = '' },
-    @{ Name = 'the legacy identity record reads as corrupt'; File = $policy; Old = 'return *format == current.format ? StoreVerdict::Legacy : StoreVerdict::Incompatible;'; New = 'return StoreVerdict::Corrupt;' },
+    @{ Name = 'the legacy identity record reads as corrupt'; File = $policy; Old = 'current.render_modes == 0 ? StoreVerdict::Legacy'; New = 'current.render_modes == 0 ? StoreVerdict::Corrupt' },
     @{ Name = 'the old folder is taken over although this build has a store'; File = $policy; Old = 'return separate_folder && legacy_has_store && !own_has_store;'; New = 'return separate_folder && legacy_has_store;' },
     @{ Name = 'an unfinished write counts as a store'; File = $files; Old = "        if (it->is_regular_file(entry_error) && IsStoreFile(it->path()) &&`n            !IsTempFile(it->path())) {`n            return true;"; New = "        if (it->is_regular_file(entry_error) && IsStoreFile(it->path())) {`n            return true;" },
     # Game builds ahead of warm-up builds; warm-up failures

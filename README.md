@@ -2,11 +2,13 @@
 
 # God of War: Sons of Sparta - PC Port
 
-### The PS4 version of God of War: Sons of Sparta running natively on Windows, and experimentally on Linux and Steam Deck, with True Ultrawide, up to 4K, 240 fps, The Pit of Agonies DLC and its local co-op from the start, and the TRG launcher
+### The PS4 version of God of War: Sons of Sparta running natively on Windows, and experimentally on Linux and Steam Deck, with exclusive online co-op in The Pit of Agonies, worldwide leaderboards, trophies, True Ultrawide, up to 4K, 240 fps and the TRG launcher
 
 [![Latest release](https://img.shields.io/github/v/release/saulob/god-of-war-sons-of-sparta-pc?style=for-the-badge&label=release&color=e0bb32&labelColor=07101f&include_prereleases&cacheSeconds=300)](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/saulob/god-of-war-sons-of-sparta-pc/total?style=for-the-badge&color=e0bb32&labelColor=07101f&cacheSeconds=300)](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases)
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20experimental%20%7C%20Steam%20Deck%20experimental-00acc1?style=for-the-badge&labelColor=07101f)
+
+<a href="https://recomplauncher.com/game/god-of-war-sons-of-sparta-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 <sub>The game's original PS4 x86-64 code runs directly on the PC, with replacement PS4 system libraries and a Vulkan renderer derived from <a href="https://github.com/shadps4-emu/shadPS4">shadPS4</a>. It is not an emulator. <b>The game itself is not included</b>: bring your own legally obtained God of War: Sons of Sparta PS4 package.</sub>
 
@@ -14,27 +16,108 @@
 
 <img width="1918" height="811" alt="2026-11-25_18-02" src="https://github.com/user-attachments/assets/a2f109ac-be18-44a5-89b5-9ad51de1db1d" />
 
+## What's new in v0.2.0
+
+The largest update of the port so far. Its headline is **Exclusive Online Co-op in The Pit of Agonies**.
+
+- **Exclusive Online Co-op in The Pit of Agonies**: play The Pit as **Kratos and Deimos** with a friend over the internet. The game's original mode offers **local** co-op on one PC; this port adds **online** co-op through an integrated **Remote Play**: the host's PC runs the game and streams its picture and sound directly to the guest, and the guest's controller plays the second character. Online co-op exists only in The Pit; the story campaign stays single-player. See [Online play](#online-play)
+- **Worldwide Leaderboards**: optional Pit boards, statistics and a Community page shared by every player, with Global and Friends scopes. Only runs that meet the integrity rules are ranked, and cheats are never allowed on the boards. See [Leaderboards and statistics](#leaderboards-and-statistics)
+- **Trophy system and notifications**: the game's own trophy unlocks now reach the local trophy engine, and an in-game notification (icon, name, grade, chime) can be tuned on the launcher's Trophies page. Trophy rankings are part of the Leaderboards
+- **Community**: friend codes, friend requests, invitations and an optional lobby listing, all private by default
+- **RecompLauncher**: the port can be installed and updated from [RecompLauncher](https://recomplauncher.com) with a headless setup. See [Installing](#installing)
+- **Launcher and quality of life**: asynchronous graphics card detection and a lighter startup, an animated loading overlay while Skip Intro is on, and configurable keyboard and controller shortcuts for the online menu
+- **Graphics and compatibility**: changes for legacy Intel Gen9 GPUs (depth/stencil handling, vertex formats, interpolation, cache isolation) that are **not yet confirmed on real Intel hardware**, and a new `SOS_EMULATE_GPU=intel-gen9` profile for testing them. See [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md)
+- **Fixes**: Infinite Magic covers the event and per-second mana paths and Cutscene Fast Forward no longer keeps a stale timeline (both candidate fixes, awaiting confirmation), and the runtime's red-zone protection covers bounded jump-table functions (the Temple of Nike crash, awaiting confirmation in its original scenario)
+- **Diagnostics**: frame-stall and GPU queue-wait reports for the map photo and Eikon capture freezes, whose root cause is **not yet proven**
+
 ## Features
+
+### Online and community
+
+- **Exclusive Online Co-op in The Pit of Agonies**: Kratos and Deimos with one invited friend, as Remote Play of the original local co-op. The host runs the game; the guest receives the picture and sound over an encrypted direct connection and sends its controller back. The campaign stays single-player. See [Online play](#online-play)
+- **Worldwide Leaderboards**: Players, The Pit, Trophies, Community and My Records pages, with Global and Friends scopes, weekly, monthly and all-time periods, and optional participation. See [Leaderboards and statistics](#leaderboards-and-statistics)
+- **Local PS4 trophies** (`NPWR58134_00`, 36 trophies) shown on the launcher's Trophies page, with an in-game notification (icon, name and grade) and chime that the page's **Trophy Notifications** settings control: on or off, position, duration, size, and the sound and its volume separately
+- **Friends**: friend codes, requests and invitations in the launcher's **Online** page, plus an optional listing of the players who chose to be visible
+
+### Gameplay
+
+- **The Pit of Agonies from the beginning**: the game's own challenge mode, reachable without finishing the story first. See [The Pit of Agonies](#the-pit-of-agonies)
+- **Local two-player co-op in The Pit**: the original local co-op, with Kratos and Deimos on the same PC. The story campaign stays single-player
+- **Unlock The Pit Early** and **Unlock Hermes Mode**: two independent launcher options, off by default, that open The Pit and the game's own Hermes Mode from the start. Your campaign save is never modified. See [Hermes Mode](#hermes-mode)
+- **Skip Intro**: skips the startup logos and video and continues to the title screen, with an animated loading overlay while the game starts
+- **Skip Dialogue** advances one spoken line per confirm press and can briefly speed up supported cinematic timelines. See [Skip Dialogue](#skip-dialogue).
+- **Reveal Full Map** uncovers unexplored areas while keeping the game's real exploration progress. See [Reveal Full Map](#reveal-full-map).
+- **Cheats**: God Mode, Super Armor, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (up to 10x), Movement Speed, Jump Height and Pass Through Gates, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** (configurable under Controls > Port hotkeys) changes them for the current session only. Cheats are disabled while Online play is On. See [Cheats](#cheats)
+- **Exit Game** in the title menu
+- **SaveData** with atomic writes and backups
+
+### Graphics and display
 
 - **True Ultrawide Hor+**: 21:9 and 32:9 show more of the world at the sides with the same vertical view, without stretching the gameplay image. The HUD and menus keep their proportions
 - **Up to 4K**: render at 720p, Native (1080p), 1440p, 1800p or 4K. Above 1080p the game runs in its PlayStation 4 Pro mode
 - **High frame rates**: 30, 60 (Original, default), 90, 120, 144, 165, 240 or Unlimited frames per second, with drift-free frame pacing
-- **The Pit of Agonies from the beginning**: the game's own challenge mode, reachable without finishing the story first. See [The Pit of Agonies](#the-pit-of-agonies)
-- **Local two-player co-op in The Pit**: the original local co-op, with Kratos and Deimos on the same PC. The story campaign stays single-player
-- **Unlock The Pit Early** and **Unlock Hermes Mode**: two independent launcher options, off by default, that open The Pit and the game's own Hermes Mode from the start. Your campaign save is never modified. See [Hermes Mode](#hermes-mode)
-- **Skip Intro**: skips the startup logos and video and continues to the title screen
-- **Skip Dialogue** advances one spoken line per confirm press and can briefly speed up supported cinematic timelines. See [Skip Dialogue](#skip-dialogue).
-- **Reveal Full Map** uncovers unexplored areas while keeping the game's real exploration progress. See [Reveal Full Map](#reveal-full-map).
-- **Cheats**: God Mode, Super Armor, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (up to 10x), Movement Speed, Jump Height and Pass Through Gates, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** (configurable under Controls > Port hotkeys) changes them for the current session only. See [Cheats](#cheats)
-- **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu, the Map and Region Report screens and The Pit
-- **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection
+- **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection. The cards are detected in the background, so the launcher stays responsive while the driver loads
 - **Display**: Windowed and Borderless Fullscreen (**F11** switches while playing), monitor selection, and the 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4 shapes
-- **Exit Game** in the title menu
-- **Local PS4 trophies** (`NPWR58134_00`, 36 trophies), offline on this PC, shown on the launcher's Trophies page
-- **SaveData** with atomic writes and backups
+
+### Controllers
+
+- **Controllers**: DualShock 4, DualSense, Xbox and other SDL gamepads. **Controller prompts: Automatic** shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise, or can be forced to either; the Xbox A/B/X/Y, LB/RB and LT/RT glyphs appear in the game's menus and dialogs, including the Settings dialog, the campfire menu, the Map and Region Report screens and The Pit
+
+### Launcher and platforms
+
 - **Bug Report page** in the launcher, with a scrubbed log preview, an optional crash report and **My reports**. See [Reporting problems](#reporting-problems)
 - **Self-updater**: the launcher can install a newer release of the port; the installed game files and the `user` and `logs` folders are kept
+- **RecompLauncher**: install and start the port from [RecompLauncher](https://recomplauncher.com). See [Installing](#installing)
 - **Native builds**: Windows x64, and an experimental native Linux x86-64 AppImage that needs no Proton or Wine
+
+## Online play
+
+**Exclusive Online Co-op in The Pit of Agonies.** The original game offers local co-op: Kratos and Deimos on one PC with two controllers. This port adds **online co-op through an integrated Remote Play** of that local mode. The host's PC runs the only copy of the game, with Kratos and Deimos exactly as in local co-op; the guest receives the host's picture and sound and sends its controller input back, which the host treats as the second controller. Nothing is simulated on the guest's PC. It works only in The Pit of Agonies; the story campaign is single-player.
+
+### Starting a session
+
+1. On both PCs, open the launcher's **Online** page and turn **Online play** On (Off by default). Choose an **Online name** and run the **Connection test**; PLAY stays blocked until a test has finished.
+2. Exchange **friend codes** and add each other under **Friends**. The Pit is invitation-only: there are no public rooms and no matchmaking. The optional **Lobby** listing only shows the players who turned their visibility On.
+3. The host starts the game, enters **The Pit** and, on **Select Challengers**, presses `Y` / `Triangle` or the online menu shortcut to open **Invite Friend**, then chooses a friend who is online.
+4. The guest accepts the invitation from the in-game popup or from the launcher's **Online** page. A guest who is in the middle of a game is warned first: accepting returns the guest's own game to its title screen and **unsaved progress is lost**, as with the game's own Return to Main Menu.
+5. The guest sees the host's game. When the guest's controller reaches the host, **Two Challengers** becomes available and the host confirms it. The guest plays **Deimos**; the host plays **Kratos**.
+
+### What the guest receives and sends
+
+- **Peer to peer, encrypted**: picture, sound, controller input and session control travel only over a direct UDP path between the two PCs, sealed with AES-256-GCM under keys the two PCs agree on per session. The service only introduces the two players; it never carries the game, and there is no relayed play.
+- **Video and audio**: the host streams its game's own image (up to 1920x1080 at 60 fps, 20 Mbit/s, adapting to the connection) as H.264, using a hardware encoder when one is available (NVENC, AMD AMF or Media Foundation on Windows; NVENC or VA-API on Linux and Steam Deck) and x264 on the CPU otherwise, together with the game's own audio. Resizing the host's window does not change the stream.
+- **Remote control of the second player**: the guest's controller buttons, sticks and triggers drive Deimos in combat and in every native menu (chests, Gear, results). Vibration is not sent to the guest.
+- **Shortcuts**: `F9` on the keyboard or `L3 + R3` on the controller open the online menu; on the guest it opens **ONLINE SESSION**, with the Xbox / PS guide button as an alternative. Both shortcuts are configurable under **Controls** in the launcher.
+
+### Joining, leaving and ending a session
+
+- The guest leaves from **ONLINE SESSION > Disconnect**. The guest's own title screen, sound and controller come back, and the guest stays online for another invitation.
+- The session ends when a run ends (clear, defeat, Willful Retreat or the pause menu's exit) or when the host returns to the main menu or leaves The Pit. The guest sees **SESSION ENDED** for a normal or voluntary end, and **HOST DISCONNECTED** after a crash or a lost connection; each side gives up after eight seconds of silence. Both players stay online and can start another session without restarting.
+- A guest who leaves before the host confirmed Two Challengers releases the remote controller; the host gets One Challenger back and Invite Friend is offered again.
+
+### Saves, trophies and cheats
+
+- **The guest's saves are protected**: while it is a guest, a PC writes none of its own saves and unlocks none of its own trophies. Its game waits on the title screen, muted, with a neutral controller, and is never taken back into the game it left.
+- **Cheats are disabled while Online play is On**, on both PCs, so a session is never played with gameplay cheats. Cheats that were On are turned Off when Online play is turned On.
+
+### Requirements and limits
+
+- The same port version and a supported game build (`CUSA57767` 1.00 or 1.01) on both PCs, and a direct UDP connection between them (UPnP is tried by default). Sessions are private and have two seats.
+- **Validated so far**: two instances on one Windows PC with the 1.01 build. Play between two separate computers, the 1.00 build, Linux and Steam Deck has **not** been validated.
+- The online service must run the version published with this release. With an older service the game says so, and online play and the Leaderboards stay unavailable until it is updated.
+
+See [docs/ONLINE.md](docs/ONLINE.md) for the full flow, the shortcuts, the session messages, the stream, the security model and the limitations.
+
+## Leaderboards and statistics
+
+The launcher's **Leaderboards** page has the tabs **Players**, **The Pit**, **Trophies**, **Community** and **My Records**. The game stays authoritative: every result comes from its own Pit state, and a value the game does not keep is shown as `--`, never as 0.
+
+- **What is tracked**: Pit runs, clears, defeats and deaths, rooms cleared, score, time, Agonies and challenges, play mode (solo, local co-op or online co-op) and trophy collections. Boards cover Highest Score, Deepest Run, Fastest Clear, Most Clears, Most Agonies, Agony Mastery, Challenges Completed, Best Duo, Trophy Collection and Trophy Hunters, by week, month and all time, Global or Friends.
+- **Participation is optional**: **Leaderboard Participation** has its own switch on the **Online** page and a one-time notice. Turning it off hides every record of the account from every board. An online guest is published only with its own consent.
+- **Integrity**: a run is ranked only when the Pit progression is clean (no cheat marks), no gameplay cheat or multiplier was on at its start, during it or at its end, and nothing was added by cheat during it. Cheat marks are kept outside the saves and are never cleared. A save that existed before tracking began is marked "not certified" and only runs played after that are judged; an imported or externally edited save never ranks. This tracks the official client; it is not anti-cheat.
+- **Trophies** are still earned with cheats, but a trophy earned with a cheat on is not a clean unlock for the trophy boards.
+
+If the online service is unreachable, the game plays normally and results wait on your PC until they can be delivered.
 
 ## The Pit of Agonies
 
@@ -138,7 +221,9 @@ one works and its limits.
 ## What you need
 
 - Windows 10 or 11, 64-bit
-- **Or, experimental:** 64-bit Linux on x86-64, including the Steam Deck, with glibc 2.31 or newer (see [Linux and Steam Deck](#linux-and-steam-deck))
+- **Or, experimental:** 64-bit Linux on x86-64, including the Steam Deck, with glibc 2.31 or newer; the system's VA-API library (`libva.so.2`, `libva-drm.so.2`, installed with the graphics
+  drivers on SteamOS and desktop distributions) is optional and only enables hardware video encoding and decoding for
+  Online play (see [Linux and Steam Deck](#linux-and-steam-deck))
 - A graphics card and driver with **Vulkan 1.3**
 - An x86-64 processor with **AVX** and **POPCNT**: Intel Core 2nd generation (Sandy Bridge) or newer, or AMD FX or newer.
   **AVX2 is not required.** Processors without AVX are not supported. The game's PS4 code also uses MOVBE, BMI1, LZCNT, F16C and SSE4a; on a processor without
@@ -154,10 +239,29 @@ Some USA 1.01 packages ship as one consolidated package whose metadata says `APP
 launcher recognizes it as 1.01, verifies the bundled executable and modules against the supported 1.01 build, and installs
 it directly; an unknown executable is refused even when the metadata matches.
 
-Both builds have the same features. The PC port version (`0.1.2`) identifies the port, launcher, runtime and renderer; the
+Both builds have the same features. The PC port version (`0.2.0`) identifies the port, launcher, runtime and renderer; the
 game build (`1.00` or `1.01`) identifies the original game content installed from your own `.pkg` files.
 
 ## Installing
+
+### RecompLauncher
+
+Add the port in [RecompLauncher](https://recomplauncher.com/game/god-of-war-sons-of-sparta-pc) and select your own PS4 `.pkg` for USA `CUSA57767` 1.00 or a
+consolidated 1.01. If you choose 1.00 you can also supply the official USA 1.01 update PKG. The release ZIP and AppImage
+carry the RecompLauncher manifest (`recomplauncher.json`) from v0.2.0 on.
+
+RecompLauncher installs the files with `--sos-prepare --game=PATH [--update=PATH]` and starts the game with
+`--sos-skip-launcher`. Use absolute package paths and omit the whole update argument when you have no update.
+In managed mode, `RECOMPLAUNCHER=1` and `RECOMPLAUNCHER_DATA` select the external folder. It holds prepared files
+and boot images under `game/`, settings at `user/sons_of_sparta.ini`, saves under `user/data/savedata/` and
+`user/savedata/`, and logs under `logs/`. RecompLauncher manages program updates. Standalone installs keep their
+own launcher, updater and data folders.
+
+Windows users of any earlier release must install v0.2.0 once by extracting the Windows ZIP over the existing
+installation: the built-in updater of those releases cannot install it. Keep the existing `game`, `user` and `logs`
+folders. Later updates can use the built-in updater.
+
+### Standalone
 
 1. Download **SonsOfSpartaPC-v&lt;version&gt;-windows-x64.zip** from the [latest release](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/latest) and extract it into a folder you can write to.
 2. Run **sons_of_sparta.exe**. The launcher opens.
@@ -177,8 +281,9 @@ game build (`1.00` or `1.01`) identifies the original game content installed fro
 
 **Experimental.** This is a native Linux build, not Proton or Wine, with the same launcher and options as Windows; the only
 Windows-only option is **Allow overlay programs**. The AppImage is built on Ubuntu 20.04 and passes the automated Linux
-tests and packaging checks. v0.1.2 includes fixes based on reports from real Linux and Steam Deck systems, but runtime
-coverage is still more limited than on Windows. Please report Linux-specific problems with the log (see
+tests and packaging checks. The release includes fixes based on reports from real Linux and Steam Deck systems, but
+runtime coverage is still more limited than on Windows, and Online play has not been played on Linux or Steam Deck.
+Please report Linux-specific problems with the log (see
 [Reporting problems](#reporting-problems)).
 
 1. Download **SonsOfSpartaPC-v&lt;version&gt;-x86_64.AppImage** from the [latest release](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/latest) and make it executable (right-click > **Properties** > **Permissions** > **Is executable**, or `chmod +x`).
@@ -237,6 +342,12 @@ from the `logs` folder.
 
 - **Linux and Steam Deck** are experimental: built and checked automatically, with fixes from real Linux and Steam Deck
   reports, but runtime coverage is still more limited than on Windows.
+- **Online co-op** exists only in The Pit of Agonies and has been played only with two instances on one Windows PC and
+  the 1.01 build. Play between two separate computers, the 1.00 build, Linux and Steam Deck is not validated. It needs a
+  direct UDP path between the players, an encoder or enough CPU for x264 on the host, and the online service published
+  with this release.
+- **Leaderboards** are tracked by the official client and are not anti-cheat: a modified client or an external editor that
+  reproduces a recorded state is not detected.
 - **Processors without AVX2** (Intel Sandy Bridge and Ivy Bridge, AMD FX): these are covered by compatibility tests
   that check the supplied instructions one by one against the real game code, but the game has not yet been played on
   such a processor. MOVBE and BMI1 are emulated as they run there, which may cost performance.
@@ -247,8 +358,10 @@ from the `logs` folder.
   cards, choose the discrete one on the launcher's **Display** page.
 - **Legacy Intel graphics on Windows**: Skylake and Gen9.5 integrated GPUs using an Intel 101.x Windows driver switch
   every guest graphics pass to classic render passes, avoiding a known `igvk64.dll` crash inside
-  `vkCmdBeginRendering`. NVIDIA, AMD, Intel Arc, Iris Xe and Mesa ANV keep dynamic rendering. The HD Graphics 530
-  workaround is not yet confirmed on that hardware; see [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md).
+  `vkCmdBeginRendering`. NVIDIA, AMD, Intel Arc, Iris Xe and Mesa ANV keep dynamic rendering. This release also changes
+  depth/stencil handling, vertex formats and shader interpolation for these GPUs after reports of missing text and
+  scenery. None of it is confirmed on real HD Graphics 530 or UHD 630 hardware yet; see
+  [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md).
 - **Overlays**: third-party Vulkan overlays (RivaTuner, Bandicam, OBS hooks) can interfere with graphics start-up. Keep
   **Allow overlay programs** off unless you need it.
 
@@ -292,7 +405,7 @@ See [docs/LINUX.md](docs/LINUX.md) for the full Linux build and AppImage details
 | `tools/` | Build, headless test and local release packaging scripts (Windows and Linux) |
 | `scripts/` | Build parity, import preflight, lifecycle and patch verification gates |
 | `tests/` | Headless unit and mutation test suites |
-| `server/bug-report/` | Standalone Cloudflare Worker for Bug Reports, with its admin dashboard and tests |
+| `server/lobby/` | The Cloudflare Worker for Bug Reports and the invitation-only Pit lobby, with its dashboards and tests |
 | `packaging/` | Application icons, Linux desktop and AppStream metadata, packaged README and licenses |
 | `assets/launcher/` | Launcher art and icons |
 | `docs/` | Platform, import and engineering documentation |

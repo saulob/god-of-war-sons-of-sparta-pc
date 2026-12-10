@@ -36,6 +36,7 @@ static uintptr_t director[8], conversation[16], view[24], sequencer[8], subtitle
 static struct { uintptr_t header[2]; int32_t length; uint16_t chars[64]; } speech;
 
 static bool graph_alive, playing, root_alive, mixer_alive, paused, ignore_click, final_line, refuse_speed;
+static bool root_replaced, director_graph_changed, mixer_graph_changed;
 static unsigned callback_scenario;
 static void *destroyed_view;
 static int roots, clicks, speed_writes;
@@ -53,11 +54,11 @@ static bool ABI handle_valid(const Handle *handle) {
 static bool ABI graph_valid(const Handle *handle) { return graph_alive && same_handle(*handle, graph); }
 static bool ABI graph_playing(const Handle *handle) { return graph_valid(handle) && playing; }
 static void ABI get_graph_mock(const Handle *handle, Handle *out) {
-    *out = handle_valid(handle) ? graph : (Handle){0};
+    *out = handle_valid(handle) && !(mixer_graph_changed && same_handle(*handle, mixer)) ? graph : (Handle){0};
 }
 static int ABI root_count(const Handle *handle) { return graph_valid(handle) ? roots : 0; }
 static void ABI get_root(const Handle *handle, int index, Handle *out) {
-    *out = graph_valid(handle) && index == 0 ? root : (Handle){0};
+    *out = graph_valid(handle) && index == 0 && !root_replaced ? root : (Handle){0};
 }
 static uintptr_t ABI resolver(const Handle *handle) { return graph_valid(handle) ? (uintptr_t)director : 0; }
 static double ABI get_speed(const Handle *handle) { CHECK(same_handle(*handle, root)); return speed; }
@@ -67,7 +68,7 @@ static void ABI set_speed(const Handle *handle, double value) {
     if (!refuse_speed) speed = value;
 }
 static double ABI get_duration(const Handle *handle) { CHECK(same_handle(*handle, root)); return duration; }
-static void ABI director_graph(uintptr_t value, Handle *out) { *out = value == (uintptr_t)director ? graph : (Handle){0}; }
+static void ABI director_graph(uintptr_t value, Handle *out) { *out = value == (uintptr_t)director && !director_graph_changed ? graph : (Handle){0}; }
 static double ABI get_time(const Handle *handle) {
     CHECK(same_handle(*handle, root) || same_handle(*handle, origin));
     return same_handle(*handle, root) ? playhead : 0.047;
@@ -133,6 +134,7 @@ static void setup(void) {
     sos_skip_dialogue_input(0, 0, (uint64_t)focus << 32);
     graph_alive = playing = root_alive = mixer_alive = true;
     paused = ignore_click = final_line = refuse_speed = false;
+    root_replaced = director_graph_changed = mixer_graph_changed = false;
     callback_scenario = 0;
     roots = 1;
     clicks = speed_writes = 0;
@@ -182,8 +184,10 @@ static void *input_worker(void *unused) {
 static void test_input_and_dialogue(void) {
     setup();
     game.conversations[0].origin = (Handle){0};
+    const unsigned uses = sos_skip_dialogue_uses();
     press();
     CHECK(clicks == 1 && game.line.entry == 1 && speed_writes == 0);
+    CHECK(sos_skip_dialogue_uses() == uses + 1);
     sample(1);
     update();
     CHECK(clicks == 1 && game.line.entry == 1);
@@ -204,8 +208,10 @@ static void test_input_and_dialogue(void) {
     SET(subtitles[0], SubtitleSequence, (uintptr_t)&speech);
     subtitle(0);
     ignore_click = true;
+    const unsigned before_ignored = sos_skip_dialogue_uses();
     press();
     CHECK(clicks == 3 && game.line.entry == 0 && speed_writes == 0);
+    CHECK(sos_skip_dialogue_uses() == before_ignored);
     ignore_click = false;
     paused = true;
     press();
@@ -291,8 +297,10 @@ static void test_timeline(void) {
     on_initialize(&stack.context, NULL);
     CHECK(same_handle(game.conversations[0].origin, origin));
     subtitle(0);
+    const unsigned before_scene = sos_skip_dialogue_uses();
     press();
     CHECK(game.acceleration.active && speed == 10 && clicks == 1);
+    CHECK(sos_skip_dialogue_uses() > before_scene);
     press();
     CHECK(clicks == 2 && game.acceleration.pending == 2);
     check_acceleration(game.acceleration.deadline - 1);
@@ -318,6 +326,21 @@ static void test_timeline(void) {
     mixer_alive = false;
     on_tick(NULL, NULL);
     CHECK(speed_writes == 2 && speed == 0.75 && !game.acceleration.active);
+
+    for (int changed = 0; changed < 4; ++changed) {
+        setup();
+        press();
+        if (changed == 0) root_replaced = true;
+        if (changed == 1) director_graph_changed = true;
+        if (changed == 2) mixer_graph_changed = true;
+        if (changed == 3) SET(director, ObjectNative, (uintptr_t)0);
+        on_tick(NULL, NULL);
+        CHECK(!game.acceleration.active && !game.acceleration.pending && speed == 0.75 && speed_writes == 2);
+        root_replaced = director_graph_changed = mixer_graph_changed = false;
+        SET(director, ObjectNative, (uintptr_t)1);
+        press();
+        CHECK(game.acceleration.active && game.acceleration.pending == 1 && speed == 10);
+    }
 
     const SosCheatHandler end[] = {on_scene_change, on_save_load, on_title, on_graph_stop};
     for (unsigned i = 0; i < sizeof(end) / sizeof(*end); ++i) {
@@ -492,9 +515,15 @@ static void test_conversation_boundaries(void) {
     CHECK(game.acceleration.active);
     stack.ret = game.profile->hooks[Update].rva + 4;
     on_initialize(&stack.context, NULL);
-    CHECK(!game.acceleration.active && speed == 0.75);
+    CHECK(!game.acceleration.active && !game.acceleration.pending && speed == 0.75);
     MixerFixture other = {0};
     CHECK(evaluate_continue(&other, 0, 0, 123, mixer));
+    game.conversations[0].origin = origin;
+    SET(dialogue_entries[0], EntryConversation, (int32_t)123);
+    subtitle(0);
+    final_line = false;
+    press();
+    CHECK(game.acceleration.active && game.acceleration.pending == 1 && speed == 10);
 }
 
 static int return_from_stub;

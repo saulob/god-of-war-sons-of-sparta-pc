@@ -8,10 +8,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_file_paths_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'file_paths'
 $source = Join-Path $temp 'test.c'
 @'
 #include "runtime.h"
@@ -320,6 +317,23 @@ int main(int argc, char **argv) {
     posix_close((int)fd);
     check("/dev/null swallows writes", (fd = sce_open("/dev/null", G_WR, 0)) >= 3 && wr((int)fd, "abc", 3) == 3 && rd((int)fd, buffer, 1) == 0);
     posix_close((int)fd);
+    fd = sce_open("/data/profile.txt", G_WR | G_CREAT, 0644);
+    check("the first profile can write to /data", fd >= 3 && wr((int)fd, "A", 1) == 1);
+    posix_close((int)fd);
+    char second_user[512];
+    snprintf(second_user, sizeof(second_user), "%s\\second-user", argv[1]);
+    runtime_file_configure(app0, second_user);
+    check("the second profile has its own writable mounts",
+          runtime_file_translate("/temp0/t", host, sizeof(host)) == 0 && strstr(host, "second-user") &&
+          runtime_file_translate("/download0/t", host, sizeof(host)) == 0 && strstr(host, "second-user") &&
+          sce_open("/data/profile.txt", G_RD, 0) == SCE(2));
+    check("both profiles use the same read-only app0",
+          sce_open("/app0/Hello.txt", G_WR, 0) == SCE(30) &&
+          runtime_file_translate("/app0/Hello.txt", host, sizeof(host)) == 0 && strstr(host, app0));
+    runtime_file_configure(app0, user);
+    fd = sce_open("/data/profile.txt", G_RD, 0);
+    check("the first profile still reads its own data", fd >= 3 && rd((int)fd, buffer, 1) == 1 && buffer[0] == 'A');
+    posix_close((int)fd);
     return failures == 0 ? 0 : 1;
 }
 '@ | Set-Content -LiteralPath $source -Encoding ascii
@@ -336,5 +350,5 @@ $data = Join-Path $temp 'data'
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 & $exe $data
 $result = $LASTEXITCODE
-Remove-Item -LiteralPath $temp -Recurse -Force
+Remove-SosTestDirectory $temp -AllowSubdirectories
 exit $result

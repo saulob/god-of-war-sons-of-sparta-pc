@@ -7,6 +7,7 @@
 #include "runtime.h"
 #include "startup_phase.h"
 #include "startup_profile.h"
+#include "startup_overlay.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -263,6 +264,13 @@ static int contains(const void *buffer,uint64_t size,const char *text) {
 }
 /* Guest log lines that mark coarse startup phases, each noted once. */
 static void note_guest_milestone(const void *buffer,uint64_t size) {
+    static int scene_load_seen;
+    if (!__atomic_load_n(&scene_load_seen,__ATOMIC_RELAXED) &&
+        contains(buffer,size,"SplashScreen: Starting LoadSceneAsync") &&
+        !__atomic_exchange_n(&scene_load_seen,1,__ATOMIC_RELAXED)) {
+        sos_startup_milestone("main menu scene loading started");
+        sos_startup_overlay_scene();
+    }
     static const struct { const char *text, *milestone; } marks[]={
         {"NpToolkit Initialized","guest: NpToolkit initialized"},
         {"Finished Initializing PS4 Scripts","guest: PS4 scripts initialized"},
@@ -272,7 +280,6 @@ static void note_guest_milestone(const void *buffer,uint64_t size) {
         {"SaveSystem completed global save data file","guest: global save loaded"},
         {"SaveSystem loading save file at index 3","guest: save slots loaded"},
         {"SplashScreen: Finished MarkGameAsPreviouslyBooted","guest: booted mark finished"},
-        {"SplashScreen: Starting LoadSceneAsync","guest: scene load begins"},
     };
     static int seen[sizeof(marks)/sizeof(*marks)];
     if (!sos_startup_profile_active()) return;

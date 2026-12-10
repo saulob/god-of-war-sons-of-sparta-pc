@@ -20,4 +20,27 @@ if ! host_has "$(find_library libstdc++.so.6)" 'GLIBCXX_3\.4\.' @GLIBCXX_NEED@ |
     export LD_LIBRARY_PATH="$here/usr/lib/compat${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
+# VA-API is optional. The bundled FFmpeg is linked against libva, so a stand-in for each library the host lacks joins
+# the loader's path (never when the real one exists: the path is searched first). Hardware video encoding and decoding
+# then stay off and x264 is used.
+host_has_soname() {
+    [ -n "$(find_library "$1")" ] && return 0
+    oldifs=$IFS
+    IFS=:
+    for dir in ${LD_LIBRARY_PATH:-}; do
+        [ -n "$dir" ] && [ -r "$dir/$1" ] && { IFS=$oldifs; return 0; }
+    done
+    IFS=$oldifs
+    for ldconfig in ldconfig /sbin/ldconfig; do
+        "$ldconfig" -p 2>/dev/null | grep -F "$1 (" | grep -q 'x86-64' && return 0
+    done
+    return 1
+}
+for soname in libva.so.2 libva-drm.so.2; do
+    if ! host_has_soname "$soname" && [ -d "$here/usr/lib/optional/${soname%.so.*}" ]; then
+        export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$here/usr/lib/optional/${soname%.so.*}"
+        echo "Sons of Sparta: $soname (VA-API) not found; hardware video encoding and decoding are off." >&2
+    fi
+done
+
 exec "$here/usr/bin/sons_of_sparta" "$@"

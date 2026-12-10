@@ -57,6 +57,7 @@ struct Profile {
     bool needs_unorm_fixup{};
     bool needs_clip_distance_emulation{};
     bool supports_shader_stencil_export{};
+    bool unpack_packed_float_vertex_input{};
 
     bool operator==(const Profile&) const = default;
 };

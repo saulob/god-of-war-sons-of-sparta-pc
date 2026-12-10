@@ -32,12 +32,31 @@ target_link_libraries(sos_imgui_sdl PUBLIC SDL3::SDL3)
 
 # Game files (check, PKG unpacking, install, boot image), the trophies (src/trophies) and the settings file: no window
 # needed (tests link only this).
+
+# Online play: the SOS lobby client, identity, STUN/UPnP, direct UDP transport and relay fallback, shared by the
+# launcher and the game runtime.
+file(GLOB SOS_ONLINE_SOURCES CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/src/online/*.cpp)
+if (WIN32)
+    list(FILTER SOS_ONLINE_SOURCES EXCLUDE REGEX "websocket_posix[.]cpp$")
+else()
+    list(FILTER SOS_ONLINE_SOURCES EXCLUDE REGEX "websocket_win[.]cpp$")
+endif()
+add_library(sos_online STATIC ${SOS_ONLINE_SOURCES})
+target_include_directories(sos_online PUBLIC ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(sos_online PRIVATE -Wall -Wextra)
+set_target_properties(sos_online PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+if (WIN32)
+    target_link_libraries(sos_online PUBLIC ws2_32 bcrypt winhttp Threads::Threads)
+else()
+    target_link_libraries(sos_online PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
+endif()
 find_package(ZLIB REQUIRED)
 add_library(sos_launcher_core STATIC boot_image.cpp bug_report.cpp bug_report_link.cpp build_diagnostics.cpp
     controller_icons.cpp icon_bundle.cpp controller_prompts.c prompt_dialog.c image_glyphs.c file_browser.cpp
     game_files.cpp
-    game_install.cpp game_process.cpp game_profile.cpp header_art.cpp install_fs.cpp log_scrubber.cpp options.cpp page_icons.cpp paths.cpp
-    pkg_extract.cpp report_history.cpp resolution.cpp settings.cpp trophy_content.cpp localization/ui_text.cpp
+    game_install.cpp game_process.cpp game_profile.cpp header_art.cpp install_fs.cpp log_scrubber.cpp options.cpp page_icons.cpp paths.cpp recomplauncher.cpp
+    pkg_extract.cpp report_history.cpp resolution.cpp save_integrity.cpp save_lineage.cpp settings.cpp trophy_content.cpp localization/ui_text.cpp
+    leaderboard_model.cpp ${PROJECT_SOURCE_DIR}/src/pit_history.cpp
     updater/json.cpp
     ${PROJECT_SOURCE_DIR}/src/net/json.cpp ${PROJECT_SOURCE_DIR}/src/net/report_link.cpp
     ${PROJECT_SOURCE_DIR}/src/net/websocket.cpp
@@ -47,32 +66,24 @@ add_library(sos_launcher_core STATIC boot_image.cpp bug_report.cpp bug_report_li
     ${PROJECT_SOURCE_DIR}/src/trophies/trophy_view.cpp ${PROJECT_SOURCE_DIR}/src/trophies/trp_archive.cpp)
 target_include_directories(sos_launcher_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(sos_launcher_core PUBLIC SOS_PORT_VERSION="${PROJECT_VERSION}")
-target_link_libraries(sos_launcher_core PUBLIC trg_core SDL3::SDL3 sos_keys sos_startup_phase PRIVATE ZLIB::ZLIB)
+target_link_libraries(sos_launcher_core PUBLIC trg_core SDL3::SDL3 sos_keys sos_startup_phase sos_online PRIVATE ZLIB::ZLIB)
 # Hashes and ciphers: CNG on Windows, OpenSSL's libcrypto elsewhere.
 if (WIN32)
     target_sources(sos_launcher_core PRIVATE crypto_win.cpp ${PROJECT_SOURCE_DIR}/src/net/websocket_win.cpp)
-    target_link_libraries(sos_launcher_core PRIVATE bcrypt winhttp)
+    target_link_libraries(sos_launcher_core PRIVATE bcrypt winhttp shell32)
 else()
     find_package(OpenSSL REQUIRED COMPONENTS SSL Crypto)
     target_sources(sos_launcher_core PRIVATE crypto_openssl.cpp ${PROJECT_SOURCE_DIR}/src/net/websocket_posix.cpp)
     target_link_libraries(sos_launcher_core PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 endif()
 
-# The sidebar's page icons (assets/launcher/icons/*.svg) as a table of byte arrays, page_icons.cpp.
-file(GLOB SOS_PAGE_ICONS CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/assets/launcher/icons/*.svg)
-list(SORT SOS_PAGE_ICONS)
-set(SOS_PAGE_ICON_LIST ${CMAKE_BINARY_DIR}/generated/page_icons.txt)
-file(CONFIGURE OUTPUT ${SOS_PAGE_ICON_LIST} CONTENT "${SOS_PAGE_ICONS}")
-set(SOS_PAGE_ICON_SOURCE ${CMAKE_BINARY_DIR}/generated/page_icon_data.cpp)
-add_custom_command(OUTPUT ${SOS_PAGE_ICON_SOURCE}
-    COMMAND ${CMAKE_COMMAND} -DINPUT_LIST=${SOS_PAGE_ICON_LIST} -DOUTPUT=${SOS_PAGE_ICON_SOURCE} -DSYMBOL=kPageIconFiles
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/embed_files.cmake
-    DEPENDS ${SOS_PAGE_ICON_LIST} ${SOS_PAGE_ICONS} ${CMAKE_CURRENT_SOURCE_DIR}/embed_files.cmake
-    COMMENT "Embedding the page icons")
+include(page_icon_assets.cmake)
+sos_embed_page_icons("${PROJECT_SOURCE_DIR}/assets/launcher/icons")
+add_dependencies(sos_launcher_core sos_page_icons)
 target_sources(sos_launcher_core PRIVATE ${SOS_PAGE_ICON_SOURCE})
 
-add_library(sos_launcher STATIC bug_report_page.cpp host.cpp launcher.cpp my_reports.cpp package_browser.cpp problem_dialog.cpp
-    shift_key.cpp trophy_page.cpp update_config.cpp
+add_library(sos_launcher STATIC bug_report_page.cpp gpu_probe_process.cpp host.cpp integrity_badge.cpp launcher.cpp leaderboard_page.cpp my_reports.cpp online_client.cpp online_page.cpp
+    online_settings.cpp online_view.cpp package_browser.cpp problem_dialog.cpp shift_key.cpp trophy_page.cpp update_config.cpp
     updater/github_release.cpp updater/sha256.cpp updater/third_party/miniz/miniz.c
     updater/update_controller.cpp updater/update_http.cpp updater/update_job.cpp updater/update_paths.cpp
     updater/update_platform.cpp updater/update_ui.cpp updater/update_zip.cpp updater/version.cpp)

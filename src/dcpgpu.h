@@ -34,6 +34,12 @@ int dcpgpu_init(const DcpGpuConfig *config);
 uintptr_t dcpgpu_resolve(const char *scoped_nid);
 /* A compact one-line summary of the first-frame stages, for the STOP/crash report. */
 void dcpgpu_first_frame_summary(char *out, size_t size);
+/* DEBUG_SAULO: guest flips and successful presents so far, and every VideoOut/GPU stage count with the presenter state
+ * on one line (src/runtime_stall.c). */
+void dcpgpu_frame_counts(uint64_t *flips, uint64_t *presents);
+void dcpgpu_progress_summary(char *out, size_t size);
+/* DEBUG_SAULO: GPU command waits and draw pipe drains (gpu/shim/common/fault_watch.h). */
+void dcpgpu_fault_watch_summary(char *out, size_t size);
 /* The first guest GPU operations (shader translation, SPIR-V, pipelines, draw, dispatch, acquire): each none, done,
  * FAILED or STARTED (in flight, with its shader hashes), for the crash report (gpu/shim/dcp_first_ops.h). */
 void dcpgpu_first_ops_summary(char *out, size_t size);

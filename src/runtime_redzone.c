@@ -13,8 +13,8 @@
  * (lea leaves the flags alone), so an exception frame lands below the function's red zone. A site
  * needs 5 bytes for its jmp; instructions moved along never cross a branch target. Functions that a
  * patch changed (a branch out of the image or into the middle of another function) are left alone,
- * as are functions with an indirect jump (a jump table: its targets are unknown, and its entries may
- * sit in the code).
+ * as are functions with an indirect jump that is not a bounded 32-bit jump table outside the code
+ * (resolve_jump_tables): its targets would be unknown.
  *
  * A host without MOVBE, BMI1 or SSE4a raises #UD at those instructions, which loader.c emulates; the exception frame
  * lands the same way, so in a red-zone function they are moved into stubs like the faulting accesses. An INSERTQ with
@@ -43,7 +43,7 @@
 #include <Zydis/Zydis.h>
 #include <cpuid.h>
 
-typedef struct { uint64_t begin, end; uint8_t red, hooked, bad, indirect, rewrite; } RzFunction;
+typedef struct { uint64_t begin, end; uint8_t red, hooked, bad, indirect, rewrite, tables; } RzFunction;
 /* One decoded instruction of a function being rewritten. branch: a direct jcc (1) or jmp (2)
  * that a stub can repeat with a 32-bit displacement (cc: its condition), to image offset `to`. */
 typedef struct { uint64_t at, to; uint8_t length, fault, move, target, moved, branch, cc, rewrite; } RzOp;
@@ -325,8 +325,8 @@ static int inner_target(const RzOp *op) {
 }
 /* Pass 2 for one red-zone function: groups of instructions around each faulting access, each at
  * least 5 bytes, no branch target inside (its first instruction may be one), moved to stubs. A patched function or one
- * with a jump table keeps its code, but each INSERTQ is replaced on its own: no other instruction moves, so unknown
- * branch targets cannot land in what was moved. */
+ * with an unresolved indirect jump keeps its code, but each INSERTQ is replaced on its own: no other instruction moves,
+ * so unknown branch targets cannot land in what was moved. */
 static void protect_function(const RzFunction *f, RzOp *ops, size_t n, int list, uint64_t *moved, uint64_t *skipped,
                              uint64_t *groups) {
     uint64_t here_moved = 0, here_skipped = 0, here_groups = 0;
@@ -374,10 +374,16 @@ static void protect_function(const RzFunction *f, RzOp *ops, size_t n, int list,
     *skipped += here_skipped;
     *groups += here_groups;
 }
+static int resolve_jump_tables(const RzFunction *f, RzOp *ops, size_t n);
 typedef struct { RzFunction f; RzOp *ops; size_t count; } RzPlan;
 static void decode_task(void *context, size_t task) {
     RzPlan *plan = (RzPlan *)context + task;
     plan->ops = decode_function(&plan->f, &plan->count);
+    if (plan->ops && plan->f.red && plan->f.indirect && !plan->f.hooked &&
+        resolve_jump_tables(&plan->f, plan->ops, plan->count)) {
+        plan->f.indirect = 0;
+        plan->f.tables = 1;
+    }
 }
 /* Stub space within relative-jump range of the image: free regions within 1.5 GiB of it. */
 static unsigned char *allocate_near(size_t bytes) {
@@ -455,6 +461,213 @@ static void normalize_volatile(void) {
     }
     rz_volatile_count = n;
 }
+
+/* The analysis' functions while an install decodes them; reach[i]: the furthest end among functions 0..i. */
+static const RzaFunction *rz_functions;
+static uint32_t *rz_reach;
+static size_t rz_function_count;
+
+static int overlaps_code_or_values(uint64_t begin, uint64_t end) {
+    if (!rz_reach) return 1;
+    size_t lo = 0, hi = rz_function_count;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (rz_functions[mid].begin < end) lo = mid + 1; else hi = mid;
+    }
+    if (lo && rz_reach[lo - 1] > begin) return 1;
+    lo = 0, hi = rz_volatile_count;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if ((uint64_t)rz_volatile[mid].offset + rz_volatile[mid].length <= begin) lo = mid + 1; else hi = mid;
+    }
+    return lo < rz_volatile_count && rz_volatile[lo].offset < end;
+}
+
+typedef struct { ZydisDecodedInstruction in; ZydisDecodedOperand op[ZYDIS_MAX_OPERAND_COUNT]; } RzInsn;
+
+static ZydisRegister full_register(ZydisRegister r) {
+    return r == ZYDIS_REGISTER_NONE ? r : ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, r);
+}
+static int writes_register(const RzInsn *x, ZydisRegister r) {
+    if (x->in.meta.category == ZYDIS_CATEGORY_CALL || x->in.meta.category == ZYDIS_CATEGORY_SYSCALL)
+        switch (r) {
+        case ZYDIS_REGISTER_RAX: case ZYDIS_REGISTER_RCX: case ZYDIS_REGISTER_RDX: case ZYDIS_REGISTER_RSI:
+        case ZYDIS_REGISTER_RDI: case ZYDIS_REGISTER_R8: case ZYDIS_REGISTER_R9: case ZYDIS_REGISTER_R10:
+        case ZYDIS_REGISTER_R11:
+            return 1;
+        default:
+            break;
+        }
+    for (unsigned k = 0; k < x->in.operand_count; ++k)
+        if (x->op[k].type == ZYDIS_OPERAND_TYPE_REGISTER && (x->op[k].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) &&
+            full_register(x->op[k].reg.value) == r)
+            return 1;
+    return 0;
+}
+static int terminator(const ZydisDecodedInstruction *in) {
+    return in->meta.category == ZYDIS_CATEGORY_UNCOND_BR || in->meta.category == ZYDIS_CATEGORY_RET ||
+           in->meta.category == ZYDIS_CATEGORY_INTERRUPT || in->meta.category == ZYDIS_CATEGORY_SYSRET ||
+           in->mnemonic == ZYDIS_MNEMONIC_UD2;
+}
+static int decode_op(const RzFunction *f, const RzOp *ops, size_t i, RzInsn *x) { return decode(ops[i].at, f->end, &x->in, x->op); }
+static size_t op_index(const RzOp *ops, size_t n, uint64_t at) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (ops[mid].at < at) lo = mid + 1; else hi = mid;
+    }
+    return lo < n && ops[lo].at == at ? lo : n;
+}
+/* A pop of a callee-saved register on the way out: only pops until a ret or a tail jump out of the function. */
+static int epilogue_pop(const RzFunction *f, const RzOp *ops, size_t n, size_t i) {
+    for (size_t k = i + 1; k < n && k <= i + 16; ++k) {
+        RzInsn x;
+        if (!decode_op(f, ops, k, &x)) return 0;
+        if (x.in.meta.category == ZYDIS_CATEGORY_RET) return 1;
+        if (x.in.mnemonic == ZYDIS_MNEMONIC_POP) continue;
+        uint64_t to;
+        return x.in.meta.category == ZYDIS_CATEGORY_UNCOND_BR && branch_target(&x.in, x.op, ops[k].at, &to) &&
+               (to < f->begin || to >= f->end);
+    }
+    return 0;
+}
+static int lea_table(const RzInsn *x, uint64_t at, ZydisRegister base, uint64_t *table) {
+    ZyanU64 address;
+    if (x->in.mnemonic != ZYDIS_MNEMONIC_LEA || x->op[0].reg.value != base || x->op[1].mem.base != ZYDIS_REGISTER_RIP ||
+        x->op[1].mem.index != ZYDIS_REGISTER_NONE ||
+        ZYAN_FAILED(ZydisCalcAbsoluteAddress(&x->in, &x->op[1], (ZyanU64)(uintptr_t)(rz_image + at), &address)))
+        return 0;
+    *table = (uint64_t)address - (uint64_t)(uintptr_t)rz_image;
+    return 1;
+}
+/* The table register's one value: every write of it in the function is lea reg,[rip+table] or an epilogue pop. */
+static int table_address(const RzFunction *f, const RzOp *ops, size_t n, ZydisRegister base, uint64_t *table) {
+    int found = 0;
+    for (size_t i = 0; i < n; ++i) {
+        RzInsn x;
+        uint64_t here;
+        if (!decode_op(f, ops, i, &x)) return 0;
+        if (!writes_register(&x, base)) continue;
+        if (lea_table(&x, ops[i].at, base, &here)) {
+            if (found && here != *table) return 0;
+            *table = here;
+            found = 1;
+        } else if (x.in.mnemonic != ZYDIS_MNEMONIC_POP || !epilogue_pop(f, ops, n, i)) {
+            return 0;
+        }
+    }
+    return found;
+}
+/* shadPS4's ResolveBoundedJumpTable (src/core/cpu_patches.cpp) for the jmp at ops[j]:
+ *     cmp I, n; ja/jae; ...; movsxd R, dword [B + I*4]; ...; add R, B; ...; jmp R
+ * Marks each entry's target in `mark` and returns where the bounded path starts (no other path may enter it), or 0. */
+static size_t jump_table(const RzFunction *f, const RzOp *ops, size_t n, size_t j, const RzInsn *jump, uint8_t *mark) {
+    enum { BETWEEN = 4, SEARCH = 64, MAX_ENTRIES = 4096 };
+    if (jump->op[0].type != ZYDIS_OPERAND_TYPE_REGISTER || jump->op[0].reg.value != full_register(jump->op[0].reg.value))
+        return 0;
+    const ZydisRegister r = jump->op[0].reg.value;
+    RzInsn x;
+    size_t add = 0;
+    for (size_t k = j; k-- > 0 && j - k <= BETWEEN + 1;) {
+        if (!decode_op(f, ops, k, &x)) return 0;
+        if (x.in.mnemonic == ZYDIS_MNEMONIC_ADD && x.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && x.op[0].reg.value == r &&
+            x.op[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+            add = k;
+            break;
+        }
+        if (writes_register(&x, r) || terminator(&x.in)) return 0;
+    }
+    if (!add) return 0;
+    const ZydisRegister base = x.op[1].reg.value;
+    if (base == r || base != full_register(base) || base == ZYDIS_REGISTER_RSP) return 0;
+    size_t load = 0;
+    ZydisRegister index = ZYDIS_REGISTER_NONE;
+    for (size_t k = add; k-- > 0 && add - k <= BETWEEN + 1;) {
+        if (!decode_op(f, ops, k, &x)) return 0;
+        if (x.in.mnemonic == ZYDIS_MNEMONIC_MOVSXD && x.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER && x.op[0].reg.value == r &&
+            x.op[1].type == ZYDIS_OPERAND_TYPE_MEMORY && x.op[1].mem.base == base && x.op[1].mem.index != ZYDIS_REGISTER_NONE &&
+            x.op[1].mem.scale == 4 && x.op[1].mem.disp.value == 0 && x.op[1].mem.segment != ZYDIS_REGISTER_FS &&
+            x.op[1].mem.segment != ZYDIS_REGISTER_GS) {
+            load = k;
+            index = full_register(x.op[1].mem.index);
+            break;
+        }
+        if (writes_register(&x, r) || writes_register(&x, base) || terminator(&x.in)) return 0;
+    }
+    if (!load) return 0;
+    uint64_t entries = 0;
+    size_t guarded = 0;
+    for (size_t k = load; k-- > 0 && load - k <= SEARCH;) {
+        if (!decode_op(f, ops, k, &x)) return 0;
+        if (x.in.mnemonic == ZYDIS_MNEMONIC_CMP && x.op[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+            full_register(x.op[0].reg.value) == index && x.op[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            const int64_t bound = x.op[1].imm.is_signed ? x.op[1].imm.value.s : (int64_t)x.op[1].imm.value.u;
+            if (bound < 0 || k + 1 >= load || !decode_op(f, ops, k + 1, &x)) return 0;
+            if (x.in.mnemonic == ZYDIS_MNEMONIC_JNBE) entries = (uint64_t)bound + 1;
+            else if (x.in.mnemonic == ZYDIS_MNEMONIC_JNB) entries = (uint64_t)bound;
+            else return 0;
+            guarded = k + 2;
+            break;
+        }
+        if (writes_register(&x, index)) return 0;
+    }
+    if (!entries || entries > MAX_ENTRIES) return 0;
+    /* The table: set by a lea that only straight-line code separates from the load, else the register's one value. */
+    uint64_t table = 0;
+    size_t start = guarded, def = n;
+    for (size_t k = load; k-- > 0 && load - k <= SEARCH;) {
+        if (!decode_op(f, ops, k, &x)) return 0;
+        if (writes_register(&x, base)) { def = k; break; }
+    }
+    int local = def < n && lea_table(&x, ops[def].at, base, &table);
+    if (local) {
+        const size_t from = def + 1 < guarded ? def + 1 : guarded;
+        for (size_t k = from; k <= j && local; ++k) local = !ops[k].target;
+        if (local) start = from;
+    }
+    if (!local && !table_address(f, ops, n, base, &table)) return 0;
+    for (size_t k = start; k <= j; ++k)
+        if (ops[k].target) return 0;
+    if (table > rz_size || entries * 4 > rz_size - table || overlaps_code_or_values(table, table + entries * 4)) return 0;
+    for (uint64_t e = 0; e < entries; ++e) {
+        int32_t relative;
+        memcpy(&relative, rz_image + table + 4 * e, 4);
+        const uint64_t to = table + (uint64_t)(int64_t)relative;
+        const size_t at = to >= f->begin && to < f->end ? op_index(ops, n, to) : n;
+        if (at == n) return 0;
+        mark[at] = 1;
+    }
+    return start;
+}
+/* 1 when every indirect jump of the function is a jump table: their entries become branch targets. Reads only. */
+static int resolve_jump_tables(const RzFunction *f, RzOp *ops, size_t n) {
+    uint8_t *mark = calloc(n ? n : 1, 1);
+    size_t *paths = calloc(2 * (n ? n : 1), sizeof(*paths)), path_count = 0;
+    int ok = mark && paths, any = 0;
+    for (size_t j = 0; ok && j < n; ++j) {
+        RzInsn x;
+        uint64_t to;
+        if (!decode_op(f, ops, j, &x)) { ok = 0; break; }
+        if (x.in.meta.category != ZYDIS_CATEGORY_UNCOND_BR || branch_target(&x.in, x.op, ops[j].at, &to) ||
+            (x.op[0].type == ZYDIS_OPERAND_TYPE_MEMORY && x.op[0].mem.base == ZYDIS_REGISTER_RIP &&
+             x.op[0].mem.index == ZYDIS_REGISTER_NONE))
+            continue;
+        const size_t guarded = jump_table(f, ops, n, j, &x, mark);
+        if (!guarded) { ok = 0; break; }
+        paths[2 * path_count] = guarded;
+        paths[2 * path_count++ + 1] = j;
+        any = 1;
+    }
+    for (size_t p = 0; ok && p < path_count; ++p)
+        for (size_t k = paths[2 * p]; k <= paths[2 * p + 1]; ++k)
+            if (mark[k]) ok = 0;
+    for (size_t k = 0; ok && any && k < n; ++k)
+        if (mark[k]) ops[k].target = 1;
+    free(mark);
+    free(paths);
+    return ok && any;
+}
+
 static unsigned worker_count(uint64_t bytes) {
     const char *forced = getenv("SOS_RED_ZONE_WORKERS");
     const int n = forced ? atoi(forced) : 0;
@@ -572,7 +785,7 @@ uint64_t runtime_redzone_install(unsigned char *image, uint64_t size, const uint
         const uint32_t flags = analysis.functions[i].flags;
         const RzFunction f = {analysis.functions[i].begin, analysis.functions[i].end, (flags & RZA_RED) != 0,
                               (flags & RZA_HOOKED) != 0, (flags & RZA_BAD) != 0, (flags & RZA_INDIRECT) != 0,
-                              rz_rewrite_insertq && (flags & RZA_INSERTQ)};
+                              rz_rewrite_insertq && (flags & RZA_INSERTQ), 0};
         if (!f.red && !f.rewrite) continue;
         if (f.bad) {
             if (list) printf("Red zone: function %#" PRIx64 " (+%#" PRIx64 ") undecodable, left as it is\n", f.begin, f.end - f.begin);
@@ -580,13 +793,22 @@ uint64_t runtime_redzone_install(unsigned char *image, uint64_t size, const uint
         }
         plans[planned++].f = f;
     }
+    rz_functions = analysis.functions;
+    rz_function_count = count;
+    rz_reach = malloc((count ? count : 1) * sizeof(*rz_reach));
+    for (size_t i = 0; rz_reach && i < count; ++i)
+        rz_reach[i] = i && rz_reach[i - 1] > analysis.functions[i].end ? rz_reach[i - 1] : analysis.functions[i].end;
     rza_parallel(workers, planned, decode_task, plans);
-    uint64_t moved = 0, skipped = 0, groups = 0, protected_functions = 0;
+    free(rz_reach);
+    rz_reach = NULL;
+    rz_functions = NULL;
+    uint64_t moved = 0, skipped = 0, groups = 0, protected_functions = 0, resolved = 0;
     for (size_t i = 0; i < planned; ++i) {
         if (!plans[i].ops) continue;
         const uint64_t before = groups;
         protect_function(&plans[i].f, plans[i].ops, plans[i].count, list, &moved, &skipped, &groups);
         if (groups != before) ++protected_functions;
+        resolved += plans[i].f.tables;
         free(plans[i].ops);
     }
     free(plans);
@@ -608,12 +830,12 @@ uint64_t runtime_redzone_install(unsigned char *image, uint64_t size, const uint
     keep_function_starts(&analysis);
     const unsigned tables = analysis.tables;
     rza_free(&analysis);
-    printf("Red zone: %u tables, %zu functions scanned, %" PRIu64 " keep data below rsp, %" PRIu64 " protected "
-           "(left alone: %" PRIu64 " patched, %" PRIu64 " with an indirect jump, %" PRIu64 " undecodable); %" PRIu64
-           " accesses moved in %" PRIu64 " stubs (%zu KiB in %zu blocks), %" PRIu64 " left in place, %" PRIu64
-           " SSE4a instructions rewritten; %s, %u workers, %.0f ms analysis; %.0f ms\n",
-           tables, count, red, protected_functions, hooked, indirect, bad, moved, groups, rz_stub_bytes / 1024, rz_chunks,
-           skipped, rz_rewritten, cache, workers, analysis_ms, elapsed_ms(t0));
+    printf("Red zone: %u tables, %zu functions scanned, %" PRIu64 " keep data below rsp, %" PRIu64 " protected, %" PRIu64
+           " with jump tables resolved (left alone: %" PRIu64 " patched, %" PRIu64 " with an indirect jump, %" PRIu64
+           " undecodable); %" PRIu64 " accesses moved in %" PRIu64 " stubs (%zu KiB in %zu blocks), %" PRIu64
+           " left in place, %" PRIu64 " SSE4a instructions rewritten; %s, %u workers, %.0f ms analysis; %.0f ms\n",
+           tables, count, red, protected_functions, resolved, hooked, indirect - resolved, bad, moved, groups,
+           rz_stub_bytes / 1024, rz_chunks, skipped, rz_rewritten, cache, workers, analysis_ms, elapsed_ms(t0));
     return moved;
 }
 

@@ -12,6 +12,7 @@
 #include "core/emulator_settings.h"
 #include "sdl_window.h"
 #include "startup_phase.h"
+#include "startup_overlay.h"
 #include "video_core/allocation_fallback.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderdoc.h"
@@ -20,9 +21,12 @@
 #include "dcp_present.h"
 #include "dcp_settings.h"
 #include "dcp_startup_watch.h"
+#include "dcp_stream.h"
+#include "dcp_stream_vulkan.h"
 #include "dcp_graphics.h"
 #include "dcp_ultrawide_sides.h"
 #include "dcp_water_diag.h"
+#include "local_game.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/texture_cache/image.h"
@@ -54,6 +58,21 @@
 namespace {
 // Set by the guest's True Ultrawide hooks (src/ultrawide_hooks.c), once per guest frame.
 std::atomic<bool> g_ultrawide_side_mask{false};
+
+void PublishLocalGame(VmaAllocator allocator) {
+    sos::local_game::host_pictures.store(DcpStream::GuestShownFrames(), std::memory_order_relaxed);
+    static std::atomic<u32> calls{0};
+    if (calls.fetch_add(1, std::memory_order_relaxed) % 60 != 0) return;
+    const VkPhysicalDeviceMemoryProperties* memory = nullptr;
+    vmaGetMemoryProperties(allocator, &memory);
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(allocator, budgets);
+    uint64_t used = 0;
+    for (u32 heap = 0; heap < memory->memoryHeapCount; ++heap) {
+        if (memory->memoryHeaps[heap].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) used += budgets[heap].usage;
+    }
+    sos::local_game::gpu_bytes.store(used, std::memory_order_relaxed);
+}
 } // namespace
 
 bool DcpUltrawide::SideMaskWanted() {
@@ -180,6 +199,8 @@ Presenter::~Presenter() {
     draw_scheduler.Finish();
     present_scheduler.Finish();
     flip_scheduler.Finish();
+    stream_capture.Destroy(instance.GetDevice(), instance.GetAllocator(), draw_scheduler);
+    stream_view.Destroy(instance.GetAllocator(), present_scheduler);
     Check(draw_scheduler.CommandBuffer().reset());
     Check(present_scheduler.CommandBuffer().reset());
     Check(flip_scheduler.CommandBuffer().reset());
@@ -429,6 +450,26 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     if (graphics.smaa) {
         image_view = smaa_pass.Render(cmdbuf, draw_scheduler, image_view, image_size, !pp_settings.srgb_input);
     }
+    // The host's stream is the game's own image at the game's own size: it takes the post-process pass once more into a
+    // capture image of the stream's size, before FSR and RCAS (which work at the window's size) and before any overlay or
+    // notice (which only the swapchain image gets). The window never decides what is sent.
+    DcpStream::HostNoteSource(image_size.width, image_size.height);
+    bool stream_recorded = false;
+    if (DcpStream::HostWantsFrame()) {
+        DcpStreamVulkan::Capture::Target capture_target;
+        stream_recorded = stream_capture.Begin(cmdbuf, instance.GetDevice(), instance.GetAllocator(),
+                                               swapchain.GetSurfaceFormat().format, draw_scheduler, capture_target);
+        if (stream_recorded) {
+            Frame capture_frame{};
+            capture_frame.width = capture_target.width;
+            capture_frame.height = capture_target.height;
+            capture_frame.image = capture_target.image;
+            capture_frame.image_view = capture_target.view;
+            pp_pass.Render(cmdbuf, image_view, image_size, capture_frame, pp_settings);
+            stream_capture.End(cmdbuf);
+        }
+        DcpStream::HostNoteOffer(stream_recorded);
+    }
     fsr_settings.enable = graphics.fsr1;
     fsr_settings.use_rcas = graphics.rcas;
     fsr_settings.rcas_attenuation = DcpGraphics::RcasAttenuation(graphics.rcas_strength);
@@ -469,6 +510,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     frame->ready_tick = draw_scheduler.CurrentTick();
     SubmitInfo info{};
     draw_scheduler.Flush(info);
+    if (stream_recorded) {
+        stream_capture.Submitted(frame->ready_tick);
+    }
 
     // dcp: the GPU command thread runs at most one guest frame ahead of the GPU. Without the bound it
     // ran ahead and then blocked wherever a resource ran out, so flips (and the game's frame timing)
@@ -477,6 +521,8 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         draw_scheduler.Wait(previous_frame_tick);
     }
     previous_frame_tick = frame->ready_tick;
+    // The previous frame's work is done now, and so is its capture.
+    stream_capture.Harvest(draw_scheduler, instance.GetAllocator());
     return frame;
 }
 
@@ -605,10 +651,12 @@ void Presenter::PresentLoadingFrame() {
     info.AddWait(swapchain.GetImageAcquiredSemaphore());
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     present_scheduler.Flush(info);
+    bool presented;
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
-        swapchain.Present();
+        presented = swapchain.Present();
     }
+    sos_startup_overlay_presented(presented, false);
     // A few frames a second during start-up: waiting keeps semaphores and the swapchain simple.
     present_scheduler.Finish();
 }
@@ -685,6 +733,7 @@ void Presenter::ReportPresentGeometry(const Frame* frame, vk::Extent2D extent, c
 }
 
 void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame) {
+    const bool startup_ready = !is_reusing_frame && is_game_frame && sos_startup_overlay_state() == SOS_OVERLAY_READY;
     // Free the frame for reuse (a reused frame was taken out of the queue by PrepareLastFrame).
     const auto free_frame = [&] {
         std::scoped_lock fl{free_mutex};
@@ -755,9 +804,13 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         });
     }
 
+    bool stream_watching = false;
     {
         const vk::Extent2D extent = swapchain.GetExtent();
         SetExpectedGameSize(s32(extent.width), s32(extent.height));
+        // A guest shows the host's picture instead of the local game's frame.
+        stream_watching = DcpStream::GuestLive() &&
+                          stream_view.Prepare(cmdbuf, instance.GetAllocator(), swapchain.GetSurfaceFormat().format, present_scheduler);
         const vk::ImageSubresourceRange color_range{
             .aspectMask = vk::ImageAspectFlagBits::eColor,
             .baseMipLevel = 0,
@@ -799,12 +852,14 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer,
                                vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
         const bool stretch = DcpSettings::Get().presentation.load() == DcpGraphics::Stretch;
+        const u32 shown_width = stream_watching ? stream_view.width() : frame->width;
+        const u32 shown_height = stream_watching ? stream_view.height() : frame->height;
         const DcpPresent::Region destination = DcpPresent::DestinationRegion(
-            {frame->width, frame->height}, {extent.width, extent.height}, stretch);
-        const vk::ImageBlit blit = MakeImageBlit(frame->width, frame->height, s32(destination.width),
+            {shown_width, shown_height}, {extent.width, extent.height}, stretch);
+        const vk::ImageBlit blit = MakeImageBlit(shown_width, shown_height, s32(destination.width),
                                                  s32(destination.height), destination.x, destination.y);
-        cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
-                         vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
+        cmdbuf.blitImage(stream_watching ? stream_view.image() : frame->image, vk::ImageLayout::eTransferSrcOptimal,
+                         swapchain_image, vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
         ReportPresentGeometry(frame, extent, blit, stretch, is_reusing_frame);
         // The overlay and the ultrawide side mask over the frame, at display resolution: both need the swapchain
         // image as a colour attachment, so every path goes through it now.
@@ -838,10 +893,14 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         PresentUltrawideSideMask(cmdbuf, swapchain.ImageView(), blit.dstOffsets[1].x - blit.dstOffsets[0].x,
                                  blit.dstOffsets[1].y - blit.dstOffsets[0].y, blit.dstOffsets[0].x,
                                  blit.dstOffsets[0].y);
-        if (!is_reusing_frame && is_game_frame) {
+        // A paced local game flips rarely; the online pump keeps the display's rate on the redraws.
+        if (is_game_frame && (!is_reusing_frame || sos::local_game::paced.load())) {
             DcpOverlay::LogPresent();
+            PublishLocalGame(instance.GetAllocator());
         }
         if (overlay) {
+            DcpOverlay::SetContentRegion(float(blit.dstOffsets[0].x), float(blit.dstOffsets[0].y),
+                                         float(blit.dstOffsets[1].x), float(blit.dstOffsets[1].y));
             DcpOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
         }
         const vk::ImageMemoryBarrier to_present{
@@ -869,7 +928,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     info.AddWait(frame->ready_semaphore, frame->ready_tick);
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     info.AddSignal(frame->present_done);
+    const u64 submitted_tick = scheduler.CurrentTick();
     scheduler.Flush(info);
+    if (stream_watching) stream_view.Submitted(submitted_tick);
 
     // Present to swapchain. Recreation takes the submit lock itself (Swapchain::Destroy).
     bool presented;
@@ -885,6 +946,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     } else {
         RecreateSwapchain();
     }
+    sos_startup_overlay_presented(presented, startup_ready);
 
     free_frame();
     if (!is_reusing_frame && is_game_frame) {

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// The launcher's list of Vulkan devices the renderer can use (the Graphics card row), and the check that Vulkan can run
-// the renderer at all.
+// The check that Vulkan can run the renderer, and the usable devices' names for the launcher's Graphics card row.
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
-#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -14,7 +15,7 @@
 #include "common/types.h"
 #include "dcp_renderer.h"
 #include "dcp_settings.h"
-#include "sdl_window.h"
+#include "gpu_probe_answer.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
@@ -25,9 +26,18 @@ struct VulkanProblem {
     std::string advice;
 };
 
+int MillisecondsSince(std::chrono::steady_clock::time_point& since) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - since).count();
+    since = now;
+    return int(elapsed);
+}
+
 // The renderer's own requirements, asked without its assertions, which end the process with no word to the player.
-std::optional<VulkanProblem> FindVulkanProblem() {
+// `found` also takes the usable cards' names and how long each step took.
+std::optional<VulkanProblem> FindVulkanProblem(sos::gpu_probe::Answer* found = nullptr) {
     using namespace Vulkan;
+    auto step = std::chrono::steady_clock::now();
     static std::unique_ptr<vk::detail::DynamicLoader> loader;
     if (!loader || !loader->success()) {
         loader = std::make_unique<vk::detail::DynamicLoader>();
@@ -53,7 +63,13 @@ std::optional<VulkanProblem> FindVulkanProblem() {
     }
     const VulkanProblem no_driver{"No Vulkan graphics driver was found.",
                                   "Install or update your graphics driver and try again."};
+    if (found) {
+        found->loader_ms = MillisecondsSince(step);
+    }
     auto [result, instance] = CreateProbeInstance();
+    if (found) {
+        found->instance_ms = MillisecondsSince(step);
+    }
     if (result == vk::Result::eErrorIncompatibleDriver) {
         return no_driver;
     }
@@ -65,7 +81,25 @@ std::optional<VulkanProblem> FindVulkanProblem() {
     if (devices_result != vk::Result::eSuccess || devices.empty()) {
         return no_driver;
     }
-    if (std::ranges::none_of(devices, IsDeviceUsable)) {
+    bool any_usable = false;
+    for (const auto& device : devices) {
+        if (!IsDeviceUsable(device)) {
+            continue;
+        }
+        any_usable = true;
+        if (!found) {
+            break;
+        }
+        const auto properties = device.getProperties();
+        const std::string name = properties.deviceName.data();
+        if (std::ranges::find(found->names, name) == found->names.end()) {
+            found->names.push_back(name);
+        }
+    }
+    if (found) {
+        found->devices_ms = MillisecondsSince(step);
+    }
+    if (!any_usable) {
         return VulkanProblem{fmt::format("No graphics card here supports Vulkan {}.{} with the features the game "
                                          "needs.",
                                          major, minor),
@@ -74,14 +108,15 @@ std::optional<VulkanProblem> FindVulkanProblem() {
     return std::nullopt;
 }
 
+bool g_vulkan_usable = false;
+
 // A success is remembered; a failure is asked again, as the player may install a driver and press Play again.
 std::optional<VulkanProblem> CheckVulkan() {
-    static bool usable = false;
-    if (usable) {
+    if (g_vulkan_usable) {
         return std::nullopt;
     }
     auto problem = FindVulkanProblem();
-    usable = !problem;
+    g_vulkan_usable = !problem;
     return problem;
 }
 
@@ -96,6 +131,38 @@ extern "C" int dcp_check_vulkan(char* cause, size_t cause_size, char* advice, si
     std::snprintf(cause, cause_size, "%s", problem->cause.c_str());
     std::snprintf(advice, advice_size, "%s", problem->advice.c_str());
     return 0;
+}
+
+// The launcher's probe process already asked: the UI thread does not load the driver to ask again.
+extern "C" void dcp_accept_vulkan_probe(void) {
+    g_vulkan_usable = true;
+}
+
+extern "C" int dcp_gpu_probe_child(const char* token) {
+    const std::filesystem::path file = sos::gpu_probe::ResultFile(token ? token : "");
+    if (file.empty()) {
+        return 2;
+    }
+    sos::gpu_probe::Answer answer;
+    const auto problem = FindVulkanProblem(&answer);
+    answer.usable = !problem;
+    if (problem) {
+        answer.names.clear();
+        answer.cause = problem->cause;
+        answer.advice = problem->advice;
+    }
+    std::filesystem::path part = file;
+    part += ".part";
+    {
+        std::ofstream out(part, std::ios::binary | std::ios::trunc);
+        out << sos::gpu_probe::FormatAnswer(answer);
+        if (!out.flush()) {
+            return 2;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(part, file, ec);
+    return ec ? 2 : 0;
 }
 
 // Vulkan stops the start only when the player's Renderer setting needs it.
@@ -113,39 +180,4 @@ extern "C" int dcp_check_renderer(const char* settings_file, char* cause, size_t
     default:
         return dcp_check_vulkan(cause, cause_size, advice, advice_size);
     }
-}
-
-extern "C" int dcp_gpu_names(char (*names)[256], int max) {
-    using namespace Vulkan;
-#ifndef _WIN32
-    if (CheckVulkan()) {
-        return 0;
-    }
-#endif
-    int count = 0;
-    {
-        auto instance = CreateInstance(Frontend::WindowSystemType::Headless, false, false);
-        if (!instance) {
-            return 0;
-        }
-        const auto [result, devices] = instance->enumeratePhysicalDevices();
-        if (result != vk::Result::eSuccess) {
-            return 0;
-        }
-        for (const auto& device : devices) {
-            if (count == max || !IsDeviceUsable(device)) {
-                continue;
-            }
-            const auto properties = device.getProperties();
-            const char* name = properties.deviceName.data();
-            bool known = false;
-            for (int i = 0; i < count; ++i) {
-                known |= !std::strcmp(names[i], name);
-            }
-            if (!known) {
-                std::snprintf(names[count++], 256, "%s", name);
-            }
-        }
-    }
-    return count;
 }

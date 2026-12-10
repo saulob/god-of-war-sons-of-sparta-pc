@@ -109,6 +109,8 @@ $UpdaterMutations = @(
         @{ Old = 'return PackageName(version.CoreString(), kWindowsPackageSuffix);'; New = 'return PackageName(version.CoreString(), kLinuxPackageSuffix);' }) },
     @{ Name = 'the published package name changes'; File = 'launcher\release_assets.h'; Test = 'unit'; Recompile = @('tests\update_tests.cpp', 'launcher\updater\update_paths.cpp'); Edits = @(
         @{ Old = 'kWindowsPackageSuffix = "-windows-x64.zip"'; New = 'kWindowsPackageSuffix = "-win64.zip"' }) },
+    @{ Name = 'the temporary folder is swept while the controller is created'; File = $ctl; Test = 'network'; Edits = @(
+        @{ Old = 'UpdateController::UpdateController(UpdateConfig config) : config_(std::move(config)) {'; New = 'UpdateController::UpdateController(UpdateConfig config) : config_(std::move(config)) { StaleWorkspaceSweep sweep(config_, task_);' }) },
     @{ Name = 'the AppImage check uses another name'; File = 'launcher\updater\update_paths.cpp'; Test = 'unit'; Edits = @(
         @{ Old = 'constexpr std::string_view kSuffix = sos::kLinuxPackageSuffix;'; New = 'constexpr std::string_view kSuffix = "-x86.AppImage";' }) }
 )

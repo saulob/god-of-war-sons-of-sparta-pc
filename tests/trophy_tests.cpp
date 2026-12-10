@@ -1,6 +1,10 @@
+#include <atomic>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <fcntl.h>
+#include <map>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -8,12 +12,14 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
 #include "crypto.h"
 #include "dcp_png.h"
 #include "trophy_content.h"
+#include "utf8.h"
 #include "trophies/trophy_key.h"
 #include "trophies/trophy_data.h"
 #include "trophies/trophy_pack.h"
@@ -27,10 +33,27 @@ namespace fs = std::filesystem;
 using namespace sos;
 using namespace sos::trophies;
 
+// What runtime_np_toolkit2.c takes from the rest of the runtime.
+extern "C" {
+uintptr_t runtime_np_toolkit2_resolve(const char* name);
+void runtime_np_toolkit2_reset(void);
+int runtime_log_printf(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    const int written = std::vfprintf(stdout, format, args);
+    va_end(args);
+    return written;
+}
+void runtime_log_flush(void) {}
+int32_t g_logged_out_user = 0;
+int runtime_user_player(int32_t user) { return user >= 1 && user <= 4 && user != g_logged_out_user ? user : 0; }
+}
+
 namespace {
 
-int g_checks = 0;
-int g_failures = 0;
+std::string g_self;
+std::atomic<int> g_checks{0};
+std::atomic<int> g_failures{0};
 
 void Check(bool condition, const char* what, int line) {
     ++g_checks;
@@ -234,6 +257,10 @@ TrophySet LoadedSet() {
 }
 
 void TestErrorCodes() {
+    CHECK(WriteFailureStatus(true, 0) == err::kInsufficientSpace && WriteFailureStatus(true, 4095) == err::kInsufficientSpace);
+    CHECK(WriteFailureStatus(true, 4096) == err::kUnknown && WriteFailureStatus(false, 0) == err::kUnknown);
+    CHECK(err::kInsufficientSpace == int32_t(0x80551612) && err::kUnknown == int32_t(0x80551600) && err::kAbort == int32_t(0x80551607));
+    CHECK(err::kUserNotLoggedIn == int32_t(0x8055161D) && err::kInvalidUserId == int32_t(0x80551625));
     CHECK(err::kInvalidArgument == int32_t(0x80551604) && err::kInvalidHandle == int32_t(0x80551608));
     CHECK(err::kInvalidContext == int32_t(0x80551609) && err::kInvalidTrophyId == int32_t(0x8055160A));
     CHECK(err::kTrophyAlreadyUnlocked == int32_t(0x8055160C) && err::kPlatinumCannotUnlock == int32_t(0x8055160D));
@@ -984,14 +1011,554 @@ void TestNoEmbeddedKey() {
     }
 }
 
+// ---- the NpToolkit2 trophy requests the game sends through UnityNpToolkit2.prx ----
+
+#define GUEST_ABI __attribute__((sysv_abi))
+using ObjectFn = void* (GUEST_ABI*)(void*);
+using SubmitFn = int32_t (GUEST_ABI*)(const void*, void*);
+using ReadFn = int32_t (GUEST_ABI*)(const void*);
+using ReadU32Fn = uint32_t (GUEST_ABI*)(const void*);
+
+constexpr int32_t kSignedOut = int32_t(0x80550006);
+constexpr int32_t kToolkitNotInitialized = int32_t(0x80552e04);
+constexpr uint32_t kTrophyService = 17;
+constexpr uint32_t kRegisterFunction = 97;
+constexpr uint32_t kUnlockFunction = 98;
+
+template <typename T>
+T Tk(const char* nid) {
+    const std::string name = std::string(nid) + "#libSceNpToolkit2";
+    return reinterpret_cast<T>(runtime_np_toolkit2_resolve(name.c_str()));
+}
+
+template <typename T>
+T Peek(const unsigned char* at) {
+    T value;
+    std::memcpy(&value, at, sizeof(value));
+    return value;
+}
+
+void Poke(unsigned char* at, int32_t value) {
+    std::memcpy(at, &value, sizeof(value));
+}
+
+// What the plugin's wrappers do around Toolkit2: build the request, copy the caller's user and trophy id into it,
+// submit it with an empty response.
+class Prx {
+public:
+    struct Sent {
+        uint32_t service = 0;
+        uint32_t function = 0;
+        int32_t response_locked = -1;
+        int32_t response_code = -1;
+    };
+
+    Prx() {
+        CHECK(init_ctor_ && core_init_ && core_term_ && register_ctor_ && register_ && unlock_ctor_ && unlock_ && response_ctor_ &&
+              response_dtor_ && is_locked_ && return_code_ && function_type_ && service_type_);
+    }
+
+    int32_t Init(int32_t user) {
+        alignas(16) unsigned char params[0x98];
+        std::memset(params, 0xA5, sizeof(params));
+        init_ctor_(params);
+        Poke(params + 0x84, user);
+        return core_init_(params);
+    }
+
+    int32_t Term() {
+        unsigned char params[1] = {0};
+        return core_term_(params);
+    }
+
+    int32_t Register(int32_t user, Sent* sent = nullptr) {
+        alignas(16) unsigned char request[0x20];
+        std::memset(request, 0xA5, sizeof(request));
+        register_ctor_(request);
+        return Submit(request, 0x18, register_, user, nullptr, sent);
+    }
+
+    int32_t Unlock(int32_t user, int32_t trophy_id, Sent* sent = nullptr) {
+        alignas(16) unsigned char request[0x20];
+        std::memset(request, 0xA5, sizeof(request));
+        unlock_ctor_(request);
+        return Submit(request, 0x1C, unlock_, user, &trophy_id, sent);
+    }
+
+    // The request the plugin leaves untouched by a caller with no user (-1).
+    void BuildUnlock(unsigned char* request) { unlock_ctor_(request); }
+    void BuildRegister(unsigned char* request) { register_ctor_(request); }
+    uint32_t Service(const unsigned char* request) { return service_type_(request); }
+    uint32_t Function(const unsigned char* request) { return function_type_(request); }
+    int32_t SubmitOther(const unsigned char* request) {
+        alignas(16) unsigned char response[0x18];
+        response_ctor_(response);
+        return other_(request, response);
+    }
+
+private:
+    int32_t Submit(unsigned char* request, size_t size, SubmitFn submit, int32_t user, const int32_t* trophy_id, Sent* sent) {
+        if (user >= 0) {
+            Poke(request + 8, user);
+        }
+        Poke(request + 0xC, 0);
+        request[0x10] = 0;
+        if (trophy_id) {
+            Poke(request + 0x18, *trophy_id);
+        }
+        CHECK(size == 0x18 || size == 0x1C);
+        alignas(16) unsigned char response[0x18];
+        std::memset(response, 0xA5, sizeof(response));
+        response_ctor_(response);
+        const int32_t status = submit(request, response);
+        if (sent) {
+            sent->service = service_type_(request);
+            sent->function = function_type_(request);
+            sent->response_locked = is_locked_(response);
+            sent->response_code = return_code_(response);
+        }
+        response_dtor_(response);
+        return status;
+    }
+
+    ObjectFn init_ctor_ = Tk<ObjectFn>("vbh-MWtjMh4");
+    ReadFn core_init_ = Tk<ReadFn>("LLdnqVnnNBQ");
+    ReadFn core_term_ = Tk<ReadFn>("IcuECtP3L0E");
+    ObjectFn register_ctor_ = Tk<ObjectFn>("wkgY4lDEV9k");
+    SubmitFn register_ = Tk<SubmitFn>("buMmdpEwRuM");
+    ObjectFn unlock_ctor_ = Tk<ObjectFn>("uS05QSvf+tY");
+    SubmitFn unlock_ = Tk<SubmitFn>("QJWQZHC0y4Q");
+    SubmitFn other_ = Tk<SubmitFn>("blewLPEBcMk");
+    ObjectFn response_ctor_ = Tk<ObjectFn>("tlpXm5KLgqk");
+    ObjectFn response_dtor_ = Tk<ObjectFn>("30Zxe35LtBg");
+    ReadFn is_locked_ = Tk<ReadFn>("mIinAn8TvdY");
+    ReadFn return_code_ = Tk<ReadFn>("5-UHpg8s00I");
+    ReadU32Fn function_type_ = Tk<ReadU32Fn>("El4tFb9f8dk");
+    ReadU32Fn service_type_ = Tk<ReadU32Fn>("lzIgWzHltTc");
+};
+
+struct Profile {
+    fs::path app0;
+    fs::path user;
+    std::string app0_utf8;
+    std::string user_utf8;
+
+    fs::path Progress(int user_id = 1) const {
+        return TrophyDirectory(user, kNpId) / ("progress_user" + std::to_string(user_id) + ".txt");
+    }
+    void Open() const { trophy_runtime_configure(app0_utf8.c_str(), user_utf8.c_str()); }
+};
+
+std::vector<Spec> ThirtySixSpecs() {
+    static std::deque<std::string> names;
+    names.clear();
+    std::vector<Spec> specs;
+    for (int id = 0; id < 36; ++id) {
+        names.push_back("Trophy " + std::to_string(id));
+        const char grade = id == 0 ? 'P' : id % 9 == 0 ? 'G' : id % 3 == 0 ? 'S' : 'B';
+        specs.push_back({id, grade, id == 7, id == 0 ? -1 : 0, 0, names.back().c_str(), "Do the thing."});
+    }
+    return specs;
+}
+
+Profile MakeProfile(const fs::path& base, const std::string& name, const std::vector<Spec>& specs = kSpecs,
+                    const char* key_file = nullptr, bool with_pack = true) {
+    Profile profile;
+    profile.user = base / (name + "-user");
+    profile.user_utf8 = Utf8(profile.user);
+    if (!key_file) {
+        WriteAll(profile.user / "keys.json", KeyJson(kKey));
+    } else if (*key_file) {
+        WriteAll(profile.user / "keys.json", key_file);
+    }
+    profile.app0 = MakeGame(base, (name + "-game").c_str(), with_pack ? BuildTrp(StandardEntries(specs)) : std::string());
+    profile.app0_utf8 = Utf8(profile.app0);
+    return profile;
+}
+
+std::map<int, int64_t> ReadProgress(const fs::path& file) {
+    std::map<int, int64_t> out;
+    std::istringstream lines(ReadAll(file));
+    std::string line;
+    while (std::getline(lines, line)) {
+        int id = 0;
+        long long time = 0;
+        if (std::sscanf(line.c_str(), "unlocked %d %lld", &id, &time) == 2) {
+            CHECK(out.emplace(id, time).second);
+        }
+    }
+    return out;
+}
+
+int RunSelfReadingProgress(const Profile& profile, const fs::path& result) {
+    const std::string arguments = " --progress \"" + profile.app0_utf8 + "\" \"" + profile.user_utf8 + "\" \"" + result.string() + "\"";
+#ifdef _WIN32
+    const std::string command = "\"\"" + g_self + "\"" + arguments + "\"";
+#else
+    const std::string command = "\"" + g_self + "\"" + arguments;
+#endif
+    if (std::system(command.c_str()) != 0) {
+        return -1;
+    }
+    return std::atoi(ReadAll(result).c_str());
+}
+
+void TestToolkitRequestLayout() {
+    runtime_np_toolkit2_reset();
+    Prx prx;
+    alignas(16) unsigned char slot[0x40 + 0x20 + 0x40];
+    std::memset(slot, 0xA5, sizeof(slot));
+    unsigned char* request = slot + 0x40;
+    prx.BuildUnlock(request);
+    CHECK(prx.Service(request) == kTrophyService && prx.Function(request) == kUnlockFunction);
+    CHECK(Peek<int32_t>(request + 8) == -1 && Peek<int32_t>(request + 0xC) == 0 && request[0x10] == 0);
+    CHECK(Peek<int32_t>(request + 0x18) == 0 && request[0x1C] == 0xA5 && slot[0x3F] == 0xA5);
+
+    std::memset(slot, 0xA5, sizeof(slot));
+    prx.BuildRegister(request);
+    CHECK(prx.Service(request) == kTrophyService && prx.Function(request) == kRegisterFunction);
+    CHECK(Peek<int32_t>(request + 8) == -1 && request[0x18] == 0xA5 && slot[0x3F] == 0xA5);
+
+    CHECK(prx.Unlock(1, 1) == kToolkitNotInitialized && prx.Register(1) == kToolkitNotInitialized);
+}
+
+void TestToolkitUnlockPersists(const fs::path& base) {
+    const Profile profile = MakeProfile(base, "tk-main", ThirtySixSpecs());
+    profile.Open();
+    runtime_np_toolkit2_reset();
+    Prx prx;
+    CHECK(prx.Init(1) == 0);
+
+    TrophyPageContent content = LoadTrophyPage(profile.app0, profile.user);
+    CHECK(content.state == TrophyPageState::kList && content.view.total == 36 && content.view.unlocked == 0);
+    CHECK(!fs::exists(profile.Progress()));
+
+    Prx::Sent sent;
+    CHECK(prx.Register(1, &sent) == 0 && sent.service == kTrophyService && sent.function == kRegisterFunction);
+    CHECK(sent.response_locked == 0 && sent.response_code == 0);
+    CHECK(prx.Register(1) == 0);
+
+    CHECK(content.view.rows[7].masked);
+    const int32_t status = prx.Unlock(1, 7, &sent);
+    CHECK(status == 0 && status != kSignedOut);
+    CHECK(sent.service == kTrophyService && sent.function == kUnlockFunction && sent.response_locked == 0 && sent.response_code == 0);
+    CHECK(fs::exists(profile.Progress()));
+    const std::string first_file = ReadAll(profile.Progress());
+    CHECK(first_file.rfind("SOS-TROPHIES 1\nnpcommid NPWR00001_00\nunlocked 7 ", 0) == 0);
+    const std::map<int, int64_t> first = ReadProgress(profile.Progress());
+    CHECK(first.size() == 1 && first.count(7) == 1 && first.at(7) > 1000000000);
+
+    content = LoadTrophyPage(profile.app0, profile.user);
+    CHECK(content.view.unlocked == 1 && content.view.rows[7].unlocked && !content.view.rows[7].masked &&
+          content.view.rows[7].unlock_time == first.at(7));
+
+    CHECK(RunSelfReadingProgress(profile, profile.user / "new-process.txt") == 1);
+
+    CHECK(prx.Unlock(1, 7) == err::kTrophyAlreadyUnlocked && ReadAll(profile.Progress()) == first_file);
+    CHECK(prx.Unlock(1, 36) == err::kInvalidTrophyId && prx.Unlock(1, -1) == err::kInvalidTrophyId &&
+          prx.Unlock(1, 200) == err::kInvalidTrophyId);
+    CHECK(prx.Unlock(1, 0) == err::kPlatinumCannotUnlock && ReadAll(profile.Progress()) == first_file);
+
+    for (int id = 1; id <= 5; ++id) {
+        if (id != 0 && id != 7) {
+            CHECK(prx.Unlock(1, id) == 0);
+        }
+    }
+    CHECK(ReadProgress(profile.Progress()).size() == 6);
+    CHECK(ReadProgress(profile.Progress()).at(7) == first.at(7));
+
+    profile.Open();
+    CHECK(prx.Unlock(1, 1) == err::kTrophyAlreadyUnlocked);
+    for (int id = 6; id < 36; ++id) {
+        if (id != 7) {
+            CHECK(prx.Unlock(1, id) == 0);
+        }
+    }
+    const std::map<int, int64_t> all = ReadProgress(profile.Progress());
+    CHECK(all.size() == 36 && all.count(0) == 1 && all.at(7) == first.at(7));
+    content = LoadTrophyPage(profile.app0, profile.user);
+    CHECK(content.view.unlocked == 36 && content.view.percent == 100);
+    CHECK(RunSelfReadingProgress(profile, profile.user / "new-process-all.txt") == 36);
+    CHECK(prx.Unlock(1, 3) == err::kTrophyAlreadyUnlocked);
+    CHECK(prx.Term() == 0);
+    CHECK(prx.Unlock(1, 3) == kToolkitNotInitialized);
+}
+
+void TestToolkitOtherRequestsStayOffline() {
+    runtime_np_toolkit2_reset();
+    Prx prx;
+    alignas(16) unsigned char request[0x20] = {};
+    CHECK(prx.SubmitOther(request) == kToolkitNotInitialized);
+    CHECK(prx.Init(1) == 0 && prx.SubmitOther(request) == kSignedOut);
+}
+
+void TestToolkitConcurrentUnlocks(const fs::path& base) {
+    const Profile profile = MakeProfile(base, "tk-threads");
+    profile.Open();
+    runtime_np_toolkit2_reset();
+    Prx prx;
+    CHECK(prx.Init(1) == 0 && prx.Register(1) == 0);
+
+    const int ids[] = {1, 2, 3, 4, 2, 3, 1, 4};
+    std::atomic<bool> go{false};
+    std::atomic<int> unlocked{0}, already{0}, other{0};
+    std::vector<std::thread> threads;
+    for (const int id : ids) {
+        threads.emplace_back([&, id] {
+            while (!go.load()) {
+                std::this_thread::yield();
+            }
+            const int32_t status = prx.Unlock(1, id);
+            (status == 0 ? unlocked : status == err::kTrophyAlreadyUnlocked ? already : other)++;
+        });
+    }
+    go = true;
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    CHECK(unlocked == 4 && already == 4 && other == 0);
+    const std::map<int, int64_t> saved = ReadProgress(profile.Progress());
+    CHECK(saved.size() == 5 && saved.count(0) == 1);
+    CHECK(!fs::exists(fs::path(profile.Progress()).concat(".tmp")));
+    CHECK(LoadTrophyPage(profile.app0, profile.user).view.unlocked == 5);
+}
+
+void TestToolkitUsersAndProfiles(const fs::path& base) {
+    const Profile a = MakeProfile(base, "test-client-a");
+    const Profile b = MakeProfile(base, "test-client-b");
+    runtime_np_toolkit2_reset();
+    Prx prx;
+
+    a.Open();
+    CHECK(prx.Init(1) == 0 && prx.Register(1) == 0);
+    CHECK(prx.Unlock(1, 1) == 0);
+    CHECK(prx.Unlock(-1, 2) == 0);
+    CHECK(prx.Unlock(9, 3) == err::kInvalidUserId && prx.Unlock(5, 3) == err::kInvalidUserId);
+    g_logged_out_user = 3;
+    CHECK(prx.Unlock(3, 3) == err::kUserNotLoggedIn && prx.Register(3) == err::kUserNotLoggedIn);
+    g_logged_out_user = 0;
+    CHECK(!fs::exists(a.Progress(3)));
+    CHECK(fs::exists(a.Progress()) && !fs::exists(a.Progress(2)));
+    CHECK(ReadProgress(a.Progress()).size() == 2 && ReadProgress(a.Progress()).count(3) == 0);
+    CHECK(!fs::exists(b.Progress()) && !fs::exists(TrophyDirectory(b.user, kNpId) / "progress_user2.txt"));
+
+    CHECK(prx.Unlock(2, 4) == 0);
+    CHECK(ReadProgress(a.Progress(2)).size() == 1 && ReadProgress(a.Progress(2)).count(4) == 1);
+    CHECK(ReadProgress(a.Progress()).size() == 2 && ReadProgress(a.Progress()).count(4) == 0);
+
+    b.Open();
+    CHECK(prx.Unlock(1, 2) == 0);
+    CHECK(ReadProgress(b.Progress()).size() == 1 && ReadProgress(b.Progress()).count(2) == 1);
+    CHECK(ReadProgress(a.Progress()).size() == 2);
+    CHECK(prx.Term() == 0);
+}
+
+void TestToolkitWithoutReadableList(const fs::path& base) {
+    runtime_np_toolkit2_reset();
+    Prx prx;
+    CHECK(prx.Init(1) == 0);
+
+    const Profile no_key = MakeProfile(base, "tk-nokey", kSpecs, "");
+    no_key.Open();
+    CHECK(prx.Register(1) == 0 && prx.Unlock(1, 2) == 0);
+    CHECK(ReadProgress(no_key.Progress()).count(2) == 1);
+
+    TrophyKey wrong = kKey;
+    wrong[3] ^= 1;
+    const Profile bad_key = MakeProfile(base, "tk-badkey", kSpecs, KeyJson(wrong).c_str());
+    bad_key.Open();
+    CHECK(prx.Register(1) == 0 && prx.Unlock(1, 3) == 0);
+    CHECK(ReadProgress(bad_key.Progress()).count(3) == 1);
+
+    const Profile no_pack = MakeProfile(base, "tk-nopack", kSpecs, nullptr, false);
+    no_pack.Open();
+    CHECK(prx.Register(1) == 0 && prx.Unlock(1, 4) == 0);
+    CHECK(ReadProgress(no_pack.Progress()).count(4) == 1);
+}
+
+void TestToolkitFailedWrite(const fs::path& base) {
+    const Profile profile = MakeProfile(base, "tk-write");
+    profile.Open();
+    runtime_np_toolkit2_reset();
+    Prx prx;
+    CHECK(prx.Init(1) == 0 && prx.Register(1) == 0);
+    CHECK(prx.Unlock(1, 1) == 0);
+    const std::string before = ReadAll(profile.Progress());
+
+    const fs::path blocker = fs::path(profile.Progress()).concat(".tmp");
+    WriteAll(blocker / "occupied", "x");
+    CHECK(prx.Unlock(1, 2) == err::kUnknown);
+    CHECK(ReadAll(profile.Progress()) == before);
+    fs::remove_all(blocker);
+
+    CHECK(prx.Unlock(1, 2) == 0);
+    CHECK(ReadProgress(profile.Progress()).size() == 2 && ReadProgress(profile.Progress()).count(2) == 1);
+}
+
+void TestToolkitKeepsExistingProgress(const fs::path& base) {
+    const Profile profile = MakeProfile(base, "tk-keep");
+    WriteAll(profile.Progress(), std::string("SOS-TROPHIES 1\r\nnpcommid ") + kNpId + "\r\nunlocked 3 1700000123\r\nunlocked 2 1700000456\r\n");
+    profile.Open();
+    runtime_np_toolkit2_reset();
+    Prx prx;
+    CHECK(prx.Init(1) == 0 && prx.Register(1) == 0);
+    CHECK(prx.Unlock(1, 3) == err::kTrophyAlreadyUnlocked);
+    CHECK(prx.Unlock(1, 1) == 0);
+    const std::map<int, int64_t> saved = ReadProgress(profile.Progress());
+    CHECK(saved.size() == 3 && saved.at(3) == 1700000123 && saved.at(2) == 1700000456 && saved.at(1) > 1700000456);
+}
+
+void TestToolkitUnicodePaths(const fs::path& base) {
+    const std::string folder = "\xE3\x83\xA6\xE3\x83\xBC\xE3\x82\xB6\xE3\x83\xBC-\xC3\xBC";
+    const fs::path home = base / PathFromUtf8(folder);
+    const Profile profile = MakeProfile(home, "tk-unicode");
+    CHECK(profile.user_utf8.find(folder) != std::string::npos);
+    profile.Open();
+    runtime_np_toolkit2_reset();
+    Prx prx;
+    CHECK(prx.Init(1) == 0 && prx.Register(1) == 0 && prx.Unlock(1, 2) == 0);
+    CHECK(fs::exists(profile.Progress()) && ReadProgress(profile.Progress()).count(2) == 1);
+}
+
+std::string ReadSource(const fs::path& path) {
+    return ReadAll(path);
+}
+
+std::vector<TrophyRuntimeNotice> TakeNotices() {
+    std::vector<TrophyRuntimeNotice> taken;
+    TrophyRuntimeNotice notice;
+    while (trophy_runtime_take_notice(&notice)) {
+        taken.push_back(notice);
+    }
+    return taken;
+}
+
+int g_viewing = 0;
+int ViewingGate() { return g_viewing; }
+
+void TestToolkitNotices(const fs::path& base) {
+    const Profile profile = MakeProfile(base, "tk-notice", ThirtySixSpecs());
+    profile.Open();
+    runtime_np_toolkit2_reset();
+    Prx prx;
+    CHECK(prx.Init(1) == 0 && prx.Register(1) == 0);
+    CHECK(TakeNotices().empty());
+
+    CHECK(prx.Unlock(1, 7) == 0);
+    std::vector<TrophyRuntimeNotice> first = TakeNotices();
+    CHECK(first.size() == 1 && first[0].id == 7 && first[0].grade == int(Grade::kBronze) && std::string(first[0].name) == "Trophy 7" &&
+          std::string(first[0].np_comm_id) == kNpId);
+    CHECK(std::string(first[0].icon).find("Icons") != std::string::npos && std::string(first[0].icon).find(".PNG") != std::string::npos);
+    CHECK(TakeNotices().empty());
+
+    CHECK(prx.Unlock(1, 7) == err::kTrophyAlreadyUnlocked && prx.Unlock(1, 36) == err::kInvalidTrophyId &&
+          prx.Unlock(1, -1) == err::kInvalidTrophyId && prx.Unlock(1, 0) == err::kPlatinumCannotUnlock &&
+          prx.Unlock(9, 2) == err::kInvalidUserId);
+    CHECK(TakeNotices().empty());
+
+    profile.Open();
+    CHECK(prx.Register(1) == 0 && TakeNotices().empty());
+    CHECK(prx.Unlock(1, 7) == err::kTrophyAlreadyUnlocked && TakeNotices().empty());
+
+    const fs::path blocker = fs::path(profile.Progress()).concat(".tmp");
+    WriteAll(blocker / "occupied", "x");
+    CHECK(prx.Unlock(1, 8) == err::kUnknown && TakeNotices().empty());
+    fs::remove_all(blocker);
+    CHECK(prx.Unlock(1, 8) == 0 && TakeNotices().size() == 1);
+
+    for (int id = 1; id < 36; ++id) {
+        if (id != 7 && id != 8) {
+            CHECK(prx.Unlock(1, id) == 0);
+        }
+    }
+    const std::vector<TrophyRuntimeNotice> rest = TakeNotices();
+    CHECK(rest.size() == 34 && rest[32].id == 35 && rest[33].id == 0 && rest[33].grade == int(Grade::kPlatinum));
+    for (size_t i = 0; i < 32; ++i) {
+        CHECK(rest[i].id != 0 && rest[i].id != 7 && rest[i].id != 8);
+    }
+    CHECK(prx.Unlock(1, 12) == err::kTrophyAlreadyUnlocked && TakeNotices().empty());
+
+    const Profile no_key = MakeProfile(base, "tk-notice-nokey", kSpecs, "");
+    no_key.Open();
+    CHECK(prx.Register(1) == 0 && prx.Unlock(1, 3) == 0);
+    const std::vector<TrophyRuntimeNotice> bare = TakeNotices();
+    CHECK(bare.size() == 1 && bare[0].id == 3 && bare[0].grade == 0 && bare[0].name[0] == '\0');
+    CHECK(prx.Unlock(1, 3) == 0 && TakeNotices().empty());
+}
+
+void TestToolkitGuestBoundary(const fs::path& base) {
+    const Profile profile = MakeProfile(base, "tk-guest");
+    profile.Open();
+    runtime_np_toolkit2_reset();
+    Prx prx;
+    CHECK(prx.Init(1) == 0 && prx.Register(1) == 0);
+    trophy_runtime_set_unlock_gate(ViewingGate);
+    g_viewing = 1;
+    CHECK(prx.Unlock(1, 1) == err::kAbort && prx.Unlock(1, 2) == err::kAbort);
+    int32_t platinum = 0;
+    CHECK(trophy_runtime_unlock(1, 1, 1, &platinum) == err::kAbort);
+    CHECK(!fs::exists(profile.Progress()) && TakeNotices().empty());
+    g_viewing = 0;
+    CHECK(prx.Unlock(1, 1) == 0 && ReadProgress(profile.Progress()).count(1) == 1 && TakeNotices().size() == 1);
+    g_viewing = 1;
+    CHECK(prx.Unlock(1, 2) == err::kAbort && ReadProgress(profile.Progress()).count(2) == 0 && TakeNotices().empty());
+    CHECK(prx.Unlock(1, 1) == err::kAbort);
+    g_viewing = 0;
+    CHECK(prx.Unlock(1, 2) == 0 && prx.Unlock(1, 1) == err::kTrophyAlreadyUnlocked);
+    CHECK(TakeNotices().size() == 1);
+    trophy_runtime_set_unlock_gate(nullptr);
+}
+
+void TestToolkitPolicyBoundaries() {
+    const fs::path root = SOS_SOURCE_ROOT;
+    std::vector<fs::path> trophy_code = {root / "src" / "runtime_np_toolkit2.c"};
+    for (const fs::directory_entry& entry : fs::directory_iterator(root / "src" / "trophies")) {
+        trophy_code.push_back(entry.path());
+    }
+    for (const fs::path& path : trophy_code) {
+        const std::string source = ReadSource(path);
+        CHECK(!source.empty() && source.find("cheat") == std::string::npos && source.find("Cheat") == std::string::npos);
+        CHECK(source.find("online_service") == std::string::npos && source.find("runtime_online") == std::string::npos);
+    }
+    std::vector<fs::path> online_code = {root / "src" / "runtime_online.cpp"};
+    for (const char* folder : {"online", "net"}) {
+        for (const fs::directory_entry& entry : fs::directory_iterator(root / "src" / folder)) {
+            online_code.push_back(entry.path());
+        }
+    }
+    for (const fs::path& path : online_code) {
+        const std::string source = ReadSource(path);
+        CHECK(!source.empty() && source.find("trophy_runtime") == std::string::npos &&
+              source.find("TrophyService") == std::string::npos && source.find("trophies/") == std::string::npos);
+    }
+    CHECK(ReadSource(root / "src" / "loader.c").find("trophy_runtime_set_unlock_gate(runtime_online_viewing);") != std::string::npos);
+    const std::string toolkit = ReadSource(root / "src" / "runtime_np_toolkit2.c");
+    CHECK(toolkit.find("NP_ERROR_SIGNED_OUT") != std::string::npos);
+    const std::string table = ReadSource(root / "src" / "np_toolkit2_table.inc");
+    for (const char* nid : {"QJWQZHC0y4Q", "buMmdpEwRuM", "uS05QSvf+tY", "wkgY4lDEV9k"}) {
+        CHECK(table.find(std::string("TK2_NAMED(\"") + nid + "\"") != std::string::npos);
+    }
+    CHECK(table.find("TK2_SUBMIT(") != std::string::npos && table.find("\"589Hj6gCFu0\"") != std::string::npos);
+}
+
+void TestToolkitTrophyPath(const fs::path& base) {
+    TestToolkitRequestLayout();
+    TestToolkitOtherRequestsStayOffline();
+    TestToolkitUnlockPersists(base);
+    TestToolkitConcurrentUnlocks(base);
+    TestToolkitUsersAndProfiles(base);
+    TestToolkitWithoutReadableList(base);
+    TestToolkitFailedWrite(base);
+    TestToolkitKeepsExistingProgress(base);
+    TestToolkitUnicodePaths(base);
+    TestToolkitNotices(base);
+    TestToolkitGuestBoundary(base);
+    TestToolkitPolicyBoundaries();
+}
+
 } // namespace
 
-int main() {
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-    const fs::path base = fs::temp_directory_path() / ("sos_trophy_tests_" + std::to_string(getpid()));
-    fs::remove_all(base);
-    fs::create_directories(base);
-
+void RunAll(const fs::path& base) {
     TestErrorCodes();
     TestParsing();
     TestStore(base);
@@ -1006,12 +1573,35 @@ int main() {
     TestKeyStorage(base);
     TestKeyManagementFlow(base);
     TestStubCompatibility(base);
+    TestToolkitTrophyPath(base);
     TestInstalledGame(base);
     TestLauncherPieces(base);
     TestNoEmbeddedKey();
+}
 
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    g_self = argv[0];
+    if (argc == 5 && std::string(argv[1]) == "--progress") {
+        const TrophyPageContent content = LoadTrophyPage(argv[2], PathFromUtf8(argv[3]));
+        std::ofstream(argv[4]) << content.view.unlocked;
+        return content.state == TrophyPageState::kList ? 0 : 1;
+    }
+    const fs::path base = fs::temp_directory_path() / ("sos_trophy_tests_" + std::to_string(getpid()));
+    if (base.filename().string().rfind("sos_trophy_tests_", 0) != 0 || base.parent_path() != fs::temp_directory_path()) {
+        std::printf("refusing temporary folder %s\n", base.string().c_str());
+        return 2;
+    }
+    fs::remove_all(base);
+    fs::create_directories(base);
+    try {
+        RunAll(base);
+    } catch (const std::exception& error) {
+        CHECK(!"an uncaught exception");
+        std::printf("uncaught exception: %s\n", error.what());
+    }
     std::error_code ec;
     fs::remove_all(base, ec);
-    std::printf("%d checks, %d failures\n", g_checks, g_failures);
+    std::printf("%d checks, %d failures\n", g_checks.load(), g_failures.load());
     return g_failures == 0 ? 0 : 1;
 }

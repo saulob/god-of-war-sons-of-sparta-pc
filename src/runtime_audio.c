@@ -8,6 +8,7 @@
  * ports only follow the clock. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_stream.h"
 #include "startup_phase.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,6 +106,51 @@ static size_t downmix_stereo(unsigned char *buf, size_t frames, int is_float) {
         }
     }
     return frames*2*(is_float ? 4u : 2u);
+}
+/* The stream hears what the game sends to its main and music ports, after their volume, as stereo s16. */
+static void tap_stereo(const unsigned char *buf, size_t frames, int channels, int is_float, int16_t *out) {
+    if (!is_float && channels==2) { memcpy(out,buf,frames*4); return; }
+    const float k=0.70710678f;
+    for (size_t f=0;f<frames;++f) {
+        float s[8]={0};
+        for (int c=0;c<channels && c<8;++c) {
+            if (is_float) memcpy(&s[c],buf+(f*(size_t)channels+(size_t)c)*4,4);
+            else { int16_t v; memcpy(&v,buf+(f*(size_t)channels+(size_t)c)*2,2); s[c]=(float)v/32768.0f; }
+        }
+        float l=s[0], r=channels==1 ? s[0] : s[1];
+        if (channels>=8) { l=s[0]+k*(s[2]+s[4]+s[6]); r=s[1]+k*(s[2]+s[5]+s[7]); }
+        l=l<-1.0f ? -1.0f : l>1.0f ? 1.0f : l; r=r<-1.0f ? -1.0f : r>1.0f ? 1.0f : r;
+        out[f*2]=(int16_t)(l*32767.0f); out[f*2+1]=(int16_t)(r*32767.0f);
+    }
+}
+static pthread_mutex_t viewer_lock=PTHREAD_MUTEX_INITIALIZER;
+static SDL_AudioStream *viewer_stream;
+static volatile int viewer_muted;
+void runtime_audio_viewer_open(void) {
+    pthread_mutex_lock(&viewer_lock);
+    viewer_muted=1;
+    if (!viewer_stream && sdl_audio()) {
+        SDL_AudioSpec spec={SDL_AUDIO_S16,2,48000};
+        viewer_stream=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,NULL,NULL);
+        if (viewer_stream) SDL_ResumeAudioStreamDevice(viewer_stream);
+        else fprintf(stderr,"Runtime: SDL viewer audio stream failed (%s)\n",SDL_GetError());
+    }
+    pthread_mutex_unlock(&viewer_lock);
+}
+void runtime_audio_viewer_close(void) {
+    pthread_mutex_lock(&viewer_lock);
+    if (viewer_stream) SDL_DestroyAudioStream(viewer_stream);
+    viewer_stream=NULL;
+    viewer_muted=0;
+    pthread_mutex_unlock(&viewer_lock);
+}
+/* A chunk is dropped rather than queued when the device already holds 150 ms: the stream never falls behind. */
+void runtime_audio_viewer_put(const int16_t *stereo, uint32_t frames) {
+    pthread_mutex_lock(&viewer_lock);
+    if (viewer_stream && stereo && frames && SDL_GetAudioStreamQueued(viewer_stream)<48000/1000*150*4) {
+        SDL_PutAudioStreamData(viewer_stream,stereo,(int)(frames*4));
+    }
+    pthread_mutex_unlock(&viewer_lock);
 }
 static int initialized;
 static Port *port_of_checked(int32_t handle, int32_t *error, int check_type) {
@@ -217,6 +263,11 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
         }
         if (p->downmix) bytes=downmix_stereo(converted,(size_t)p->frames,p->is_float);
         if (p->dump) fwrite(converted,1,bytes,p->dump);
+        if ((p->type==0 || p->type==1) && runtime_stream_audio_wanted()) {
+            int16_t stereo[2048*2];
+            tap_stereo(converted,(size_t)p->frames,p->downmix ? 2 : p->channels,p->is_float,stereo);
+            runtime_stream_audio(p->type==1,stereo,(uint32_t)p->frames);
+        }
         if (p->stats) {
             uint64_t now=now_ns();
             if (!p->stat_start_ns) { p->stat_start_ns=now; p->stat_min_queued=1<<30; }
@@ -240,7 +291,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             else sleep_until(p->next_deadline_ns);
             p->next_deadline_ns+=period;
         }
-        if (p->stream) {
+        if (p->stream && !viewer_muted) {
             /* The device drains the queue in quanta (21 ms on PipeWire), so the level
                is a sawtooth: its minimum over ~32 buffers is what gets controlled. */
             int low=2*(int)bytes, queued=SDL_GetAudioStreamQueued(p->stream);

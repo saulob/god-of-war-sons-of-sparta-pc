@@ -21,7 +21,7 @@ function Invoke-GpuProductionBuild([string[]]$Targets = @('dcpgpu_link_smoke')) 
         if (-not (Initialize-GpuBuildDirectory)) { Write-Host '  [fail] CMake configuration failed'; return $false }
         foreach ($target in $Targets) {
             Write-Host "  building target $target"
-            & ninja -C $script:GpuBuildDir $target | Out-Host
+            & ninja -C $script:GpuBuildDir -j 4 $target | Out-Host
             if ($LASTEXITCODE -ne 0) { Write-Host "  [fail] target $target did not compile or link (output above)"; return $false }
         }
     }

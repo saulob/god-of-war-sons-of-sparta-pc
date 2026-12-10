@@ -798,6 +798,50 @@ void TestCancelledUpdate() {
   CHECK(retrying.server.Requests("/package") == 1);
 }
 
+void MakeAgedDirectory(const std::filesystem::path& path, std::chrono::hours age) {
+  std::error_code ec;
+  std::filesystem::create_directories(path, ec);
+  std::ofstream(path / "payload.bin", std::ios::binary) << "x";
+  std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now() - age, ec);
+}
+
+void TestStartupNeverWaitsForExternalWork() {
+  std::printf("starting the updater never waits for the network or the temporary folder\n");
+  Fixture fixture;
+  const std::filesystem::path swept = fixture.temp.path / "swept";
+  MakeAgedDirectory(swept / "trg-update-old", std::chrono::hours(48));
+  MakeAgedDirectory(swept / "trg-update-fresh", std::chrono::hours(1));
+  MakeAgedDirectory(swept / "other-old", std::chrono::hours(48));
+  UpdateConfig config = fixture.Config();
+  config.receive_timeout_ms = 30000;
+  config.stale_workspace_root = swept;
+  fixture.server.Script("/release", {Delayed(Body(fixture.ReleaseJson(true)), 20000)});
+
+  const auto begin = std::chrono::steady_clock::now();
+  {
+    UpdateController controller(config);
+    controller.StartCheck();
+    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(500));
+    CHECK(controller.snapshot().state == UpdateState::kChecking);
+    CHECK(WaitUntil([&] { return fixture.server.Requests("/release") >= 1; }, 3000));
+    const auto closing = std::chrono::steady_clock::now();
+    controller.Cancel();
+    CHECK(Settle(controller).failure == UpdateFailure::kCancelled);
+    CHECK(std::chrono::steady_clock::now() - closing < std::chrono::seconds(3));
+  }
+  CHECK(std::filesystem::exists(swept / "trg-update-old"));
+
+  Fixture ready;
+  config.releases_url = ready.server.Url("/release");
+  config.url_filter = [&ready](const std::string& url) { return ready.server.Allows(url); };
+  ready.ServeRelease(true);
+  UpdateController controller(config);
+  CHECK(CheckAndSettle(controller).state == UpdateState::kAvailable);
+  CHECK(!std::filesystem::exists(swept / "trg-update-old"));
+  CHECK(std::filesystem::exists(swept / "trg-update-fresh"));
+  CHECK(std::filesystem::exists(swept / "other-old"));
+}
+
 void TestInstalledPackageUntouched() {
   std::printf("a failed download leaves the installed package alone\n");
   Fixture fixture;
@@ -983,6 +1027,7 @@ int main() {
   TestAutomaticRetries();
   TestFailureCategories();
   TestCancelledUpdate();
+  TestStartupNeverWaitsForExternalWork();
   TestInstalledPackageUntouched();
   TestSelfUpdateSelection();
   TestTransportTimeouts();

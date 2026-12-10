@@ -20,6 +20,7 @@
 #include "dcp_settings.h"
 #include "dcp_toggles.h"
 #include "dcp_write_log.h"
+#include "sos_instance.h"
 #include "dcpgpu.h"
 #include "common/device_lost.h"
 #include "common/elf_info.h"
@@ -56,6 +57,8 @@ void runtime_log_flush(void);
 void runtime_log_mark_clean_exit(void);
 void runtime_log_mark_crash(void);
 void runtime_log_finalize(void);
+// runtime_online.cpp
+void runtime_online_leave(void);
 // startup_phase.c
 void sos_startup_phase(const char* phase);
 const char* sos_startup_phase_current(void);
@@ -240,7 +243,9 @@ extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
     Common::FS::SetUserDir(std::filesystem::path(std::u8string(user_dir.begin(), user_dir.end())));
     g_sdk_version = config->sdk_version;
     Core::Emulator::FillElfInfo(*config);
-    const std::string title = config->title ? config->title : "God of War: Sons of Sparta";
+    const std::string instance = sos::InstanceSuffix();
+    const std::string title = std::string(config->title ? config->title : "God of War: Sons of Sparta") +
+                              (instance.empty() ? std::string() : " PC" + instance);
     const s32 width = config->width, height = config->height;
     g_window_thread = std::thread([title, width, height] {
         Common::SetCurrentThreadName("dcp:window");
@@ -258,6 +263,7 @@ extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
         }
         sos_startup_phase("runtime window closed");
         LOG_INFO(Frontend, "Window closed by user");
+        runtime_online_leave();
         dcpgpu_touch_release(); // Gamescope touch mode back to each root: no destructor runs after _Exit
         runtime_log_mark_clean_exit();
         runtime_log_finalize();

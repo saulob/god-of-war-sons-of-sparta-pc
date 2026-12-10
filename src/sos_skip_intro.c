@@ -293,6 +293,8 @@ int sos_skip_intro_hook_title(uint8_t *check, uint8_t *stubs) {
 }
 
 static atomic_int armed;
+static void (*ready_callback)(void);
+void sos_skip_intro_set_ready_callback(void (*callback)(void)) { ready_callback = callback; }
 static unsigned ticks;
 
 enum { kTitleGuardSlots = 4 };
@@ -356,6 +358,7 @@ static int title_ready(const uint8_t *state) {
 __attribute__((sysv_abi)) int sos_skip_intro_claim(const uint8_t *state) {
     if (!atomic_load(&armed) || !state || !title_ready(state) || !atomic_exchange(&armed, 0)) return 0;
     puts("Skip Intro: title intro skipped");
+    if (ready_callback) ready_callback();
     return 1;
 }
 

@@ -1,4 +1,6 @@
 #include "settings.h"
+#include "online_settings.h"
+#include "save_integrity.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -16,6 +18,7 @@
 #include "sos_keys.h"
 #include "sos_launcher.h"
 #include "sos_resolution.h"
+#include "trophies/trophy_notice.h"
 #include "utf8.h"
 
 #ifndef SOS_PORT_VERSION
@@ -61,6 +64,24 @@ constexpr ManagedSetting kBaseSettings[] = {
     {cheats::kMultipliers[2].key, "1"},
     {kDetailedLoggingKey, "1"},
     {kAllowOverlayProgramsKey, "0"},
+    {kOnlineEnabledKey, "0"},
+    {kOnlineNameKey, "Player"},
+    {kOnlineLobbyVisibleKey, "0"},
+    {kOnlineLobbyKey, "wss://sons-of-sparta-bug-report.saulobenigno.workers.dev/lobby"},
+    {kOnlineStunKey, "stun.cloudflare.com:3478,stun.l.google.com:19302"},
+    {kOnlineUpnpKey, "1"},
+    {kOnlineUdpPortKey, "0"},
+    {kConnectionTestPortKey, "0"},
+    {kConnectionTestResultKey, ""},
+    {kConnectionTestConfigKey, ""},
+    {kLeaderboardParticipationKey, "1"},
+    {kLeaderboardsNoticeKey, "0"},
+    {kTrophyNotificationsKey, "1"},
+    {kTrophyNotificationPositionKey, "top_right"},
+    {kTrophyNotificationDurationKey, "5"},
+    {kTrophyNotificationSizeKey, "100"},
+    {kTrophyNotificationSoundKey, "1"},
+    {kTrophyNotificationVolumeKey, "70"},
     {kLauncherXKey, ""},
     {kLauncherYKey, ""},
     {kLauncherWidthKey, ""},
@@ -68,6 +89,13 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kLauncherMaximizedKey, "0"},
     {kLauncherFullscreenKey, "0"},
 };
+
+static_assert(std::string_view(kTrophyNotificationsKey) == trophies::notice::kEnabledKey &&
+              std::string_view(kTrophyNotificationPositionKey) == trophies::notice::kPositionKey &&
+              std::string_view(kTrophyNotificationDurationKey) == trophies::notice::kDurationKey &&
+              std::string_view(kTrophyNotificationSizeKey) == trophies::notice::kSizeKey &&
+              std::string_view(kTrophyNotificationSoundKey) == trophies::notice::kSoundKey &&
+              std::string_view(kTrophyNotificationVolumeKey) == trophies::notice::kVolumeKey);
 
 constexpr std::string_view kPlacementKeys[] = {kLauncherXKey,         kLauncherYKey,         kLauncherWidthKey,
                                                 kLauncherHeightKey,    kLauncherMaximizedKey, kLauncherFullscreenKey};
@@ -88,21 +116,46 @@ std::span<const ManagedSetting> ManagedSettings() {
             all.push_back({action.ini_key, default_names.back()});
         }
         all.push_back({SOS_SKIP_DIALOGUE_BUTTON_KEY, SOS_SKIP_DIALOGUE_BUTTON_DEFAULT});
+        all.push_back({SOS_ONLINE_CHORD_KEY, sos_online_chords[0].name});
         return all;
     }();
     return settings;
 }
 
 bool IsValidSetting(std::string_view key, std::string_view value) {
+    if (key == kConnectionTestPortKey || key == kConnectionTestResultKey) return IsValidOnlineSetting(key, value);
     const auto one_of = [&](std::initializer_list<std::string_view> values) {
         return std::find(values.begin(), values.end(), value) != values.end();
     };
     if (key == SOS_SKIP_DIALOGUE_BUTTON_KEY) {
         return sos_pad_button_from_name(std::string(value).c_str()) >= 0;
     }
+    if (key == SOS_ONLINE_CHORD_KEY) {
+        return sos_online_chord_from_name(std::string(value).c_str()) >= 0;
+    }
     if (std::any_of(std::begin(sos_key_actions), std::end(sos_key_actions),
                     [&](const SosKeyInfo& action) { return key == action.ini_key; })) {
         return sos_key_from_name(std::string(value).c_str()) != 0;
+    }
+    if (trophies::notice::IsSettingKey(key)) {
+        return trophies::notice::IsValidSetting(key, value);
+    }
+    if (key == kOnlineNameKey) {
+        if (value.size() > 16) return false;
+        return std::all_of(value.begin(), value.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        });
+    }
+    if (key == kOnlineUdpPortKey) {
+        char* end = nullptr;
+        const long port = std::strtol(std::string(value).c_str(), &end, 10);
+        return end && !*end && port >= 0 && port <= 65535;
+    }
+    if (key == kOnlineEnabledKey || key == kOnlineLobbyVisibleKey || key == kOnlineUpnpKey || key == kLeaderboardParticipationKey) {
+        return one_of({"0", "1"});
+    }
+    if (key == kLeaderboardsNoticeKey) {
+        return !value.empty() && value.size() <= 3 && value.find_first_not_of("0123456789") == std::string_view::npos;
     }
     if (key == kControllerPromptsKey) {
         return sos_prompt_style_parse(std::string(value).c_str(), nullptr) != 0;
@@ -195,6 +248,17 @@ bool LauncherSettings::Save() {
     return true;
 }
 
+Values LauncherSettings::Unsaved(std::initializer_list<std::string_view> keys) const {
+    Values changes;
+    for (const std::string_view key : keys) {
+        const auto pending = pending_.find(key);
+        if (pending == pending_.end()) continue;
+        const auto saved = saved_.find(key);
+        if (saved == saved_.end() || saved->second != pending->second) changes.emplace(pending->first, pending->second);
+    }
+    return changes;
+}
+
 bool LauncherSettings::SaveNow(const Values& values) {
     if (!WriteFile(values)) {
         return false;
@@ -208,7 +272,9 @@ bool LauncherSettings::SaveNow(const Values& values) {
 
 void LauncherSettings::ResetToDefaults() {
     for (const ManagedSetting& setting : ManagedSettings()) {
-        if (!IsLauncherPlacementSetting(setting.key)) {
+        if (!IsLauncherPlacementSetting(setting.key) && setting.key != kConnectionTestPortKey &&
+            setting.key != kConnectionTestResultKey && setting.key != kConnectionTestConfigKey &&
+            !IsOnlineChoice(setting.key)) {
             pending_[std::string(setting.key)] = std::string(setting.default_value);
         }
     }
@@ -217,14 +283,60 @@ void LauncherSettings::ResetToDefaults() {
 bool LauncherSettings::WriteFile(const Values& changes) {
     std::error_code ec;
     std::filesystem::create_directories(file_.parent_path(), ec);
-    if (!std::filesystem::exists(file_, ec)) {
-        std::ofstream(file_) << kFileHeader;
+    std::vector<std::string> lines;
+    if (std::filesystem::exists(file_, ec)) {
+        std::ifstream in(file_, std::ios::binary);
+        if (!in) return false;
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            lines.push_back(std::move(line));
+        }
+    } else {
+        std::string header(kFileHeader);
+        while (!header.empty()) {
+            const size_t end = header.find('\n');
+            lines.push_back(header.substr(0, end));
+            if (end == std::string::npos) break;
+            header.erase(0, end + 1);
+        }
     }
-    trg::TextFileSettings file(Utf8(file_));
+    const auto key_of = [](const std::string& line) -> std::string {
+        const size_t first = line.find_first_not_of(" \t");
+        if (first == std::string::npos || line[first] == '#') return {};
+        const size_t equals = line.find('=', first);
+        if (equals == std::string::npos) return {};
+        size_t end = equals;
+        while (end > first && (line[end - 1] == ' ' || line[end - 1] == '\t')) --end;
+        return line.substr(first, end - first);
+    };
+    std::map<std::string, size_t> last;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string key = key_of(lines[i]);
+        if (!key.empty()) last[key] = i;
+    }
+    std::vector<bool> drop(lines.size(), false);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string key = key_of(lines[i]);
+        if (!key.empty() && last[key] != i) drop[i] = true;
+    }
     for (const auto& [key, value] : changes) {
-        file.Set(key, value);
+        const auto it = last.find(key);
+        if (it == last.end()) {
+            lines.push_back(key + " = " + value);
+            last[key] = lines.size() - 1;
+            drop.push_back(false);
+        } else {
+            lines[it->second] = key + " = " + value;
+        }
     }
-    return file.Save();
+    std::string text;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        if (drop[i]) continue;
+        text += lines[i];
+        text += '\n';
+    }
+    return WriteFileAtomic(file_, std::vector<uint8_t>(text.begin(), text.end()));
 }
 
 std::string FrameRateLabel(int fps) {
@@ -283,6 +395,8 @@ std::string SettingsSummary(const LauncherSettings& settings, const GameBuild* b
     line(std::string("Unlock The Pit Early ") + OnOff(settings.GetBool(kUnlockThePitKey, false)));
     line(std::string("Overlay programs ") +
          (kSeparateGameProcessAvailable ? OnOff(settings.GetBool(kAllowOverlayProgramsKey, false)) : "unsupported"));
+    line(std::string("Online play ") + OnOff(settings.GetBool(kOnlineEnabledKey, false)) + ", online name " +
+         settings.Get(kOnlineNameKey, "Player") + ", lobby listing " + OnOff(settings.GetBool(kOnlineLobbyVisibleKey, false)));
     return out;
 }
 

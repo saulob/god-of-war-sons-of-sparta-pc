@@ -2,6 +2,7 @@
 // Presenter progress telemetry for Gamescope sessions (dcp_startup_watch.h).
 #include "dcp_startup_watch.h"
 
+#include "common/fault_watch.h"
 #include "common/gpu_trace.h"
 #include "dcp_first_ops.h"
 #include "dcp_present.h"
@@ -229,6 +230,42 @@ extern "C" void dcpgpu_first_frame_summary(char* out, size_t size) {
                   static_cast<unsigned long long>(counts[FlipPrepared].load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(counts[FlipTaken].load(std::memory_order_relaxed)),
                   static_cast<unsigned long long>(counts[Present].load(std::memory_order_relaxed)));
+}
+
+// DEBUG_SAULO: guest frame stall report (src/runtime_stall.c).
+extern "C" void dcpgpu_frame_counts(std::uint64_t* flips, std::uint64_t* presents) {
+    *flips = counts[FlipPrepared].load(std::memory_order_relaxed);
+    *presents = DcpPresent::g_progress.presented.load();
+}
+
+extern "C" void dcpgpu_progress_summary(char* out, size_t size) {
+    if (!out || !size) return;
+    size_t used = 0;
+    out[0] = 0;
+    for (unsigned s = 0; s < StageCount && used < size; ++s) {
+        const int n = std::snprintf(out + used, size - used, "%s%s=%llu", s ? ", " : "", kStageNames[s],
+                                    static_cast<unsigned long long>(counts[s].load(std::memory_order_relaxed)));
+        if (n < 0) return;
+        used += static_cast<size_t>(n);
+    }
+    if (used >= size) return;
+    const auto& progress = DcpPresent::g_progress;
+    const std::int64_t now = NowMs();
+    char acquire_wait[32], present_wait[32];
+    std::snprintf(out + used, size - used,
+                  ", pending flips=%lld; presented %llu, last acquire %s, last present %s, acquire blocked %s, "
+                  "present blocked %s, window active %d",
+                  static_cast<long long>(gauges[PendingFlips].load(std::memory_order_relaxed)),
+                  static_cast<unsigned long long>(progress.presented.load()),
+                  DcpPresent::ResultName(progress.last_acquire.load()),
+                  DcpPresent::ResultName(progress.last_present.load()),
+                  Blocked(Acquire, now, acquire_wait, sizeof(acquire_wait)),
+                  Blocked(QueuePresent, now, present_wait, sizeof(present_wait)),
+                  progress.window_active.load() ? 1 : 0);
+}
+
+extern "C" void dcpgpu_fault_watch_summary(char* out, size_t size) {
+    DcpFaultWatch::Describe(DcpFaultWatch::Global(), DcpFaultWatch::NowMs(), out, size);
 }
 
 void SetGauge(Gauge gauge, std::int64_t value) {

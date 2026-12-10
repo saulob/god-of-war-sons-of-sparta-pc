@@ -3,6 +3,7 @@
 #pragma once
 
 #include <filesystem>
+#include <initializer_list>
 #include <map>
 #include <span>
 #include <string>
@@ -56,6 +57,34 @@ inline constexpr char kSkipDialogueKey[] = "skip_dialogue";
 inline constexpr char kDetailedLoggingKey[] = "detailed_logging";
 // Windows, on: Play starts the game as a separate process that overlay programs can attach to (game_process.h).
 inline constexpr char kAllowOverlayProgramsKey[] = "allow_overlay_programs";
+// Online play: Off by default. The game reads the same keys (src/runtime_online.cpp).
+inline constexpr char kOnlineEnabledKey[] = "online_enabled";
+inline constexpr char kOnlineNameKey[] = "online_name";
+inline constexpr char kOnlineLobbyVisibleKey[] = "online_lobby_visible";
+inline constexpr char kOnlineLobbyKey[] = "online_lobby";
+inline constexpr char kOnlineStunKey[] = "online_stun";
+inline constexpr char kOnlineUpnpKey[] = "online_upnp";
+inline constexpr char kOnlineUdpPortKey[] = "online_udp_port";
+// Leaderboards (docs/ONLINE.md): Participation is On by default; the notice version confirmed, 0 when never confirmed.
+inline constexpr char kLeaderboardParticipationKey[] = "leaderboard_participation";
+inline constexpr char kLeaderboardsNoticeKey[] = "leaderboards_notice";
+// Online Play, Leaderboard Participation and the accepted Leaderboards notice: saved the moment they change, never reset
+// by Reset to defaults.
+inline constexpr std::string_view kOnlineChoiceKeys[] = {kOnlineEnabledKey, kLeaderboardParticipationKey, kLeaderboardsNoticeKey};
+inline bool IsOnlineChoice(std::string_view key) {
+    for (const std::string_view choice : kOnlineChoiceKeys) {
+        if (key == choice) return true;
+    }
+    return false;
+}
+inline constexpr int kLeaderboardsNoticeVersion = 1;
+// Trophy notifications in the game (src/trophies/trophy_notice.h).
+inline constexpr char kTrophyNotificationsKey[] = "trophy_notifications";
+inline constexpr char kTrophyNotificationPositionKey[] = "trophy_notification_position";
+inline constexpr char kTrophyNotificationDurationKey[] = "trophy_notification_duration";
+inline constexpr char kTrophyNotificationSizeKey[] = "trophy_notification_size";
+inline constexpr char kTrophyNotificationSoundKey[] = "trophy_notification_sound";
+inline constexpr char kTrophyNotificationVolumeKey[] = "trophy_notification_volume";
 inline constexpr char kLauncherXKey[] = "launcher_x";
 inline constexpr char kLauncherYKey[] = "launcher_y";
 inline constexpr char kLauncherWidthKey[] = "launcher_width";
@@ -110,6 +139,8 @@ public:
 
     // Writes some settings now and leaves the other pending edits pending.
     bool SaveNow(const Values& values);
+    // The pending values of `keys` that differ from the file.
+    Values Unsaved(std::initializer_list<std::string_view> keys) const;
 
     const std::filesystem::path& file() const { return file_; }
 

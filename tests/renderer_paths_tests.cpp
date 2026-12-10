@@ -274,12 +274,22 @@ void TestPresentation() {
     Check(DestinationRegion({1920, 1080}, {1920, 1080}, false) == Region{0, 0, 1920, 1080}, "an exact fit has no bars");
     Check(GameFrameSize({1920, 1080}, 4.0f / 3.0f) == DcpPresent::Size{1440, 1080}, "a 4:3 image in a 16:9 surface is a 1440x1080 frame");
     Check(GameFrameSize({1920, 1080}, 2560.0f / 1080.0f) == DcpPresent::Size{1920, 810}, "a 21:9 image in a 16:9 surface is a 1920x810 frame");
+    Check(DestinationRegion({1280, 720}, {2560, 1080}, false) == Region{320, 0, 1920, 1080} &&
+              DestinationRegion({960, 720}, {1920, 1080}, false) == Region{240, 0, 1440, 1080},
+          "a streamed picture of another size keeps its own shape in the window");
 
     const std::string presenter = Source(kPresenter);
     Check(Contains(presenter, "DcpSettings::Get().presentation.load() == DcpGraphics::Stretch") &&
               InOrder(presenter, "const bool stretch =", "DcpPresent::DestinationRegion("),
           "Presentation reaches the destination rectangle");
-    Check(InOrder(presenter, "DestinationRegion(", "cmdbuf.blitImage(frame->image,"), "the blit uses that rectangle");
+    Check(Contains(presenter, "const u32 shown_width = stream_watching ? stream_view.width() : frame->width;") &&
+              Contains(presenter, "const u32 shown_height = stream_watching ? stream_view.height() : frame->height;") &&
+              Contains(presenter, "{shown_width, shown_height}, {extent.width, extent.height}, stretch);"),
+          "the rectangle has the shape of the image shown, the host's picture or the game frame");
+    Check(InOrder(presenter, "DestinationRegion(", "MakeImageBlit(shown_width, shown_height, s32(destination.width),") &&
+              InOrder(presenter, "s32(destination.height), destination.x, destination.y);",
+                      "cmdbuf.blitImage(stream_watching ? stream_view.image() : frame->image,"),
+          "the blit uses that rectangle");
     Check(Contains(presenter, "const DcpPresent::Size frame = DcpPresent::GameFrameSize("), "the frame is sized from the image's shape");
     Check(DcpGraphics::ParsePresentation("stretch") == DcpGraphics::Stretch && DcpGraphics::ParsePresentation("letterbox") == DcpGraphics::Letterbox &&
               DcpGraphics::ParsePresentation("zoom") == DcpGraphics::Letterbox,
@@ -339,9 +349,10 @@ void TestFramePacing() {
           "the vblank is 60 Hz until the driver sets it");
     Check(Contains(driver, "vblank %u Hz, frame rate %s, new frames up to %u a second"), "the run log states the vblank and the new frames");
     const std::string presenter = Source(kPresenter);
-    Check(InOrder(presenter, "if (!is_reusing_frame && is_game_frame) {", "DcpOverlay::LogPresent();") &&
+    Check(InOrder(presenter, "if (is_game_frame && (!is_reusing_frame || sos::local_game::paced.load())) {",
+                  "DcpOverlay::LogPresent();") &&
               InOrder(presenter, "DcpOverlay::LogPresent();", "DcpOverlay::Render(cmdbuf"),
-          "only a new game frame counts for the title and the counter");
+          "only a new game frame counts for the title and the counter, except while the local game is paced");
 }
 
 } // namespace

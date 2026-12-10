@@ -30,7 +30,7 @@ function New-Project([string]$Name) {
     New-Item -ItemType Directory -Force -Path $tools, (Join-Path $project 'packaging') | Out-Null
     foreach ($file in '_common.ps1', '_evidence.ps1', '_stage_zip.ps1', 'package-release.ps1') { Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $tools }
     Set-Content -LiteralPath (Join-Path $project 'CMakeLists.txt') -Value "project(sons_of_sparta_pc VERSION $version LANGUAGES C CXX)"
-    Set-Content -LiteralPath (Join-Path $project 'packaging\release-notes.md') -Value "v@VERSION@ @WINDOWS_ASSET@ @WINDOWS_SHA256@ @WINDOWS_EXE_SHA256@ @UPDATER_EXE_SHA256@ @LINUX_ASSET@ @LINUX_SHA256@`n@VIRUSTOTAL_STATUS@`n@WINDOWS_VIRUSTOTAL@ @WINDOWS_EXE_VIRUSTOTAL@ @UPDATER_EXE_VIRUSTOTAL@ @LINUX_VIRUSTOTAL@"
+    Set-Content -LiteralPath (Join-Path $project 'packaging\release-notes.md') -Value "v@VERSION@ @WINDOWS_ASSET@ @WINDOWS_SHA256@ @WINDOWS_EXE_SHA256@ @UPDATER_EXE_SHA256@ @LINUX_ASSET@ @LINUX_SHA256@`n@VIRUSTOTAL_STATUS@`n@WINDOWS_VIRUSTOTAL@ @WINDOWS_EXE_VIRUSTOTAL@ @UPDATER_EXE_VIRUSTOTAL@ @LINUX_VIRUSTOTAL@`n[@RECOMPLAUNCHER_UPGRADE@]"
     Set-Content -LiteralPath (Join-Path $tools 'test.ps1') -Value 'Add-Content -LiteralPath (Join-Path $PSScriptRoot ''..\ran.txt'') -Value ''tests''; exit [int]$env:SOS_STUB_TESTS'
     Set-Content -LiteralPath (Join-Path $tools 'package.ps1') -Value @'
 param([switch]$VerifyOnly, [string]$Target = '')
@@ -117,6 +117,9 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $project "dist\$stem"), (Join-Path $project 'dist\steam-artwork') | Out-Null
     Set-Content -LiteralPath (Join-Path $project "dist\$stem\old.dll") -Value 'stale'
     Set-Content -LiteralPath (Join-Path $project 'dist\steam-artwork\capsule.png') -Value 'artwork'
+    New-Item -ItemType Directory -Force -Path (Join-Path $project 'docs') | Out-Null
+    $warningLine = '> **Windows users upgrading from older releases:** extract the ZIP over your installation'
+    Set-Content -LiteralPath (Join-Path $project "docs\release-$version.md") -Value @('# Upgrade', $warningLine, 'Maintainer text')
     $run = Invoke-Release $project 0 0 @('-SkipLinux')
     $files = @(Get-DistFiles $project)
     Check ($run.Code -eq 0) 'the exit code is zero'
@@ -138,6 +141,7 @@ try {
     $gameSha = (Get-FileHash -LiteralPath (Join-Path $stageDir 'sons_of_sparta.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
     $updaterSha = (Get-FileHash -LiteralPath (Join-Path $stageDir 'trg-updater.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
     Check ($notes -match [regex]::Escape($gameSha) -and $notes -match [regex]::Escape($updaterSha)) 'the notes carry the checksums of the game program and the updater'
+    Check ($notes.Contains("[$warningLine]") -and $notes -notmatch 'Maintainer text' -and $notes -notmatch '@RECOMPLAUNCHER_UPGRADE@') 'the manual upgrade warning of docs\release-<version>.md is carried into the notes, and only that line'
 
     $scan = @(Get-Content -LiteralPath (Join-Path $project "dist\virustotal-v$version.json") -Raw | ConvertFrom-Json | ForEach-Object { $_ })
     $scanHashes = @($scan | ForEach-Object { $_.sha256 })
@@ -153,45 +157,74 @@ try {
     Write-Step 'The release-notes template'
     $template = Get-Content -LiteralPath (Join-Path $root 'packaging\release-notes.md') -Raw -Encoding UTF8
     function Get-Section([string]$Title) { return [regex]::Match($template, '(?ms)^## ' + [regex]::Escape($Title) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value }
-    Check ($template.StartsWith('# God of War: Sons of Sparta PC v@VERSION@')) 'the title is the port name and version'
+    Check ($template.StartsWith('# God of War: Sons of Sparta PC v@VERSION@ - Exclusive Online Co-op, Leaderboards and Trophies')) 'the title is the port name, the version and the headline features'
     Check ($template -match 'unofficial PC port' -and $template -match 'not affiliated with or endorsed by Sony Interactive Entertainment, Santa Monica Studio') 'it calls the port unofficial and names who it is not affiliated with'
     $released = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw), 'project\(sons_of_sparta_pc VERSION (\d+\.\d+\.\d+)').Groups[1].Value
     Check ($released -ne '' -and $template -notmatch '(?i)first release') "the notes do not present v$released as the first release"
     Check ($template -notmatch '(?i)first PC release|\bofficial\b') 'it does not read as an official release'
     Check ($template -match '\*\*No game files are included\.\*\*' -and $template -match 'CUSA57767` USA \*\*1\.00\*\*' -and $template -match 'CUSA57767` USA \*\*1\.01\*\*') 'the no-game-files notice names both supported builds'
     $sections = @([regex]::Matches($template, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
-    Check (($sections -join '|') -eq "What's new in v$released|What's fixed in v$released|Bug Reports addressed|GitHub Issues addressed|Highlights|Also included|Validation|VirusTotal|Known limitations|Downloads|SHA-256|Credits") "the changes since the previous release come first, then the Dragon release layout ($($sections -join ', '))"
-    $new = Get-Section "What's new in v$released"
-    $newItems = @('Reveal Full Map', 'Undiscovered Location Markers', 'Skip Dialogue', 'Cutscene Fast Forward 10x', 'Pass Through Gates', 'Super Armor', 'Damage Multiplier', 'Configurable port hotkeys', 'Configurable Skip Dialogue hotkeys', 'Configurable Cheats menu hotkey', 'Xbox map and Region Report button prompts', 'Consolidated USA 1.01 packages')
-    Check ((@($newItems | Where-Object { -not $new.Contains($_) }).Count -eq 0) -and $new -match '\*\*Off by default\*\*' -and $new -match 'never saved' -and $new -match 'Damage Multiplier[^\n]*10x') 'the v0.1.2 gameplay, cheats, controls, Xbox prompt and consolidated package changes are listed, Off by default with session-only changes'
-    $also = Get-Section 'Also included'
-    $olderCheats = @('God Mode', 'Infinite Spartan Spirit', 'Infinite Magic', 'Movement Speed', 'Jump Height', 'Add 1000 Blood Orbs', 'Add 10 Upgrade Materials', 'F10')
-    Check ((@($olderCheats | Where-Object { -not $also.Contains($_) }).Count -eq 0) -and $new -notmatch '(?m)^- \*\*(God Mode|Infinite Spartan Spirit|Infinite Magic|Movement Speed|Jump Height)\*\*') 'the cheats from earlier releases stay in Also included, separate from the v0.1.2 changes'
-    $changes = Get-Section "What's fixed in v$released"
-    $fixedAt = $changes.IndexOf('### Fixed'); $candidateAt = $changes.IndexOf('### Candidate fixes'); $diagnosticsAt = $changes.IndexOf('### Diagnostics improved')
+    Check (($sections -join '|') -eq 'Release highlights|Exclusive Online Co-op|Worldwide Leaderboards|Trophies and Community|Launcher and Quality of Life|Graphics and Compatibility|Gameplay Fixes|Bug Reports Addressed|GitHub Issues Addressed|Supported Game Builds|Validation|Known Limitations|Downloads|SHA-256|VirusTotal|Credits') "the sections follow the v$released release layout ($($sections -join ', '))"
+    Check ($template.Contains('@RECOMPLAUNCHER_UPGRADE@')) 'the notes take the manual upgrade warning from the release run'
+
+    $highlights = Get-Section 'Release highlights'
+    $headline = @('Exclusive Online Co-op in The Pit of Agonies', 'Worldwide Leaderboards', 'Trophy System and Notifications', 'Community', 'RecompLauncher', 'Native Windows and Linux builds') | ForEach-Object { $highlights.IndexOf("- **$_") }
+    Check (($headline -notcontains -1) -and ((($headline | Sort-Object) -join ',') -eq ($headline -join ','))) 'the highlights lead with online co-op, the leaderboards, trophies, community, RecompLauncher and the native builds'
+    Check ($highlights -match 'Kratos and Deimos' -and $highlights -match 'local co-op only' -and $highlights -match 'story campaign stays single-player') 'the highlights say the original is local co-op and the campaign stays single-player'
+    $unchanged = @('True Ultrawide Hor+', 'up to 4K', '240 FPS and Unlimited', 'Hermes Mode', 'Unlock The Pit Early', 'Reveal Full Map', 'Skip Dialogue', 'Cutscene Fast Forward', 'Skip Intro', 'cheats', 'controller support', 'Bug Reports', 'self-updater', 'save backups')
+    Check (@($unchanged | Where-Object { -not $highlights.Contains($_) }).Count -eq 0) "the earlier features stay listed in one line ($((@($unchanged | Where-Object { -not $highlights.Contains($_) })) -join ', '))"
+
+    $coop = Get-Section 'Exclusive Online Co-op'
+    Check ($coop -match 'only in The Pit of Agonies' -and $coop -match 'Remote Play' -and $coop -match 'Kratos' -and $coop -match 'Deimos' -and $coop -match 'invitation-only' -and $coop -match 'friend codes') 'the co-op section names The Pit, Remote Play, Kratos, Deimos, invitations and friends'
+    Check ($coop -match 'direct UDP' -and $coop -match 'AES-256-GCM' -and $coop -match 'never carries the game' -and $coop -match 'H\.264' -and $coop -match 'second controller') 'it explains the encrypted peer-to-peer video and audio and the remote second controller'
+    Check ($coop -match 'Disconnect' -and $coop -match 'SESSION ENDED' -and $coop -match 'HOST DISCONNECTED' -and $coop -match 'writes none of its own saves' -and $coop -match 'Cheats are disabled while Online play is On') 'it explains leaving, how a session ends, the guest saves and the cheat lock'
+    Check ($coop -match 'two instances on one Windows PC with the 1\.01 build' -and $coop -match 'has \*\*not\*\* been validated' -and $coop -match 'Worker already published for the Pit lobby') 'it states what was validated, what was not and that the service must match'
+    $retired = '(?i)each PC runs its own game|no picture or sound is streamed|host-authoritative|state synchroni[sz]ation'
+    Check ($template -notmatch $retired -and $template -notmatch '(?i)campaign[^.\r\n]*(local|online) co-?op(?! only)' -and $coop -notmatch '(?i)story campaign[^.\r\n]*co-op session') 'the notes do not describe the retired online play and announce no co-op in the campaign'
+
+    $boards = Get-Section 'Worldwide Leaderboards'
+    Check ($boards -match 'Players' -and $boards -match 'My Records' -and $boards -match 'Global or Friends' -and $boards -match 'Optional' -and $boards -match 'Integrity rules' -and $boards -match 'never cleared' -and $boards -match 'not anti-cheat') 'the leaderboards section covers the pages, scopes, participation, integrity rules and their limit'
+    $trophies = Get-Section 'Trophies and Community'
+    Check ($trophies -match 'Trophy Notifications' -and $trophies -match 'Toolkit2' -and $trophies -match 'Friends and invitations' -and $trophies -match 'Off by default') 'the trophies and community section covers unlocks, notifications, friends and the optional lobby'
+
+    $fixes = Get-Section 'Gameplay Fixes'
+    $fixedAt = $fixes.IndexOf('### Fixed'); $candidateAt = $fixes.IndexOf('### Candidate fixes'); $diagnosticsAt = $fixes.IndexOf('### Diagnostics improved')
     Check ($fixedAt -ge 0 -and $candidateAt -gt $fixedAt -and $diagnosticsAt -gt $candidateAt) 'confirmed fixes, candidate fixes and improved diagnostics are separate lists'
-    Check ($candidateAt -gt $fixedAt -and $diagnosticsAt -gt $candidateAt -and $changes.Substring($candidateAt, $diagnosticsAt - $candidateAt) -match 'Legacy Intel graphics' -and $changes.Substring($candidateAt, $diagnosticsAt - $candidateAt) -match '\*\*This is not confirmed fixed\*\*') 'the legacy Intel path is a candidate, not a confirmed fix'
-    Check ($diagnosticsAt -lt 0 -or $changes.Substring($diagnosticsAt) -match 'UHD 630[^\n]*\*\*that crash is not confirmed fixed yet\*\*') 'the Intel UHD 630 crash is listed as diagnostics, not as a fix'
-    Check ($fixedAt -lt 0 -or $diagnosticsAt -lt 0 -or $changes.Substring($fixedAt, $diagnosticsAt - $fixedAt) -notmatch 'UHD 630') 'no confirmed fix names the Intel UHD 630'
-    Check ($changes -match 'Installation diagnostics' -and $changes -match 'which path failed') 'the improved installation diagnostics are documented'
-    $reports = Get-Section 'Bug Reports addressed'
+    Check ($candidateAt -gt $fixedAt -and $diagnosticsAt -gt $candidateAt -and $fixes.Substring($candidateAt, $diagnosticsAt - $candidateAt) -match 'Temple of Nike' -and $fixes.Substring($candidateAt, $diagnosticsAt - $candidateAt) -match 'Awaiting confirmation') 'the Temple of Nike red-zone fix is a candidate awaiting confirmation'
+    Check ($diagnosticsAt -ge 0 -and $fixes.Substring($diagnosticsAt) -match 'root cause is not proven' -and $fixes.Substring($diagnosticsAt) -match 'no fix is claimed') 'the freezes are diagnostics with no proven cause and no claimed fix'
+    $graphics = Get-Section 'Graphics and Compatibility'
+    Check ($graphics -match 'None of this is confirmed on real Intel hardware yet' -and $graphics -match 'SOS_EMULATE_GPU=intel-gen9' -and $graphics -notmatch '(?i)\bfixed\b') 'the Intel Gen9 changes are described without claiming a fix'
+
+    $reports = Get-Section 'Bug Reports Addressed'
     $reportIds = @([regex]::Matches($reports, '(?m)^\| \*\*(SOS-[A-Z0-9]{6})\*\* \|') | ForEach-Object { $_.Groups[1].Value })
     Check ($reportIds.Count -gt 0 -and $reports -match 'do not have public URLs unless the same problem also has a GitHub Issue' -and $reports -notmatch 'https://[^)]*SOS-') "Bug Report IDs are listed without public URLs ($($reportIds -join ', '))"
-    Check ($reports -match 'SOS-FMMSGD[^\n]*issues/9' -and $reports -match 'SOS-PN7DW2') 'SOS-FMMSGD links its public Issue #9 and the private SOS-PN7DW2 is acknowledged without a public URL'
-    $issues = Get-Section 'GitHub Issues addressed'
+    function Get-ReportRow([string]$Id) { return [regex]::Match($reports, '(?m)^\| \*\*' + $Id + '\*\* \|.*$').Value }
+    Check ((Get-ReportRow 'SOS-QWGKYT') -match 'awaiting confirmation' -and (Get-ReportRow 'SOS-QWGKYT') -match '1\.00 and 1\.01') 'SOS-QWGKYT is a fix awaiting confirmation, reproduced and corrected on both builds'
+    Check (((Get-ReportRow 'SOS-8RNBA6'), (Get-ReportRow 'SOS-76NZYH') | Where-Object { $_ -match 'Root cause not proven' -and $_ -match 'no fix claimed' }).Count -eq 2) 'SOS-8RNBA6 and SOS-76NZYH have expanded diagnostics, no proven cause and no claimed fix'
+    Check ((Get-ReportRow 'SOS-FMMSGD') -match 'issues/9' -and (Get-ReportRow 'SOS-FMMSGD') -match 'Not confirmed' -and (Get-ReportRow 'SOS-EW84CR') -match 'issues/2' -and (Get-ReportRow 'SOS-EW84CR') -match 'Not confirmed') 'the Intel reports link their public Issues and are not confirmed'
+    Check ($reports -match 'SOS-PN7DW2' -and $reports -match 'no fix or confirmation is claimed') 'the private SOS-PN7DW2 is acknowledged without a public URL or a claim'
+    $issues = Get-Section 'GitHub Issues Addressed'
     function Get-IssueRow([int]$Number) { return [regex]::Match($issues, '(?m)^\| \[#' + $Number + '\]\(https://github\.com/saulob/god-of-war-sons-of-sparta-pc/issues/' + $Number + '\).*$').Value }
-    Check ((Get-IssueRow 2) -match '\*\*not fixed\*\*' -and (Get-IssueRow 2) -notmatch '\*\*Fixed\*\*') 'Issue #2 (Intel UHD 630) is diagnostics only, not a fix'
-    Check ((Get-IssueRow 4) -eq '' -and (Get-Section 'Known limitations') -match 'issues/4\)[^\n]*\*\*not fixed\*\*') 'Issue #4 (ultrawide) is not claimed as addressed and stays listed as not fixed'
+    Check (@(1..10 | Where-Object { (Get-IssueRow $_) -eq '' }).Count -eq 0) 'every known Issue from #1 to #10 has a row'
+    Check ((Get-IssueRow 2) -match 'awaiting validation on physical Intel hardware' -and (Get-IssueRow 9) -match 'awaiting validation on physical Intel hardware' -and (Get-IssueRow 2) -notmatch '\*\*(Fixed|Closed)\*\*' -and (Get-IssueRow 9) -notmatch '\*\*(Fixed|Closed)\*\*') 'Issues #2 and #9 await validation on physical Intel hardware and are not claimed fixed'
+    Check ((Get-IssueRow 10) -match '\*\*Open\*\*' -and (Get-IssueRow 10) -match 'not addressed' -and (Get-IssueRow 10) -match 'Waiting for') 'Issue #10 is open, not addressed and waiting for the player'
+    Check ((Get-IssueRow 4) -match '\*\*not fixed\*\*' -and (Get-IssueRow 3) -match 'not implemented') 'Issues #3 and #4 are not claimed as addressed'
     Check ((Get-IssueRow 7) -match '\*\*Partially addressed\*\*' -and (Get-IssueRow 7) -match 'not implemented') 'Issue #7 (cheats) is only partially addressed'
-    Check ((Get-IssueRow 5) -match '\*\*Closed\*\*' -and (Get-IssueRow 6) -match '\*\*Closed\*\*') 'issues closed before v0.1.2 are shown as closed'
-    Check ((Get-IssueRow 8) -match '(?i)not confirmed|no confirmation' -and (Get-IssueRow 9) -match '(?i)candidate' -and (Get-IssueRow 9) -match '(?i)not confirmed|new log') 'Issues #8 and #9 do not claim confirmation'
-    Check ((Get-Section 'Known limitations') -match '(?i)DLSS/DLAA' -and (Get-Section 'Known limitations') -match 'issues/3\)' -and (Get-Section 'Known limitations') -match 'issues/4\)[^\n]*\*\*not fixed\*\*') 'Issues #3 and #4 stay in known limitations'
-    Check ($template -notmatch '(?i)reporter[- ]confirmed|confirmed by the reporter') 'no reporter confirmation is claimed'
-    $headline = Get-Section 'Highlights'
-    $positions = @('True Ultrawide Hor+', 'Up to 4K', 'High frame rates', 'The Pit of Agonies from the beginning', 'Local two-player co-op in The Pit', 'Unlock The Pit Early', 'Unlock Hermes Mode', 'Skip Intro', 'Xbox and PlayStation controllers', 'Automatic controller prompts' | ForEach-Object { $headline.IndexOf("- **$_") })
-    Check (($positions -notcontains -1) -and ((($positions | Sort-Object) -join ',') -eq ($positions -join ','))) 'the highlights are in the requested order'
-    Check ($headline -match '21:9 and 32:9' -and $headline -notmatch '16:10|4:3|5:4' -and $headline -match '30, 60 \(the original\), 90, \*\*120\*\*, 144, 165 or 240 FPS, or Unlimited' -and $headline -match 'Kratos and Deimos' -and $headline -match 'campaign stays single-player') 'True Ultrawide, frame rates and The Pit co-op are described exactly'
-    Check ($template -notmatch '(?i)\bonline\b|\blobb(y|ies)\b|\bfriends?\b|\brelay\b') 'it advertises nothing online'
+    Check (((5, 6, 8) | Where-Object { (Get-IssueRow $_) -match '\*\*Closed\*\*' -and (Get-IssueRow $_) -match 'issue author confirmed' }).Count -eq 3) 'Issues #5, #6 and #8 are closed with the confirmation of their authors'
+    Check (@((1, 2, 3, 4, 9, 10) | Where-Object { (Get-IssueRow $_) -match '(?i)confirmed the fix|reporter[- ]confirmed|confirmed by the reporter' }).Count -eq 0 -and (Get-IssueRow 1) -match 'No confirmation') 'no open Issue claims a confirmation'
+    $builds = Get-Section 'Supported Game Builds'
+    Check ($builds -match 'CUSA57767` USA \*\*1\.00\*\*' -and $builds -match 'CUSA57767` USA \*\*1\.01\*\*' -and $builds -match 'port version' -and $builds -match 'game build') 'the supported builds are named and kept apart from the port version'
+
+    $validation = Get-Section 'Validation'
+    $pending = $validation -match '(?m)^Validation: PENDING\s*$'
+    $groups = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $root 'tools\test.ps1') -Raw), "(?m)^    @\{ Name = '")).Count
+    if ($pending) {
+        Check ($validation -match 'Do not publish these notes while this line says PENDING' -and $validation -notmatch '\bPASS=\d|\bFAIL=\d|\d+ groups\b|passed in the full run|zero compiler warnings' -and ([regex]::Matches($validation, ': PENDING\s*$', 'Multiline')).Count -ge 5) 'the validation is pending and states no result of a run that has not happened'
+    } else {
+        Check ($validation -match "\b$groups groups\b" -and $validation -match 'PASS=\d+' -and $validation -match 'FAIL=0' -and $validation -match 'GLIBC 2\.\d+' -and $validation -match 'GLIBCXX 3\.4\.\d+' -and $validation -match 'CXXABI 1\.3\.\d+' -and $validation -match 'zero compiler warnings' -and $validation -match 'zero build errors') "the recorded validation names the $groups release gate groups, the Linux gate, the symbol versions, warnings and errors"
+    }
+    $limitations = Get-Section 'Known Limitations'
+    Check ($limitations -match 'Linux and Steam Deck remain experimental' -and $limitations -match 'runtime coverage is still more limited than on Windows' -and $limitations -match 'DLSS/DLAA' -and $limitations -match 'issues/3\)' -and $limitations -match 'issues/4\)[^\n]*\*\*not fixed\*\*' -and $limitations -match 'Online co-op') 'the limitations keep the Linux status, Issues #3 and #4 and the online validation gap'
     $scan = Get-Section 'VirusTotal'
     Check ($scan.Contains('@VIRUSTOTAL_STATUS@') -and $template -notmatch '(?i)checked with VirusTotal|VirusTotal:\s*PENDING|\|\s*PENDING\s*\|') 'the scan status comes from the release run, never from the template'
     foreach ($row in @(@('@WINDOWS_ASSET@', 'WINDOWS_SHA256', 'WINDOWS'), @('@LINUX_ASSET@', 'LINUX_SHA256', 'LINUX'), @('sons_of_sparta.exe', 'WINDOWS_EXE_SHA256', 'WINDOWS_EXE'), @('trg-updater.exe', 'UPDATER_EXE_SHA256', 'UPDATER_EXE'))) {
@@ -202,15 +235,13 @@ try {
     $downloads = Get-Section 'Downloads'
     $base = 'https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v@VERSION@/'
     Check ($downloads.Contains("($base@WINDOWS_ASSET@)") -and $downloads.Contains("($base@WINDOWS_ASSET@.sha256)") -and $downloads.Contains("($base@LINUX_ASSET@)") -and $downloads.Contains("($base@LINUX_ASSET@.sha256)") -and $downloads.Contains('**sons_of_sparta.exe**')) 'the downloads point at this repository and version'
-    $groups = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $root 'tools\test.ps1') -Raw), "(?m)^    @\{ Name = '")).Count
-    $validation = Get-Section 'Validation'; $limitations = Get-Section 'Known limitations'; $remaining = $groups - 1
-    Check ($limitations -match 'Linux and Steam Deck remain experimental' -and $limitations -match 'runtime coverage is still more limited than on Windows' -and $validation -match "\b$groups groups\b" -and $validation -match "$remaining passed in the full run" -and $validation -match 'packaging group' -and $validation -match "all $groups groups have passed" -and $validation -notmatch "$groups of $groups groups") "the Linux status and the release gate of $groups groups are stated without claiming a single $groups of $groups run"
-    Check ($validation -match 'PASS=17' -and $validation -match 'FAIL=0' -and $validation -match 'SKIPPED=4' -and $validation -match 'GLIBC 2\.30' -and $validation -match 'GLIBCXX 3\.4\.32' -and $validation -match 'CXXABI 1\.3\.13' -and $validation -match 'zero compiler warnings' -and $validation -match 'zero build errors') 'the Linux gate, required symbol versions, warnings and errors are stated'
     Check ($template -notmatch '(?i)\b\d+\s+(malicious|suspicious|detections?|engines?)\b|no detections|virus.free|malware.free|100% safe|guaranteed|\bclean\b') 'it gives no detection count and no safety claim'
     Check ($template -notmatch '(?i)dragon|DragonsCrown') 'nothing in it names another port'
-    foreach ($name in 'VERSION', 'WINDOWS_ASSET', 'WINDOWS_SHA256', 'WINDOWS_EXE_SHA256', 'UPDATER_EXE_SHA256', 'LINUX_ASSET', 'LINUX_SHA256', 'VIRUSTOTAL_STATUS', 'WINDOWS_VIRUSTOTAL', 'WINDOWS_EXE_VIRUSTOTAL', 'UPDATER_EXE_VIRUSTOTAL', 'LINUX_VIRUSTOTAL') {
+    foreach ($name in 'VERSION', 'RECOMPLAUNCHER_UPGRADE', 'WINDOWS_ASSET', 'WINDOWS_SHA256', 'WINDOWS_EXE_SHA256', 'UPDATER_EXE_SHA256', 'LINUX_ASSET', 'LINUX_SHA256', 'VIRUSTOTAL_STATUS', 'WINDOWS_VIRUSTOTAL', 'WINDOWS_EXE_VIRUSTOTAL', 'UPDATER_EXE_VIRUSTOTAL', 'LINUX_VIRUSTOTAL') {
         Check ($template.Contains("@$name@")) "it takes @$name@ from the release run"
     }
+    $upgradeDoc = Join-Path $root "docs\release-$released.md"
+    Check ((Test-Path -LiteralPath $upgradeDoc -PathType Leaf) -and @(Get-Content -LiteralPath $upgradeDoc -Encoding UTF8 | Where-Object { $_.StartsWith('> **Windows users upgrading') }).Count -eq 1) "docs\release-$released.md holds the single manual upgrade warning the notes carry"
 
     Write-Step 'The README'
     $readme = Get-Content -LiteralPath (Join-Path $root 'README.md') -Raw -Encoding UTF8
@@ -221,7 +252,26 @@ try {
     Check ($readme.Contains('<a href="https://github.com/sponsors/saulob" target="_blank"><img src="https://img.shields.io/badge/GitHub%20Sponsors-Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="GitHub Sponsors"></a>')) 'the README has the GitHub Sponsors button'
     Check ($readme -match 'CUSA57767' -and $readme -match '1\.00' -and $readme -match '1\.01' -and $readme -match '\*\*The game itself is not included\*\*') 'the README names the supported builds and says the game is not included'
     Check ($readme -match '30, 60 \(Original, default\), 90, 120, 144, 165, 240 or Unlimited' -and $readme -match '21:9' -and $readme -match '32:9' -and $readme -match 'Kratos and Deimos') 'the README states the frame rates, True Ultrawide and The Pit co-op'
-    Check ($readme -notmatch '(?i)\bonline (co-?op|play|multiplayer)\b|\blobb(y|ies)\b') 'the README advertises nothing online'
+    $sectionNames = @([regex]::Matches($readme, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
+    Check ($sectionNames.IndexOf("What's new in v$released") -eq 0 -and $sectionNames.IndexOf('Features') -eq 1 -and $sectionNames.IndexOf('Online play') -eq 2 -and $sectionNames.IndexOf('Leaderboards and statistics') -eq 3) "the README opens with what is new in v$released, the features, Online play and the leaderboards ($($sectionNames[0..3] -join ', '))"
+    $new = [regex]::Match($readme, '(?ms)^## What''s new in v' + [regex]::Escape($released) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value
+    $newItems = @('Exclusive Online Co-op in The Pit of Agonies', 'Worldwide Leaderboards', 'Trophy system and notifications', 'Community', 'RecompLauncher', 'Launcher and quality of life', 'Graphics and compatibility', 'Fixes', 'Diagnostics')
+    Check (@($newItems | Where-Object { -not $new.Contains("- **$_**") }).Count -eq 0 -and $new -match 'Kratos and Deimos' -and $new -match 'only in The Pit' -and $new -match 'not yet confirmed on real Intel hardware') 'the README lists the new features first, with the online co-op limited to The Pit and the Intel changes unconfirmed'
+    $featureTitles = @([regex]::Matches($readme, '(?m)^### (Online and community|Gameplay|Graphics and display|Controllers|Launcher and platforms)\s*$') | ForEach-Object { $_.Groups[1].Value })
+    Check ($featureTitles.Count -eq 5) 'the features are grouped under online and community, gameplay, graphics, controllers and the launcher'
+    $online = [regex]::Match($readme, '(?ms)^## Online play\r?\n(.*?)(?=^## |\z)').Groups[1].Value -replace '\s+', ' '
+    Check ($online -match 'Exclusive Online Co-op in The Pit of Agonies' -and $online -match 'original game offers local co-op' -and $online -match 'integrated Remote Play' -and $online -match "host's PC runs the only copy of the game" -and $online -match 'guest receives' -and $online -match 'story campaign is single-player') 'the README explains local co-op, the integrated Remote Play and the exclusivity to The Pit'
+    Check ($online -match 'Kratos' -and $online -match 'Deimos' -and $online -match 'friend codes' -and $online -match 'Invite Friend' -and $online -match 'Connection test' -and $online -match 'Disconnect' -and $online -match 'SESSION ENDED' -and $online -match 'HOST DISCONNECTED') 'it explains the characters, friends, invitations, the connection test and how a session is left or ends'
+    Check ($online -match 'direct UDP' -and $online -match 'AES-256-GCM' -and $online -match 'there is no relayed play' -and $online -match 'H\.264' -and $online -match 'Remote control of the second player') 'it explains the encrypted peer-to-peer stream and the remote second controller'
+    Check ($online -match "The guest's saves are protected" -and $online -match 'Cheats are disabled while Online play is On' -and $online -match '\(docs/ONLINE\.md\)') 'it states the guest save protection, the cheat lock and links the online documentation'
+    Check ($online -match 'two instances on one Windows PC with the 1\.01 build' -and $online -match 'two separate computers, the 1\.00 build, Linux and Steam Deck has \*\*not\*\* been validated') 'it states what was validated and what was not'
+    $boardsReadme = [regex]::Match($readme, '(?ms)^## Leaderboards and statistics\r?\n(.*?)(?=^## |\z)').Groups[1].Value -replace '\s+', ' '
+    Check ($boardsReadme -match 'Players' -and $boardsReadme -match 'My Records' -and $boardsReadme -match 'Participation is optional' -and $boardsReadme -match 'never cleared' -and $boardsReadme -match 'not anti-cheat') 'the README documents the leaderboards, optional participation and the integrity rules'
+    Check ($readme -notmatch '(?i)starting with the next release|pending confirmation after submission' -and $readme -notmatch $retired) 'the README has no obsolete next-release wording and no retired online play'
+    Check ($readme -match 'Windows users of any earlier release must install v' -and $readme -match 'recomplauncher\.json') 'the README explains the manual Windows upgrade and the RecompLauncher manifest'
+    $packaged = (Get-Content -LiteralPath (Join-Path $root 'packaging\README.txt') -Raw -Encoding UTF8) -replace '\s+', ' '
+    Check ($packaged -match 'Online co-op via Remote Play' -and $packaged -match 'Linux and Steam Deck are not validated' -and $packaged -match 'Worldwide Leaderboards' -and $packaged -notmatch $retired -and $packaged -notmatch '(?i)starting with the next release') 'the packaged README announces it with the same limits'
+    Check ((Get-Content -LiteralPath (Join-Path $root 'docs\ONLINE.md') -Raw -Encoding UTF8) -notmatch '(?i)starting with the next release') 'the online documentation has no obsolete next-release wording'
     foreach ($link in [regex]::Matches($readme, '\]\((?!https?://|#)([^)#]+)') | ForEach-Object { $_.Groups[1].Value }) {
         Check (Test-Path -LiteralPath (Join-Path $root $link)) "the README link $link exists"
     }
@@ -385,6 +435,15 @@ exit 0
     Check ($package -match '\$checkTarget = if \(\$Target\) \{ \$Target \} else \{ \$stageRoot \}') 'package.ps1 -VerifyOnly checks the retained stage by default'
     Check ($orchestrator -notmatch 'build\\package\\' -and $orchestrator -match '-VerifyOnly -Target \$target' -and $orchestrator -match 'foreach \(\$target in \$stage, ') 'package-release.ps1 reads the stage from dist and verifies the stage and the ZIP'
     Check ($orchestrator -notmatch 'Remove-Item[^\r\n]*\$stage\b' -and $orchestrator -match 'Remove-ReleaseCandidate \$distDir \$folder') 'package-release.ps1 removes the stage only before packaging and only through the guard'
+    Check ($package -match 'Get-FFmpegFolderImportProblems \$Objdump \$Folder' -and $package -match 'Get-FFmpegLicenseProblems \(Join-Path \$Folder ''licenses\\ffmpeg''\)') 'package.ps1 checks the real imports and notices of the FFmpeg DLLs'
+    Check ($package -match 'is owned by no MSYS2 package' -and $package -match 'has no licence folder') 'package.ps1 refuses a bundled MSYS2 DLL without a package or a licence folder'
+    $notices = Join-Path $temp 'ffmpeg-notices'
+    New-Item -ItemType Directory -Force -Path $notices | Out-Null
+    Check (@(Get-FFmpegLicenseProblems $notices).Count -gt 0) 'an empty FFmpeg notice folder is refused'
+    foreach ($name in 'BUILD.txt', 'LICENSE.md', 'COPYING.LGPLv2.1', 'COPYING.GPLv2', 'nv-codec-headers.txt', 'AMF-headers.txt') { Set-Content -LiteralPath (Join-Path $notices $name) -Value $name }
+    Check (@(Get-FFmpegLicenseProblems $notices).Count -eq 1) 'the missing x264 notice is the only problem of an otherwise complete folder'
+    Set-Content -LiteralPath (Join-Path $notices 'x264-COPYING.txt') -Value 'x264'
+    Check (@(Get-FFmpegLicenseProblems $notices).Count -eq 0) 'a complete FFmpeg notice folder is accepted'
     foreach ($file in "dist\SonsOfSpartaPC-v<version>-windows-x64.zip", "dist\SonsOfSpartaPC-v<version>-windows-x64\sons_of_sparta.exe", "dist\SonsOfSpartaPC-v<version>-windows-x64\trg-updater.exe", "dist\SonsOfSpartaPC-v<version>-x86_64.AppImage") {
         Check ($security.Contains($file)) "RELEASE_SECURITY.md names $file"
     }

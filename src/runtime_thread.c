@@ -74,6 +74,7 @@ typedef struct GuestThread {
     const char *wait_point;
     uintptr_t wait_object;
     uint64_t wait_since_ms;
+    uintptr_t wait_stack; /* DEBUG_SAULO */
     RuntimeThreadSignals signals;
     uintptr_t stack_low, stack_high;
     int ready;
@@ -525,8 +526,22 @@ void runtime_thread_note_wait(const char *point,uintptr_t object) {
     if (point) {
         __atomic_store_n(&t->wait_object,object,__ATOMIC_RELAXED);
         __atomic_store_n(&t->wait_since_ms,monotonic_ms(),__ATOMIC_RELAXED);
+        __atomic_store_n(&t->wait_stack,(uintptr_t)__builtin_frame_address(0),__ATOMIC_RELAXED);
     }
     __atomic_store_n(&t->wait_point,point,__ATOMIC_RELEASE);
+}
+/* DEBUG_SAULO: a GPU memory fault shown as a wait at the faulting instruction and stack, unless a wait is recorded. */
+int runtime_thread_note_fault_begin(uintptr_t rip,uintptr_t rsp) {
+    GuestThread *t=current;
+    if (!t || !__atomic_load_n(&track_waits,__ATOMIC_ACQUIRE) || __atomic_load_n(&t->wait_point,__ATOMIC_RELAXED)) return 0;
+    __atomic_store_n(&t->wait_object,rip,__ATOMIC_RELAXED);
+    __atomic_store_n(&t->wait_since_ms,monotonic_ms(),__ATOMIC_RELAXED);
+    __atomic_store_n(&t->wait_stack,rsp,__ATOMIC_RELAXED);
+    __atomic_store_n(&t->wait_point,"GPU memory fault",__ATOMIC_RELEASE);
+    return 1;
+}
+void runtime_thread_note_fault_end(int began) {
+    if (began) runtime_thread_note_wait(NULL,0);
 }
 /* The wake callback must make the blocked wait return. It runs with the thread's wait lock held, so the waiter's
  * storage outlives it, and it must not block. Returns nonzero when a cancellation is already pending. */
@@ -1014,4 +1029,35 @@ void runtime_thread_diag_dump(void) {
                (unsigned long long)rows[i].object,(unsigned long long)(now>=rows[i].since ? now-rows[i].since : 0));
     }
     pthread_mutex_unlock(&rows_lock);
+}
+/* DEBUG_SAULO: copies under the registry lock, which keeps every listed thread and its stack alive. */
+size_t runtime_thread_waiting(RuntimeWaitingThread *rows,size_t max_rows,uint64_t min_ms,uintptr_t *words,
+                              size_t words_per_row) {
+    int locked=0;
+    for (int attempt=0;attempt<50 && !(locked=!pthread_mutex_trylock(&lock));++attempt) host_sleep(2000000);
+    if (!locked) return 0;
+    const uint64_t now=monotonic_ms();
+    size_t count=0;
+    for (GuestThread *t=threads;t && count<max_rows;t=t->next) {
+        const char *point=__atomic_load_n(&t->wait_point,__ATOMIC_ACQUIRE);
+        const uint64_t since=__atomic_load_n(&t->wait_since_ms,__ATOMIC_RELAXED);
+        if (!point || t->finished || now<since || now-since<min_ms) continue;
+        RuntimeWaitingThread *row=&rows[count];
+        memcpy(row->name,t->name,sizeof(row->name));
+        row->name[sizeof(row->name)-1]=0;
+        row->point=point;
+        row->object=__atomic_load_n(&t->wait_object,__ATOMIC_RELAXED);
+        row->waited_ms=now-since;
+        const uintptr_t from=__atomic_load_n(&t->wait_stack,__ATOMIC_RELAXED)&~(uintptr_t)7;
+        row->stack_address=from;
+        row->stack_words=0;
+        if (from>=t->stack_low && from<t->stack_high) {
+            const size_t available=(t->stack_high-from)/sizeof(uintptr_t);
+            row->stack_words=available<words_per_row ? available : words_per_row;
+            memcpy(words+count*words_per_row,(const void *)from,row->stack_words*sizeof(uintptr_t));
+        }
+        ++count;
+    }
+    pthread_mutex_unlock(&lock);
+    return count;
 }

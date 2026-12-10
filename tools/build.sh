@@ -174,14 +174,30 @@ run_suite "save-backup" bash -c "
     SOS_TEST_SAVE_DIR='$tmp/save_backup_user' '$tmp/save_backup_tests'
 "
 
+# SOS-8RNBA6 (DEBUG_SAULO, temporary): frame stall report logic; the thread-layer half is Windows-only in tools/test.ps1.
+run_suite "frame-stall" bash -c "
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -pthread -I'$root/src' \
+        '$root/tests/stall_report_tests.c' '$root/src/runtime_stall.c' -o '$tmp/stall_report_tests' &&
+    '$tmp/stall_report_tests'
+"
+run_suite "map-screenshots" bash -c "
+    '$CXX' -std=c++20 -Wall -Wextra -Werror -O1 -pthread -I'$root/gpu/shim' -DSOS_SOURCE_DIR=$root \
+        '$root/tests/map_screenshots_tests.cpp' -o '$tmp/map_screenshots_tests' &&
+    '$tmp/map_screenshots_tests' &&
+    mkdir -p '$tmp/screenshot_save_user' &&
+    '$CC' -std=gnu11 -Wall -Wextra -O1 -pthread -I'$root/src' \
+        '$root/tests/screenshot_save_tests.c' '$root/src/runtime_savedata.c' -o '$tmp/screenshot_save_tests' &&
+    SOS_TEST_SAVE_DIR='$tmp/screenshot_save_user' '$tmp/screenshot_save_tests'
+"
+
 # 11. Launcher headless unit tests (linked against real built sos_launcher_core)
 run_suite "launcher-core" bash -c "
     '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -c '$root/src/sos_hermes_unlock.c' -o '$tmp/sos_hermes_unlock.o' &&
     '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -c '$root/src/sos_pit_unlock.c' -o '$tmp/sos_pit_unlock.o' &&
     '$CXX' -std=c++20 -Wall -Wextra -O1 -no-pie -DSOS_SOURCE_DIR='\"$root\"' -DSOS_PORT_VERSION='\"$port_version\"' \
         -I'$root/launcher' -I'$root/src' -I'$root/third_party/trg-launcher/include' $sdl_cflags $ssl_cflags \
-        '$root/tests/launcher_tests.cpp' '$tmp/sos_hermes_unlock.o' '$tmp/sos_pit_unlock.o' \
-        '$build_dir/launcher/libsos_launcher_core.a' '$build_dir/launcher/libtrg_core.a' \
+        '$root/tests/launcher_tests.cpp' '$root/launcher/online_settings.cpp' '$tmp/sos_hermes_unlock.o' '$tmp/sos_pit_unlock.o' \
+        '$build_dir/launcher/libsos_launcher_core.a' '$build_dir/launcher/libsos_online.a' '$build_dir/launcher/libtrg_core.a' \
         '$build_dir/libsos_keys.a' '$build_dir/libsos_startup_phase.a' \
         $sdl_libs $ssl_libs $zlib_libs -pthread -ldl -o '$tmp/launcher_tests' &&
     '$tmp/launcher_tests'
@@ -226,10 +242,36 @@ run_suite "pad-input" bash -c "
     '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/tools' $sdl_cflags \
         -DPAD_SOURCE=\\\"$root/src/runtime_pad.c\\\" '$root/tools/pad_input_tests.c' \
         -pthread -lm -o '$tmp/pad_input_tests' &&
-    '$tmp/pad_input_tests'
+    '$tmp/pad_input_tests' &&
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' -I'$root/tools' $sdl_cflags -DPAD_SKIP_TEST \
+        -DPAD_SOURCE=\\\"$root/src/runtime_pad.c\\\" '$root/tools/pad_input_tests.c' \
+        -pthread -lm -o '$tmp/pad_hotkey_tests' &&
+    '$tmp/pad_hotkey_tests'
 "
 
 run_suite "ffmpeg-pin" bash "$root/tests/linux_ffmpeg_tests.sh" "$tmp/ffmpeg_pin"
+run_suite "optional-stubs" bash "$root/tests/linux_optional_stub_tests.sh" "$tmp/optional_stubs"
+
+# Game stream: protocol and engine, then H.264 on the pinned FFmpeg (x264 must work; VA-API/NVENC only where a GPU
+# engine is reachable, exit 3 otherwise).
+stream_ff="-I'$ff_prefix/include' -L'$ff_prefix/lib' -Wl,-rpath,'$ff_prefix/lib' -lavcodec -lavutil -lswscale"
+stream_cxx="'$CXX' -std=gnu++20 -Wall -Wextra -Werror -O2 -pthread -I'$root/src' -I'$root/gpu/shim'"
+# The engine test is the real-time benchmark and needs an unloaded machine.
+stream_engine="$stream_cxx '$root/tests/stream_engine_tests.cpp' '$root/gpu/shim/dcp_stream.cpp' '$root/gpu/shim/dcp_stream_codec.cpp' '$root/src/online/stream_protocol.cpp' $stream_ff -o '$tmp/stream_engine_tests' && timeout 300 '$tmp/stream_engine_tests'"
+[[ ${SOS_STREAM_DETERMINISTIC:-0} != 1 ]] || stream_engine="echo '[skip] stream engine: the real-time benchmark was not run (SOS_STREAM_DETERMINISTIC=1)'"
+run_suite "stream" bash -c "
+    $stream_cxx -DSOS_SOURCE_ROOT=\\\"$root\\\" '$root/tests/stream_tests.cpp' '$root/src/online/stream_protocol.cpp' -o '$tmp/stream_tests' &&
+    timeout 120 '$tmp/stream_tests' &&
+    $stream_cxx -I'$root/launcher' $ssl_cflags '$root/tests/peer_channel_tests.cpp' '$root/src/peer_channel.cpp' '$root/src/online/random.cpp' \
+        '$root/launcher/crypto_openssl.cpp' $ssl_libs -o '$tmp/peer_channel_tests' &&
+    timeout 60 '$tmp/peer_channel_tests' &&
+    $stream_cxx '$root/tests/stream_codec_tests.cpp' '$root/gpu/shim/dcp_stream_codec.cpp' \
+        '$root/src/online/stream_protocol.cpp' $stream_ff -o '$tmp/stream_codec_tests' &&
+    timeout 300 '$tmp/stream_codec_tests' &&
+    timeout 300 '$tmp/stream_codec_tests' --encoder software --decoder software &&
+    { timeout 300 '$tmp/stream_codec_tests' --encoder hardware --decoder hardware; rc=\$?; [[ \$rc == 0 || \$rc == 3 ]]; } &&
+    $stream_engine
+"
 
 # 13. Window lifecycle static checks (shutdown, display, cursor)
 if command -v python3 >/dev/null; then

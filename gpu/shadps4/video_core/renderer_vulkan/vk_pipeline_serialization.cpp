@@ -35,10 +35,8 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-// dcp: 8 interpolated integer fix (Pascal); 9 the fix follows the interpolation route (every
-// driver-interpolated GPU) and skips flat/per-vertex inputs.
-static constexpr u32 ShaderBinaryVersion = 9u;
-static constexpr u32 ShaderMetaVersion = 8u; // dcp: ImageResource::needs_native
+static constexpr u32 ShaderBinaryVersion = 11u;
+static constexpr u32 ShaderMetaVersion = 9u;
 static constexpr u32 PipelineKeyVersion = 6u; // dcp: Info layout (ImageResource::needs_native)
 } // namespace Serialization
 
@@ -912,10 +910,13 @@ bool PipelineCache::CheckCacheProfile() {
                                                       Serialization::ShaderMetaVersion,
                                                   .pipeline_key_version =
                                                       Serialization::PipelineKeyVersion,
-                                              });
+                                              },
+                                              RenderModes(instance.UsesClassicRenderPass(),
+                                                          instance.IsVertexInputDynamicState()));
     const auto verdict = CheckStore(identity_data, current);
     bool profile_match = false;
-    if (profile_data.size() == sizeof(Shader::Profile)) {
+    if ((verdict == StoreVerdict::Reuse || verdict == StoreVerdict::Legacy) &&
+        profile_data.size() == sizeof(Shader::Profile)) {
         Shader::Profile cached_profile{};
         std::memcpy(&cached_profile, profile_data.data(), sizeof(cached_profile));
         profile_match = cached_profile == profile;

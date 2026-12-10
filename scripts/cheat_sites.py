@@ -88,6 +88,7 @@ FIELDS = [
     ("spirit_max", "EntityComponents.SpartanSpirit", "maxSpirit", 0x24, "Assembly-CSharp.dll"),
     ("mana_current", "EntityComponents.ManaState", "currentMana", 0x28, "Assembly-CSharp.dll"),
     ("mana_max", "EntityComponents.ManaState", "currentMaxMana", 0x2C, "Assembly-CSharp.dll"),
+    ("mana_tick_target", "TickModules.TickModuleArgs", "target", 0x10, "Assembly-CSharp.dll"),
     ("hit_source", "EntityComponents.HitEventData", "source", 0x10, "Assembly-CSharp.dll"),
     ("hit_target", "EntityComponents.HitEventData", "hitEntity", 0x20, "Assembly-CSharp.dll"),
     ("hit_config", "EntityComponents.HitEventData", "hitConfig", 0x28, "Assembly-CSharp.dll"),
@@ -174,6 +175,12 @@ SITES = [
     ("super_armor_last_impulse", "Super Armor", "EventModules.EventModule_ApplyImpulseFromLastReceivedHit", "ApplyModule",
      "void (EventModuleApplicationArgs args)",
      hexpattern("c5 fa 12 c0 c5 f0 59 c0 e8 ?? ?? ?? ??"), 8, 5, 5, "apply_force_to_target", False),
+    ("magic_event", "Infinite Magic", "EventModules.EventModule_AffectMana", "AffectMana",
+     "static void (UnityEngine.GameObject target, DynamicFloat offset, DynamicFloat putOnCooldownDuration)",
+     hexpattern("c5 f8 55 c1 c4 c1 7a 11 47 28 49 8b 7f 38"), 4, 6, 6, None, False),
+    ("magic_tick", "Infinite Magic", "TickModules.TickModules_Player.TickModule_OffsetManaPerSec", "Tick",
+     "void (TickModules.TickModuleArgs args)",
+     hexpattern("c5 fa 58 43 28 c5 fa 10 4b 2c c5 e8 57 d2"), 0, 5, 5, None, False),
 ]
 
 PRIMITIVES = {1: "void", 2: "bool", 3: "char", 4: "sbyte", 5: "byte", 6: "short", 7: "ushort", 8: "int", 9: "uint",

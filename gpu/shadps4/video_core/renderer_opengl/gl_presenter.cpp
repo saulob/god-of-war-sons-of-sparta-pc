@@ -14,6 +14,7 @@
 #include "dcp_settings.h"
 #include "dcp_ultrawide_sides.h"
 #include "sdl_window.h"
+#include "startup_overlay.h"
 #include "video_core/amdgpu/liverpool.h"
 #ifdef _WIN32
 #include "video_core/renderer_opengl/gl_angle.h"
@@ -379,6 +380,7 @@ void Presenter::Present(VideoCore::PresentFrame* present_frame, bool, bool is_ga
 }
 
 void Presenter::Show(const Frame& frame, bool is_game_frame) {
+    const bool startup_ready = is_game_frame && sos_startup_overlay_state() == SOS_OVERLAY_READY;
     const int window_width = std::max(window.GetWidth(), 1);
     const int window_height = std::max(window.GetHeight(), 1);
     ApplySwapInterval();
@@ -419,6 +421,7 @@ void Presenter::Show(const Frame& frame, bool is_game_frame) {
         DcpOverlay::LogPresent();
     }
     const bool swapped = SDL_GL_SwapWindow(window.GetSDLWindow());
+    sos_startup_overlay_presented(swapped, startup_ready);
     if (gles) {
         CheckSwap(swapped);
     }

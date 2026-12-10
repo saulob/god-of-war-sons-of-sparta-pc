@@ -19,6 +19,7 @@
 #define ERR_INVALID_USER ((int32_t)0x809F0011)
 #define ERR_EVENT_BUSY ((int32_t)0x809F0018)
 #define MODE_RDONLY 1
+#define MODE_RDWR 2
 #define MODE_CREATE 4
 #define MODE_CREATE2 32
 
@@ -373,6 +374,69 @@ static void backup_scenarios(void) {
     remove(block);
 }
 
+static int held_value;
+static int held(void) { return held_value; }
+
+static void held_scenarios(void) {
+    DirName dir = name_of("HELDSAVE");
+    MountResult result;
+    char host[700], work[720], payload[760], work_payload[760];
+    Event event;
+    save_path(dir.data, "", host, sizeof(host));
+    save_path(dir.data, ".sos-work", work, sizeof(work));
+    snprintf(payload, sizeof(payload), "%s/payload.bin", host);
+    snprintf(work_payload, sizeof(work_payload), "%s/payload.bin", work);
+    for (int i = 0; i < 8; ++i) {
+        clock_ms += 1000;
+        if (get_event_result(NULL, &event) == ERR_NOT_FOUND) break;
+    }
+
+    check("held: the save mounts for writing", call(1, (Request){&dir, 1, 1024, MODE_CREATE}, &result) == 0);
+    check("held: the own payload is written", write_text(work_payload, "own") == 0);
+    Param own;
+    memset(&own, 0, sizeof(own));
+    snprintf(own.title, sizeof(own.title), "%s", "OWN TITLE");
+    check("held: the own parameter is set", set_param(&result.point, 0, &own, sizeof(own)) == 0);
+    check("held: the own save is committed", umount(&result.point) == 0 && has_text(payload, "own"));
+
+    runtime_savedata_set_write_gate(held);
+    held_value = 1;
+    check("held: the save mounts for writing while held", call(1, (Request){&dir, 1, 1024, MODE_RDWR}, &result) == 0);
+    check("held: the host's payload is written to the work copy", write_text(work_payload, "host") == 0);
+    Param param;
+    memset(&param, 0, sizeof(param));
+    snprintf(param.title, sizeof(param.title), "%s", "HELD TITLE");
+    check("held: setting the parameter succeeds", set_param(&result.point, 0, &param, sizeof(param)) == 0);
+    capture_begin();
+    const int32_t answer = umount(&result.point);
+    capture_end();
+    check("held: the unmount succeeds for the game", answer == 0);
+    check("held: the committed save keeps the own payload", has_text(payload, "own"));
+    check("held: the work copy is dropped", !exists(work_payload));
+    check("held: the log says the save was not written", has("'HELDSAVE' not written"));
+    Param read;
+    uint64_t got = 0;
+    memset(&read, 0, sizeof(read));
+    check("held: the mounts that follow read the own parameter",
+          call(1, (Request){&dir, 1, 1024, MODE_RDONLY}, &result) == 0 &&
+              get_param(&result.point, 0, &read, sizeof(read), &got) == 0 && !strcmp(read.title, "OWN TITLE") &&
+              umount(&result.point) == 0);
+
+    check("held: the save mounts for a backed-up write while held", call(1, (Request){&dir, 1, 1024, MODE_RDWR}, &result) == 0);
+    check("held: the host's payload is written again", write_text(work_payload, "host") == 0);
+    check("held: unmount with backup succeeds", umount_backup(&result.point) == 0);
+    memset(&event, 0, sizeof(event));
+    check("held: the backup event reports success", next_event(&event) == 0 && event.type == 1 && event.error == 0 &&
+                                                       !strcmp(event.dir, dir.data));
+    check("held: the backed-up unmount keeps the own payload", has_text(payload, "own") && !exists(work_payload));
+
+    held_value = 0;
+    check("released: the save mounts for writing", call(1, (Request){&dir, 1, 1024, MODE_RDWR}, &result) == 0);
+    check("released: a new payload is written", write_text(work_payload, "later") == 0);
+    check("released: the save is committed again", umount(&result.point) == 0 && has_text(payload, "later"));
+    runtime_savedata_set_write_gate(NULL);
+}
+
 int main(void) {
     snprintf(user_dir, sizeof(user_dir), "%s", getenv("SOS_TEST_SAVE_DIR"));
     snprintf(capture_path, sizeof(capture_path), "%s\\capture.txt", user_dir);
@@ -408,6 +472,7 @@ int main(void) {
     equivalence();
     check("each successful mount reached the file layer once and was unmounted once", file_mounts == 4 && file_unmounts == 4);
     backup_scenarios();
+    held_scenarios();
     printf("save mount tests: %d failures\n", failures);
     fflush(stdout);
     return failures ? 1 : 0;

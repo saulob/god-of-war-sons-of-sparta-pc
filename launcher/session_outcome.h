@@ -1,7 +1,7 @@
 // What a session log says about how the session went, for the Bug Report and the admin dashboard: a launcher left
 // without PLAY, a PLAY that was refused or failed, a hang or crash while starting, a black screen, a device loss, a
 // failed allocation or a normal end. It is derived from the log text alone (never sent as a field, so reports keep
-// working with the deployed service, and old reports are classified the same way); server/bug-report/src/
+// working with the deployed service, and old reports are classified the same way); server/lobby/src/
 // session_outcome.js implements the same rules and tests/fixtures/session_outcome_cases.txt holds the cases both pass.
 // A log that just stops is never called a crash: it is "ended without a closing record" unless a crash was written.
 #pragma once

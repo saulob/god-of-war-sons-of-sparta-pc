@@ -114,7 +114,8 @@ void PrepareResources(const Shader::Info& info, PreparedStage& stage, FlatArena&
 /// Rasterizer::ResolveVertexBuffers' pure part (GraphicsPipeline::GetVertexInputs for the dynamic
 /// vertex input path, and the merge of the stream memory into ranges).
 void PrepareVertexInputs(const Shader::Info& vs, const Shader::Gcn::FetchShaderData& fetch,
-                         const AmdGpu::Regs& regs, PreparedVertexInputs& out, FlatArena& arena) {
+                         const AmdGpu::Regs& regs, PreparedVertexInputs& out, FlatArena& arena,
+                         bool unpack_packed_float) {
     using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
     thread_local std::vector<vk::VertexInputAttributeDescription2EXT> attributes;
     thread_local std::vector<vk::VertexInputBindingDescription2EXT> bindings;
@@ -143,7 +144,7 @@ void PrepareVertexInputs(const Shader::Info& vs, const Shader::Gcn::FetchShaderD
         attributes.push_back({
             .location = attrib.semantic,
             .binding = attrib.semantic,
-            .format = format,
+            .format = LiverpoolToVK::VertexInputFormat(format, unpack_packed_float),
             .offset = 0,
         });
         bindings.push_back({
@@ -463,7 +464,9 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
                     draw.vertex.valid = false;
                     const auto* vs = sel.infos[static_cast<u32>(Shader::SwStage::Vertex)];
                     if (vs && sel.fetch_shader) {
-                        PrepareVertexInputs(*vs, *sel.fetch_shader, *regs, draw.vertex, arena);
+                        PrepareVertexInputs(
+                            *vs, *sel.fetch_shader, *regs, draw.vertex, arena,
+                            pipeline_cache.GetProfile().unpack_packed_float_vertex_input);
                     }
                     draw.state.store(PreparedDraw::Ready, std::memory_order_release);
                 } else {

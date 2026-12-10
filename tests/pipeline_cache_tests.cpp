@@ -60,16 +60,24 @@ struct TempDir {
     fs::path path;
     explicit TempDir(const char* name) {
         static std::atomic<int> sequence{0};
-        path = fs::temp_directory_path() /
+        path = fs::canonical(fs::temp_directory_path()) /
                ("sos-pipeline-cache-" + std::to_string(GetCurrentProcessId()) + "-" +
                 std::to_string(sequence++) + "-" + name);
-        std::error_code error;
-        fs::remove_all(path, error);
-        fs::create_directories(path);
+        if (!fs::create_directory(path)) {
+            throw std::runtime_error("cache test directory already exists: " + path.string());
+        }
     }
-    ~TempDir() {
-        std::error_code error;
-        fs::remove_all(path, error);
+    ~TempDir() noexcept(false) {
+        if (fs::canonical(path) != path || !fs::is_directory(path)) {
+            throw std::runtime_error("unexpected cache test directory: " + path.string());
+        }
+        for (const auto& entry : fs::recursive_directory_iterator(path)) {
+            if ((GetFileAttributesW(entry.path().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+                entry.path().filename() == ".git" || entry.path().filename() == ".claude") {
+                throw std::runtime_error("unexpected cache test entry: " + entry.path().string());
+            }
+        }
+        fs::remove_all(path);
     }
 };
 
@@ -599,6 +607,9 @@ void TestEachBuildHasItsOwnFolderAndIdentity() {
     CHECK(CacheFolderName(Serial, V100) != CacheFolderName(Serial, V101));
     CHECK(CacheFolderName(Serial, "") == Serial);
     CHECK(CacheFolderName("../x", "a/b\\c:d") == ".._x-a_b_c_d");
+    CHECK(CacheFolderName(Serial, V101, "intel-gen9") == std::string{Serial} + "-" + V101 + "-intel-gen9");
+    CHECK(CacheFolderName(Serial, V101, "intel-gen9") != CacheFolderName(Serial, V101));
+    CHECK(CacheFolderName(Serial, V100, "intel-gen9") != CacheFolderName(Serial, V101, "intel-gen9"));
     CHECK(GameIdentity("AB", "C") != GameIdentity("A", "BC"));
     CHECK(GameIdentity(Serial, "") != GameIdentity(Serial, V100));
     // A format change is a rebuild for every build.
@@ -611,6 +622,20 @@ void TestEachBuildHasItsOwnFolderAndIdentity() {
     // What the store does: the record is sealed on disk and unsealed on load.
     auto on_disk = Sealed(EncodeStoreIdentity(b));
     CHECK(Unseal(on_disk) && CheckStore(on_disk, b) == StoreVerdict::Reuse);
+
+    const auto current = CurrentStoreIdentity(Serial, V101, Format, RenderModes(true, true));
+    for (const auto modes : {RenderModes(false, false), RenderModes(false, true),
+                             RenderModes(true, false)}) {
+        CHECK(CheckStore(EncodeStoreIdentity(current),
+                         CurrentStoreIdentity(Serial, V101, Format, modes)) ==
+              StoreVerdict::Incompatible);
+    }
+    CHECK(CheckStore(EncodeStoreIdentity(current), current) == StoreVerdict::Reuse);
+    CHECK(CheckStore(EncodeLegacyStoreIdentity(Format), current) == StoreVerdict::Incompatible);
+    auto old_build_record = EncodeStoreIdentity(a);
+    old_build_record.resize(old_build_record.size() - sizeof(a.render_modes));
+    old_build_record[8] = 32;
+    CHECK(CheckStore(old_build_record, a) == StoreVerdict::Incompatible);
 }
 
 /// The identity record as the single-folder store wrote it: magic, record version 1, 24 bytes of
@@ -1032,7 +1057,12 @@ void TestStorageWiring() {
           Has(storage, "queue->Failed()"));
     CHECK(Has(storage, "throw std::runtime_error{\"cache write failed\"};"));
     // One folder per build, named from the version the GPU side was given.
-    CHECK(Has(storage, "CacheFolderName(serial, game_info.AppVer())"));
+    CHECK(Has(storage, "CacheFolderName(serial, game_info.AppVer(),"));
+    // The emulated Intel Gen9 profile has a store of its own and never takes over the legacy one.
+    CHECK(Has(storage, "EmulatesIntelGen9(std::getenv(\"SOS_EMULATE_GPU\"))") &&
+          Has(storage, "emulated ? \"intel-gen9\" : \"\""));
+    CHECK(Has(storage, "if (!emulated && legacy != cache_path") &&
+          Has(storage, "if (!emulated) {\n            AdoptLegacyStore(root, serial, folder);"));
     CHECK(Has(storage, "cache_path = root / folder;"));
     CHECK(Has(storage, "root / std::filesystem::path{folder + \".zip\"}"));
     CHECK(!Has(storage, "replace_extension(\".zip\")"));

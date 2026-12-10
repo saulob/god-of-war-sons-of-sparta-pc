@@ -4,7 +4,9 @@ God of War: Sons of Sparta PC sends problem reports from the launcher's **Bug Re
 Sons Cloudflare Worker at `wss://sons-of-sparta-bug-report.saulobenigno.workers.dev/ws`. A clean installation
 works without any endpoint configuration. The protocol, validation, privacy model, report store, receipts,
 player test feedback and private dashboard are adapted from the Dragon's Crown Pro port's incident reporting
-system. No multiplayer account, lobby, friends list or online gameplay is involved.
+system. Sending a report needs no account and attaches no Online play identity, friends list or lobby state. The same
+Worker also hosts the Online play lobby and the Leaderboards (see [ONLINE.md](ONLINE.md)); reports and lobby use
+separate objects and separate endpoints.
 
 ## Production endpoint
 
@@ -30,7 +32,7 @@ The player writes a description (10 to 500 characters) and chooses one recent lo
 | Field | Source |
 |---|---|
 | `description` | What the player wrote, trimmed and scrubbed |
-| `launcher_version` | The PC port version (`0.1.2`) |
+| `launcher_version` | The PC port version (`0.2.0`) |
 | `game_build`, `game_version`, `cusa` | The installed game build (`CUSA57767` 1.00 or 1.01) |
 | `operating_system` | Windows version or Linux distribution |
 | `log_file` | The selected `sons_of_sparta_NNN.log` |
@@ -39,7 +41,7 @@ The player writes a description (10 to 500 characters) and chooses one recent lo
 | `log_text` | At most 64 KiB of the selected log, after privacy filtering |
 
 The **session outcome** is not a field: the launcher preview and the dashboard both derive it from `log_text`
-(`launcher/session_outcome.h`, `server/bug-report/src/session_outcome.js`, the same cases in
+(`launcher/session_outcome.h`, `server/lobby/src/session_outcome.js`, the same cases in
 `tests/fixtures/session_outcome_cases.txt`). It tells apart a launcher left without PLAY, a refused PLAY, a failed
 graphics check or settings save, a hang while the launcher closes, a failed handoff, a startup hang or crash, a black
 screen, a device loss, a memory failure, a crash during play and a normal exit. A log that just stops is "ended
@@ -116,7 +118,7 @@ to a request is final.
 
 ## Worker architecture
 
-`server/bug-report` is a standalone Worker:
+`server/lobby` is a standalone Worker:
 
 - `src/worker.js`: the public fetch and WebSocket upgrade, plus the SQLite Durable Object (`ReportObject`,
   binding `REPORTS`).
@@ -148,7 +150,7 @@ address per day and 300 per day for the whole service, with additional in-memory
 ## Local tests
 
 ```sh
-cd server/bug-report
+cd server/lobby
 node --test "test/*.test.js"
 node local/server.js
 ```
@@ -176,7 +178,7 @@ Prerequisites: a Cloudflare account, Node.js 22.13 or newer, and Wrangler instal
 2. The first time, create the Worker and its Durable Object migration:
 
    ```powershell
-   cd server\bug-report
+   cd server\lobby
    npx wrangler login
    npx wrangler deploy
    ```
@@ -225,8 +227,8 @@ status and player feedback, and can:
 - see the player's test answer and when it arrived;
 - delete a report, its log, its dump and its status after a confirmation.
 
-It has no multiplayer statistics, online dashboards or player accounts. Every administrative API call needs the
-Bearer token, and an invalid or missing token is `401` (or `503` when the Worker has no secret configured).
+The Bugs and Dashboard tabs share the same sign-in. Every administrative API call needs the Bearer token. The Worker
+returns `401` for a missing or invalid token and `503` when the secret is missing.
 
 ## Diagnosing connection failures
 

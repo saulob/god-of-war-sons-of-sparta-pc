@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -42,18 +43,42 @@ int g_checks = 0;
   } while (0)
 
 class TempDir {
+  const std::filesystem::path base_ = std::filesystem::canonical(std::filesystem::temp_directory_path());
+
  public:
-  TempDir() {
-    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-    path = std::filesystem::temp_directory_path() / ("sos-update-tests-" + std::to_string(now));
-    std::error_code ec;
-    std::filesystem::create_directories(path, ec);
+  TempDir() : path(base_ / ("sos-update-tests-" +
+                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
+    const auto repo = std::filesystem::canonical(SOS_SOURCE_DIR);
+    if (!base_.is_absolute() || base_ == base_.root_path()) throw std::runtime_error("invalid updater test root");
+    for (auto dir = base_; dir != dir.root_path(); dir = dir.parent_path()) {
+      if (dir == repo || dir.filename() == ".git" || dir.filename() == ".claude") {
+        throw std::runtime_error("invalid updater test root");
+      }
+    }
+    if (!std::filesystem::create_directory(path)) throw std::runtime_error("could not create updater test directory");
   }
   ~TempDir() {
     std::error_code ec;
-    std::filesystem::remove_all(path, ec);
+    const auto resolved = std::filesystem::canonical(path, ec);
+    if (ec || resolved != path || resolved.parent_path() != base_) {
+      std::printf("  FAIL unsafe updater test directory: %s\n", path.string().c_str());
+      ++g_failures;
+      return;
+    }
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(resolved)) {
+      if (entry.is_symlink() || entry.path().filename() == ".git" || entry.path().filename() == ".claude") {
+        std::printf("  FAIL unexpected updater test entry: %s\n", entry.path().string().c_str());
+        ++g_failures;
+        return;
+      }
+    }
+    std::filesystem::remove_all(resolved, ec);
+    if (ec) {
+      std::printf("  FAIL could not remove updater test directory: %s\n", resolved.string().c_str());
+      ++g_failures;
+    }
   }
-  std::filesystem::path path;
+  const std::filesystem::path path;
 };
 
 void WriteFile(const std::filesystem::path& path, const std::string& content) {
@@ -425,6 +450,39 @@ void TestSameVersionReplacement() {
   CHECK(ReadFile(install / "notes.txt") == "keep me");
 }
 
+void TestRecompManifestArchive() {
+  TempDir temp;
+  const auto archive = temp.path / "update.zip";
+  const std::string wrapper = "SonsOfSpartaPC-v0.1.3-windows-x64/";
+  const auto contents = ReadFile(std::filesystem::path(SOS_SOURCE_DIR) / "recomplauncher.json");
+  CHECK(!contents.empty());
+  std::string error;
+  for (const std::string& prefix : {std::string(), wrapper}) {
+    const auto stage = temp.path / (prefix.empty() ? "flat-stage" : "wrapped-stage");
+    WriteFile(archive, MakeZip({{prefix + "sons_of_sparta.exe", "exe"}, {prefix + "recomplauncher.json", contents}}));
+    CHECK(ExtractZip(archive, stage, {}, error));
+    std::filesystem::path root;
+    CHECK(ResolveStagingRoot(stage, {"sons_of_sparta.exe"}, root, error));
+    CHECK(ValidateStaging(root, {"sons_of_sparta.exe"}, error));
+    CHECK(ListStagingFiles(root, error) == std::vector<std::string>({"recomplauncher.json", "sons_of_sparta.exe"}));
+    CHECK(ReadFile(root / "recomplauncher.json") == contents);
+  }
+  int index = 0;
+  for (const auto& bad : {std::string("RecompLauncher.json"), wrapper + "nested/recomplauncher.json",
+                          wrapper + "settings.json", wrapper + "../recomplauncher.json",
+                          wrapper + "./recomplauncher.json", wrapper + "recomplauncher.json/",
+                          std::string("other/recomplauncher.json"), std::string("user/recomplauncher.json")}) {
+    WriteFile(archive, MakeZip({{wrapper + "sons_of_sparta.exe", "exe"}, {bad, contents}}));
+    CHECK(!ExtractZip(archive, temp.path / std::to_string(index++), {}, error));
+  }
+  WriteFile(archive, MakeZip({{wrapper + "sons_of_sparta.exe", "exe"}, {wrapper + "recomplauncher.json", contents},
+                              {wrapper + "recomplauncher.json", contents}}));
+  CHECK(!ExtractZip(archive, temp.path / "duplicate", {}, error));
+  WriteFile(archive, MakeZip({{wrapper + "sons_of_sparta.exe", "exe"}, {wrapper + "recomplauncher.json", contents},
+                              {"other/file.txt", "second root"}}));
+  CHECK(!ExtractZip(archive, temp.path / "ambiguous-root", {}, error));
+}
+
 void TestRollback() {
   std::printf("install and rollback\n");
   TempDir temp;
@@ -434,6 +492,7 @@ void TestRollback() {
   const std::filesystem::path manifest = job.manifest_file;
   WriteFile(install / "sons_of_sparta.exe", "old launcher");
   WriteFile(install / "rexruntime.dll", "old runtime");
+  WriteFile(install / "recomplauncher.json", "old manifest");
   WriteFile(install / "user" / "sons_of_sparta.ini", "player settings");
   WriteFile(install / "user" / "savedata" / "1" / "CUSA57767" / "SAVE0.DAT", "save data");
   WriteFile(install / "game" / "eboot.bin", "game files");
@@ -445,8 +504,9 @@ void TestRollback() {
     WriteFile(staging / "sons_of_sparta.exe", "new launcher");
     WriteFile(staging / "trg-updater.exe", "new helper");
     WriteFile(staging / "rexruntime.dll", "new runtime");
+    WriteFile(staging / "recomplauncher.json", "new manifest");
     WriteFile(staging / "assets" / "new" / "data.png", "new nested file");
-    WriteFile(manifest, "sons_of_sparta.exe\ntrg-updater.exe\nrexruntime.dll\nassets/new/data.png\n");
+    WriteFile(manifest, "sons_of_sparta.exe\nrecomplauncher.json\ntrg-updater.exe\nrexruntime.dll\nassets/new/data.png\n");
   };
   stage();
 
@@ -466,6 +526,7 @@ void TestRollback() {
   CHECK(ReadFile(install / "sons_of_sparta.exe") == "old launcher");
   CHECK(!std::filesystem::exists(install / "trg-updater.exe"));
   CHECK(ReadFile(install / "rexruntime.dll") == "old runtime");
+  CHECK(ReadFile(install / "recomplauncher.json") == "old manifest");
   CHECK(ReadFile(install / "user" / "sons_of_sparta.ini") == "player settings");
   CHECK(ReadFile(install / "user" / "savedata" / "1" / "CUSA57767" / "SAVE0.DAT") == "save data");
   CHECK(ReadFile(install / "game" / "eboot.bin") == "game files");
@@ -480,6 +541,7 @@ void TestRollback() {
   CHECK(ReadFile(install / "sons_of_sparta.exe") == "new launcher");
   CHECK(ReadFile(install / "trg-updater.exe") == "new helper");
   CHECK(ReadFile(install / "rexruntime.dll") == "new runtime");
+  CHECK(ReadFile(install / "recomplauncher.json") == "new manifest");
   CHECK(ReadFile(install / "assets" / "new" / "data.png") == "new nested file");
   CHECK(ReadFile(install / "user" / "sons_of_sparta.ini") == "player settings");
   CHECK(ReadFile(install / "user" / "savedata" / "1" / "CUSA57767" / "SAVE0.DAT") == "save data");
@@ -705,7 +767,15 @@ void TestAppImageTarget() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--recomplauncher") {
+    TestZipAndStaging();
+    TestRecompManifestArchive();
+    TestRollback();
+    std::printf("RecompLauncher updater: %d checks, %d failures\n", g_checks, g_failures);
+    return g_failures ? 1 : 0;
+  }
+  TestRecompManifestArchive();
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   TestVersions();
   TestReleases();

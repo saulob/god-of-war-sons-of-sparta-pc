@@ -26,7 +26,7 @@ constexpr int kMaxFunctions = 32;
 constexpr size_t kNativeObject = 0x10;
 constexpr size_t kMaxHp = 0x38, kCurrentHp = 0x40, kGreyHp = 0x44;
 constexpr size_t kCurrentSpirit = 0x20, kMaxSpirit = 0x24;
-constexpr size_t kMaxMana = 0x2c;
+constexpr size_t kCurrentMana = 0x28, kManaTickTarget = 0x10;
 constexpr size_t kHitAffectedBySuperArmor = 0x43;
 constexpr size_t kHitReactorThisOffset = 0x70;
 constexpr size_t kArgsInstigator = 0x18;
@@ -53,7 +53,8 @@ constexpr UnitSpec kSpecs[kUnitCount] = {
      {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER},
      2},
     {"Infinite Spartan Spirit", {SOS_CHEAT_SITE_SPIRIT}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
-    {"Infinite Magic", {SOS_CHEAT_SITE_MAGIC}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
+    {"Infinite Magic", {SOS_CHEAT_SITE_MAGIC, SOS_CHEAT_SITE_MAGIC_EVENT, SOS_CHEAT_SITE_MAGIC_TICK}, 3,
+     {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
     {"Damage Multiplier", {SOS_CHEAT_SITE_DAMAGE}, 1, {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER}, 2},
     {"Movement Speed", {SOS_CHEAT_SITE_MOVEMENT}, 1,
      {SOS_CHEAT_FN_GET_GAME_OBJECT, SOS_CHEAT_FN_IS_PLAYER, SOS_CHEAT_FN_SLOPE_ALIGNED}, 3},
@@ -92,7 +93,10 @@ Session session;
 std::recursive_mutex lock;
 std::mutex gate_lifecycle;  // a crossing cannot start between Off deciding it is idle and removing the hooks
 std::atomic<bool> used{false};
+std::atomic<void (*)(int)> activity_sink{nullptr};
 std::atomic<bool> any_available{false};
+std::atomic<bool> online_locked{false};
+std::atomic<bool> settings_configured{false};  // the settings file asked for cheats, also while Online Play clears them
 
 constexpr UnitId UnitOf(Toggle toggle) {
     switch (toggle) {
@@ -135,6 +139,10 @@ void MarkUsed() {
     }
 }
 
+void NoteActivity(int kind) {
+    if (void (*sink)(int) = activity_sink.load(std::memory_order_acquire)) sink(kind);
+}
+
 // Every site of one cheat goes in or out together: a site that cannot be written rolls the earlier ones back.
 SosCheatWrite Transition(Unit& unit, bool install) {
     int written = 0;
@@ -170,6 +178,7 @@ const char* WriteFailure(SosCheatWrite result) {
 // The cheat stops taking effect before its code is removed, so a call already in flight behaves as Off. A restore that
 // fails leaves the cheat Failed, never Off.
 bool Enable(UnitId id) {
+    if (online_locked.load(std::memory_order_relaxed)) return false;
     Unit& unit = units[id];
     if (unit.active.load()) {
         return true;
@@ -182,6 +191,7 @@ bool Enable(UnitId id) {
         unit.active.store(true);
         if (id != kWallet) {
             MarkUsed();
+            NoteActivity(SOS_CHEAT_ACTIVITY_ENABLED);
         }
         return true;
     }
@@ -190,6 +200,7 @@ bool Enable(UnitId id) {
         unit.active.store(true);
         if (id != kWallet) {
             MarkUsed();
+            NoteActivity(SOS_CHEAT_ACTIVITY_ENABLED);
         }
         return true;
     }
@@ -206,6 +217,7 @@ bool Enable(UnitId id) {
     unit.active.store(true);
     if (id != kWallet) {
         MarkUsed();
+        NoteActivity(SOS_CHEAT_ACTIVITY_ENABLED);
     }
     return true;
 }
@@ -247,6 +259,11 @@ bool SetToggleUnit(UnitId id, bool on) {
 
 bool SetFactorUnit(UnitId id, int value) {
     Unit& unit = units[id];
+    if (online_locked.load(std::memory_order_relaxed)) {
+        unit.factor.store(kOff);
+        Disable(id);
+        return false;
+    }
     if (value <= kOff) {
         unit.factor.store(kOff);
         Disable(id);
@@ -260,6 +277,7 @@ bool SetFactorUnit(UnitId id, int value) {
 }
 
 int StateOf(UnitId id) {
+    if (online_locked.load(std::memory_order_relaxed)) return SOS_CHEAT_OFF;
     const Unit& unit = units[id];
     if (unit.failed) {
         return SOS_CHEAT_FAILED;
@@ -330,13 +348,42 @@ SOS_CHEAT_SYSV int Spirit(SosCheatContext* context, SosCheatVector* vectors) {
     return 0;
 }
 
-SOS_CHEAT_SYSV int Magic(SosCheatContext* context, SosCheatVector* vectors) {
-    void* mana = reinterpret_cast<void*>(context->rbx);
-    if (!units[kMagic].active.load(std::memory_order_relaxed) || !OnPlayer(mana)) {
+enum class ManaPath { Offset, Event, Tick };
+
+int HoldMana(ManaPath path, void* mana, void* source, float& value) {
+    if (!units[kMagic].active.load() || !Alive(mana) || !std::isfinite(value)) {
         return 0;
     }
-    vectors[0].f[0] = HeldMana(true, true, Field<float>(mana, kMaxMana), vectors[0].f[0]);
+    const bool delta = path == ManaPath::Tick;
+    const float current = Field<float>(mana, kCurrentMana);
+    if (!std::isfinite(current) || value >= (delta ? 0.0f : current)) {
+        return 0;
+    }
+    void* target = source;
+    if (path == ManaPath::Offset) {
+        target = game.get_game_object(mana, nullptr);
+    } else if (delta) {
+        target = source ? Field<void*>(source, kManaTickTarget) : nullptr;
+    }
+    const bool prevent = PlayerObject(target) && units[kMagic].active.load();
+    if (prevent) {
+        value = delta ? 0.0f : current;
+    }
     return 0;
+}
+
+SOS_CHEAT_SYSV int Magic(SosCheatContext* context, SosCheatVector* vectors) {
+    return HoldMana(ManaPath::Offset, reinterpret_cast<void*>(context->rbx), nullptr, vectors[0].f[0]);
+}
+
+SOS_CHEAT_SYSV int MagicEvent(SosCheatContext* context, SosCheatVector* vectors) {
+    return HoldMana(ManaPath::Event, reinterpret_cast<void*>(context->r15), reinterpret_cast<void*>(context->r14),
+                    vectors[0].f[0]);
+}
+
+SOS_CHEAT_SYSV int MagicTick(SosCheatContext* context, SosCheatVector* vectors) {
+    return HoldMana(ManaPath::Tick, reinterpret_cast<void*>(context->rbx), reinterpret_cast<void*>(context->r14),
+                    vectors[0].f[0]);
 }
 
 // EventModule_Damage::ApplyModule: scales the private cloned DamageConfig before TakeDamage runs,
@@ -1005,6 +1052,7 @@ void Finish(Action action, const char* failure, const char* item) {
         std::printf("Cheats: %s %s\n", Info(action).label, Info(action).done);
         Notice(action, Info(action).done);
         MarkUsed();
+        NoteActivity(SOS_CHEAT_ACTIVITY_ITEM);
     } else {
         std::printf("Cheats: %s not added (%s%s%s)\n", Info(action).label, failure, item ? ": " : "", item ? item : "");
         Notice(action, kUnavailable);
@@ -1057,6 +1105,8 @@ constexpr SosCheatHandler kHandlers[SOS_CHEAT_SITE_COUNT] = {
     SuperArmorImpulse,
     SuperArmorTriggerKnockback,
     SuperArmorLastHitImpulse,
+    MagicEvent,
+    MagicTick,
 };
 
 std::string ReadFile(const char* path) {
@@ -1105,9 +1155,34 @@ SosCheatBindings ResolveBindings(uint8_t* image, const SosCheatBuild* build) {
 
 extern "C" {
 
+void runtime_cheats_set_online(int online) {
+    const std::lock_guard guard(lock);
+    online_locked.store(online != 0, std::memory_order_relaxed);
+    if (!online) return;
+    if (GateCrossingOpen()) EndCrossing("Online Play");
+    for (int id = 0; id < kUnitCount; ++id) {
+        units[id].factor.store(kOff);
+        units[id].pending = false;
+        Disable(UnitId(id));
+    }
+    saved = Saved{};
+    session.Reset();
+    wallet_state.store(kIdle);
+    for (size_t action = 0; action < kActionCount; ++action) {
+        notices[action].store(nullptr);
+        notice_until[action].store(0);
+    }
+}
+
+int runtime_cheats_online_locked(void) { return online_locked.load(std::memory_order_relaxed) ? 1 : 0; }
+
 void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatBuild* build, uint8_t* stubs,
                                   size_t stubs_size, const SosCheatBindings* bindings, char* message, size_t message_size) {
     const std::lock_guard guard(lock);
+    if (online_locked.load(std::memory_order_relaxed)) {
+        if (message && message_size) std::snprintf(message, message_size, "skipped for Online Play");
+        return;
+    }
     int ready = 0;
     std::string unavailable;
     for (int id = 0; id < kUnitCount; ++id) {
@@ -1125,7 +1200,7 @@ void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatB
         }
         for (int s = 0; !why && s < spec.site_count; ++s) {
             const int site = spec.sites[s];
-            uint8_t* stub = stubs + size_t(site) * SOS_CHEAT_STUB_SIZE;
+            uint8_t* stub = stubs ? stubs + size_t(site) * SOS_CHEAT_STUB_SIZE : nullptr;
             if (!sos_cheat_site_verify(image, size, build, site, &why)) {
                 break;
             }
@@ -1174,7 +1249,15 @@ void runtime_cheats_start_text(const char* settings_text) {
     for (Unit& unit : units) {
         unit.pending = false;
     }
-    saved = ParseSaved(settings_text ? settings_text : "");
+    const Saved parsed = ParseSaved(settings_text ? settings_text : "");
+    settings_configured.store(!(parsed == Saved{}), std::memory_order_relaxed);
+    if (online_locked.load(std::memory_order_relaxed)) {
+        saved = Saved{};
+        session.Reset();
+        std::printf("Cheats: disabled for Online Play\n");
+        return;
+    }
+    saved = parsed;
     session.Reset();
     for (const ToggleInfo& info : kToggles) {
         const bool on = session.Effective(info.toggle, saved);
@@ -1214,7 +1297,8 @@ int runtime_cheat_multiplier_state(int multiplier) {
 }
 
 int runtime_cheat_multiplier_value(int multiplier) {
-    if (multiplier < 0 || size_t(multiplier) >= kMultiplierCount) {
+    if (multiplier < 0 || size_t(multiplier) >= kMultiplierCount ||
+        online_locked.load(std::memory_order_relaxed)) {
         return kOff;
     }
     const Unit& unit = units[UnitOf(static_cast<Multiplier>(multiplier))];
@@ -1222,6 +1306,7 @@ int runtime_cheat_multiplier_value(int multiplier) {
 }
 
 int runtime_cheat_action_state(int action) {
+    if (online_locked.load(std::memory_order_relaxed)) return SOS_CHEAT_OFF;
     if (action < 0 || size_t(action) >= kActionCount || !units[kWallet].available) {
         return SOS_CHEAT_UNAVAILABLE;
     }
@@ -1236,7 +1321,7 @@ const char* runtime_cheat_action_notice(int action) {
 }
 
 void runtime_cheat_toggle(int toggle) {
-    if (toggle < 0 || size_t(toggle) >= kToggleCount) {
+    if (online_locked.load(std::memory_order_relaxed) || toggle < 0 || size_t(toggle) >= kToggleCount) {
         return;
     }
     const std::lock_guard guard(lock);
@@ -1253,7 +1338,7 @@ void runtime_cheat_toggle(int toggle) {
 }
 
 void runtime_cheat_cycle(int multiplier) {
-    if (multiplier < 0 || size_t(multiplier) >= kMultiplierCount) {
+    if (online_locked.load(std::memory_order_relaxed) || multiplier < 0 || size_t(multiplier) >= kMultiplierCount) {
         return;
     }
     const std::lock_guard guard(lock);
@@ -1271,7 +1356,7 @@ void runtime_cheat_cycle(int multiplier) {
 }
 
 void runtime_cheat_action(int action) {
-    if (action < 0 || size_t(action) >= kActionCount) {
+    if (online_locked.load(std::memory_order_relaxed) || action < 0 || size_t(action) >= kActionCount) {
         return;
     }
     const Action which = static_cast<Action>(action);
@@ -1306,6 +1391,26 @@ void runtime_cheats_frame(void) {
 }
 
 int runtime_cheats_used(void) { return used.load() ? 1 : 0; }
+
+void runtime_cheats_set_activity_sink(void (*sink)(int kind)) { activity_sink.store(sink, std::memory_order_release); }
+
+int runtime_cheats_gameplay_active(void) {
+    for (int id = 0; id < kUnitCount; ++id) {
+        if (id != kWallet && units[id].active.load(std::memory_order_relaxed)) return 1;
+    }
+    return 0;
+}
+
+int runtime_cheats_configured(void) {
+    if (settings_configured.load(std::memory_order_relaxed)) return 1;
+    for (size_t toggle = 0; toggle < kToggleCount; ++toggle) {
+        if (runtime_cheat_saved_toggle(int(toggle))) return 1;
+    }
+    for (size_t multiplier = 0; multiplier < kMultiplierCount; ++multiplier) {
+        if (runtime_cheat_saved_multiplier(int(multiplier)) != kOff) return 1;
+    }
+    return 0;
+}
 
 int runtime_cheats_available(void) { return any_available.load() ? 1 : 0; }
 

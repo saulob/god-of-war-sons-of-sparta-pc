@@ -2,20 +2,23 @@
 
 God of War: Sons of Sparta PC targets **Linux x86_64** with a minimum baseline of **Ubuntu 20.04 (`glibc 2.31`)** so the AppImage runs across Ubuntu 20.04+, modern desktop distributions, and SteamOS / Steam Deck.
 
-> **Runtime status (v0.1.2):** Experimental. Linux builds, headless tests, ELF/glibc checks, and AppImage extraction checks are verified automatically. v0.1.2 includes fixes based on reports from real Linux and Steam Deck systems, but runtime coverage is still more limited than on Windows.
+> **Runtime status (v0.2.0):** Experimental. Linux builds, headless tests, ELF/glibc checks, and AppImage extraction checks are verified automatically. The release includes fixes based on reports from real Linux and Steam Deck systems, but runtime coverage is still more limited than on Windows. Online co-op has not been played on Linux or Steam Deck (see [ONLINE.md](ONLINE.md)).
 
-For v0.1.2 the Release executable and every bundled library were inspected after packaging: the highest imported
-`GLIBC_` version is **2.30**, the highest `GLIBCXX_` version is **3.4.32** and the highest `CXXABI_` version is
-**1.3.13**. The bundled `libstdc++.so.6` exports `GLIBCXX_3.4.35` and `CXXABI_1.3.17`, so `AppRun` can use it on a
-host whose C++ runtime is older. The pinned AppImage type-2 runtime is static musl and imports no `GLIBC_` symbols.
-The AppImage was extracted headlessly and audited for game data, local paths, debug sections and markers; none were
-found.
+`tools/package-linux.sh` inspects the Release executable and every bundled library after packaging and refuses any
+imported `GLIBC_` version above **2.31**, the baseline. The highest `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions of
+each release are measured on its final AppImage and listed in that release's notes. The reference values of the previous release
+were `GLIBC_2.30`, `GLIBCXX_3.4.32` and `CXXABI_1.3.13`. The bundled `libstdc++.so.6` exports `GLIBCXX_3.4.35` and
+`CXXABI_1.3.17`, so `AppRun` can use it on a host whose C++ runtime is older. The pinned AppImage type-2 runtime is
+static musl and imports no `GLIBC_` symbols. The packaging step extracts the AppImage headlessly and audits it for game
+data, local paths, debug sections and markers.
 
 ## Toolchain & Dependencies
 
 - Compiler: Clang (C11 / C++23), CMake 3.24+, Ninja
 - Libraries: SDL3, Vulkan loader/headers, VulkanMemoryAllocator, FreeType, libpng, zlib, OpenSSL (libssl/libcrypto), fmt, Boost headers, tsl::robin_map, Zydis, libxxhash, glslang
-- Video decoder: LGPL-2.1-or-later FFmpeg 8.1.3, always built from `gpu/ffmpeg.txt` by `tools/build-ffmpeg.sh` into `cache/deps/ffmpeg` and never taken from `/usr/local` or the distribution — never a GPL-3.0 distribution build
+- Video: GPL-2.0-or-later FFmpeg 8.1.3 with static x264, always built from `gpu/ffmpeg.txt` by `tools/build-ffmpeg.sh` into `cache/deps/ffmpeg` and never taken from `/usr/local` or the distribution — never a GPL-3.0 distribution build. It decodes the game's videos and encodes Online play's game stream (VA-API, NVENC, x264)
+- Build packages for that FFmpeg: `nasm`, `libva-dev` (VA-API 1.x); nv-codec-headers and x264 are fetched by `tools/build-ffmpeg.sh` from the pinned URLs and SHA-256 in `gpu/ffmpeg.txt`
+- Runtime: the host's `libva.so.2` and `libva-drm.so.2` are optional and never bundled (a bundled libva would miss the host's VA-API driver). The bundled FFmpeg is linked against them, so the AppImage carries an empty stand-in for each (`usr/lib/optional`, built by `tools/linux-optional-stubs.sh`) that `AppRun` offers to the loader only for a library the host lacks: the game, its videos and offline play start, VA-API reports no device, and Online play uses x264 and software decoding. NVENC is loaded from the NVIDIA driver only when present
 - Packaging tools: `patchelf`, `readelf`, `objcopy`, `rsync`, pinned `appimagetool 1.9.1`, and the pinned static musl type-2 AppImage runtime (`patches/appimage-runtime/baseline.env`)
 
 ## Building & Headless Tests
@@ -54,6 +57,11 @@ From a Linux checkout (or inside an Ubuntu 20.04 WSL build container):
 - **Classic Render Pass** is selected only for Intel Gen9/Gen9.5 Windows devices on the proprietary 101.x driver, where
   the driver crashes in `vkCmdBeginRendering`. Linux, Mesa ANV and other GPUs keep Dynamic Rendering; forcing the
   workaround there would not be parity.
+- **Online play** (Remote Play of The Pit's co-op) has the same protocol, launcher pages and shortcuts on both
+  platforms. Only the video back ends differ: Windows tries NVENC, AMF and Media Foundation hardware encoders and D3D11VA
+  decoding, Linux and Steam Deck try NVENC and VA-API; x264 and software decoding are the fallback on both. Without the
+  system's `libva.so.2` and `libva-drm.so.2` the AppImage streams with x264. Online play has not been played on Linux or
+  Steam Deck, nor between a Windows and a Linux PC; see [ONLINE.md](ONLINE.md#what-has-been-validated).
 - **Allow overlay programs** is a Windows process option. Linux runs the same launcher and runtime without it.
 - The **updater** uses the Windows updater helper on Windows and replaces the original AppImage on Linux.
 - The **installer** uses Windows long-path and reparse-point handling; Linux uses device IDs for same-filesystem
@@ -106,6 +114,13 @@ preflight, the settings save, the launcher teardown, the runtime handoff, Vulkan
 swapchain, module registration, guest entry and first present. A stage that runs past its budget is reported by a
 `Stage watchdog:` line at 1x, 2x, 4x and 8x the budget; the watchdog never stops the game. Launcher input events and
 focus changes are logged a few times each (`Launcher input:`).
+
+The launcher asks Vulkan for the graphics cards in a separate headless process of the same program, so a driver that is
+slow, hangs or crashes does not freeze or take down the window. The `graphics probe` line reports how it ended and the
+time spent loading Vulkan, creating the instance and reading the cards; `pages prepared:` reports the time of each step
+before the window is shown. A probe is ended after 15 seconds. PLAY waits for a probe that is still running. The launcher
+window never loads the Vulkan driver itself: if that process cannot be started (`graphics probe not_started`), the
+launcher says so, keeps PLAY closed and tries again at the next PLAY.
 
 A fatal signal (SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT) writes one `CRASH: signal` report with the startup phase,
 the last completed stage, the faulting thread (`Crash: thread <tid> (<name>)`, a guest thread by its guest name), the

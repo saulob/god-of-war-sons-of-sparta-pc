@@ -17,9 +17,9 @@ __pycache__/
 *.part
 
 # Wrangler local state and secrets: never tracked
-server/bug-report/.wrangler/
-server/bug-report/node_modules/
-server/bug-report/.dev.vars
+server/lobby/.wrangler/
+server/lobby/node_modules/
+server/lobby/.dev.vars
 
 # Shader and pipeline caches, package metadata caches, should they land outside user/ or cache/
 *.spv
@@ -47,3 +47,13 @@ eboot.bin
 /gpu/third_party/magic_enum/
 /gpu/third_party/miniz/
 /gpu/third_party/xbyak/
+
+# Local AI agent instructions
+/AGENTS.md
+/AGENTS.override.md
+/CLAUDE.md
+/CLAUDE.local.md
+/GEMINI.md
+/.github/copilot-instructions.md
+/.agents/rules/general.md
+/.ai-instructions/

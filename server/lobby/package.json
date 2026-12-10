@@ -1,0 +1,17 @@
+{
+  "name": "sons-of-sparta-bug-report",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "God of War: Sons of Sparta PC port: bug reports, crash dumps and the invitation-only Pit lobby",
+  "license": "GPL-2.0-only",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "local": "node local/server.js",
+    "test": "node --test \"test/*.test.js\"",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  }
+}

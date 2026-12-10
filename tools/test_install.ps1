@@ -2,7 +2,7 @@
 # with the production manifest, the v0.1.0 installer reproducing the report, mutated installers, and Linux under WSL.
 # Every run works in a new folder outside the repository; the repository is only read.
 [CmdletBinding()]
-param()
+param([switch]$RecompLauncher)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -78,10 +78,15 @@ $sources = @('install_fs', 'pkg_extract', 'game_install', 'game_files', 'game_pr
              'crypto_win', 'log_scrubber', 'localization\ui_text')
 $libs = @('-L', (Join-Path $prefix 'lib'), '-lz', '-lbcrypt', '-lshell32', '-lole32', '-lcomdlg32')
 $failures = 0
+if ($RecompLauncher) {
+    $sources += @('paths', 'recomplauncher')
+    $cxxFlags += '-DSOS_RECOMPLAUNCHER_TEST'
+    $strict += '-Wno-unused-function'
+}
 
 function Build-Objects([string]$Tree, [string]$ObjDir, [string[]]$Names, [string[]]$Extra) {
     New-Item -ItemType Directory -Force -Path $ObjDir | Out-Null
-    $inc = @('-I', (Join-Path $Tree 'launcher'), '-I', (Join-Path $prefix 'include'))
+    $inc = @('-I', (Join-Path $Tree 'launcher'), '-I', (Join-Path $root 'src'), '-I', (Join-Path $prefix 'include'))
     $objects = @()
     foreach ($name in $Names) {
         $object = Join-Path $ObjDir (($name -replace '[\\/]', '_') + '.o')
@@ -93,7 +98,7 @@ function Build-Objects([string]$Tree, [string]$ObjDir, [string[]]$Names, [string
 }
 
 function Build-Test([string]$Tree, [string[]]$Objects, [string]$Exe, [string[]]$Extra) {
-    $inc = @('-I', (Join-Path $Tree 'launcher'), '-I', $trgInclude, '-I', (Join-Path $prefix 'include'))
+    $inc = @('-I', (Join-Path $Tree 'launcher'), '-I', (Join-Path $root 'src'), '-I', $trgInclude, '-I', (Join-Path $prefix 'include'))
     $object = Join-Path (Split-Path $Exe -Parent) 'install_tests.o'
     & $clangxx @cxxFlags @Extra @inc '-c' (Join-Path $root 'tests\install_tests.cpp') '-o' $object
     if ($LASTEXITCODE -ne 0) { return }
@@ -133,6 +138,31 @@ try {
     $run = Invoke-InstallTests $exe $sourceFile
     Write-Run $run
     if ($run.Code -ne 0) { $failures++; Write-Host "  [fail] install tests exited with $($run.Code)" }
+    if ($RecompLauncher) {
+        if (-not (Test-RepositoryIntact) -or @(Get-RepositoryFixtures).Count -or
+            @(Get-ChildItem -LiteralPath $temp -Directory -Filter 'r????????').Count) {
+            throw "Unexpected state after RecompLauncher tests. Inspect $temp and the repository before cleanup."
+        }
+        $data = Join-Path $temp ('cli dados ' + [char]0x00e9)
+        New-Item -ItemType Directory -Path $data | Out-Null
+        $savedManaged, $savedData = $env:RECOMPLAUNCHER, $env:RECOMPLAUNCHER_DATA
+        try {
+            $env:RECOMPLAUNCHER = '1'
+            $env:RECOMPLAUNCHER_DATA = $data
+            $missing = Join-Path $data ('missing ' + [char]0x00e9 + '.pkg')
+            $rejected = Invoke-TimedProgram $exe 30 ('--sos-prepare "--game=' + $missing + '"')
+            if ($rejected.Code -ne 3 -or -not ($rejected.Text -match 'not_package') -or
+                -not (Test-Path -LiteralPath (Join-Path $data '.sos-prepare.lock') -PathType Leaf)) {
+                Write-Run $rejected
+                throw 'The headless entry point did not lock the Unicode data directory and reject the missing PKG'
+            }
+            'headless CLI entry point: Unicode data and package arguments passed'
+        } finally {
+            $env:RECOMPLAUNCHER = $savedManaged
+            $env:RECOMPLAUNCHER_DATA = $savedData
+        }
+        exit $failures
+    }
 
     Write-Step 'The same tests with the production manifest (src\sons_of_sparta.rc)'
     $resDir = Join-Path $temp 'res'
@@ -281,7 +311,10 @@ clang++ -std=c++23 -O1 -Wall -Wextra -Werror -DSOS_PORT_VERSION='"$version"' -I 
     & $python.Exe @($python.Args) '-I' '-B' (Join-Path $root 'tests\consolidated_prepare_tests.py') $temp
     if ($LASTEXITCODE -ne 0) { $failures++; Write-Host '  [fail] consolidated preparation tests failed' }
 } finally {
-    Remove-TempItem $temp
+    if ((Test-RepositoryIntact) -and -not @(Get-RepositoryFixtures).Count -and
+        (-not $RecompLauncher -or -not @(Get-ChildItem -LiteralPath $temp -Directory -Filter 'r????????').Count)) {
+        Remove-TempItem $temp
+    }
 }
 
 Write-Step 'The repository after the run'

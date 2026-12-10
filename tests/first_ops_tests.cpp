@@ -172,7 +172,7 @@ void TestConcurrentFirstCallersElectOneOwner() {
 }
 
 void TestNoLineIsTheGameFramePresent() {
-    // launcher/session_outcome.h and server/bug-report/src/session_outcome.js take the exact line "Runtime: first present"
+    // launcher/session_outcome.h and server/lobby/src/session_outcome.js take the exact line "Runtime: first present"
     // as the game's first frame: no first operation may print it.
     for (const char* name : DcpFirstOps::Names) {
         const std::string text = std::string("Runtime: first ") + name;

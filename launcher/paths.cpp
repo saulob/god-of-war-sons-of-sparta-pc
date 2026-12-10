@@ -18,6 +18,8 @@
 
 #include "sos_launcher.h"
 #include "game_files.h"
+#include "recomplauncher.h"
+#include "sos_instance.h"
 #include "utf8.h"
 
 namespace fs = std::filesystem;
@@ -57,31 +59,49 @@ bool Copy(char (&out)[4096], const fs::path& path) {
 
 } // namespace
 
+GameRoots RecompGameRoots(const fs::path& root) { return {root / "game" / "prepared", root / "game" / "image"}; }
+
+fs::path ControllerIconCachePath(const fs::path& image_dir, const fs::path& user_dir) {
+    if (InstanceSuffix().empty()) return image_dir / "controller_icons";
+    return user_dir / "controller_icons" / image_dir.filename();
+}
+
 Paths ResolvePaths(const PathRequest& request, const fs::path& exe_dir) {
-    const Defaults defaults = DefaultsFor(exe_dir);
-    const PinnedBuild pin = PinnedBuildFromEnvironment(defaults.roots);
+    const bool managed = RecompLauncherManaged();
+    Defaults defaults;
+    if (managed) {
+        const auto data = RecompDataFromEnvironment(exe_dir);
+        if (!data.error.empty()) {
+            Paths invalid;
+            invalid.error = data.error;
+            return invalid;
+        }
+        defaults = {RecompGameRoots(data.root), data.root / "user", data.root / "logs"};
+    } else {
+        defaults = DefaultsFor(exe_dir);
+    }
+    const PinnedBuild pin = managed ? PinnedBuild{} : PinnedBuildFromEnvironment(defaults.roots);
     const GamePaths active = pin.build ? BuildPaths(defaults.roots, *pin.build) : ActiveBuildPaths(defaults.roots);
     Paths paths;
     paths.error = pin.error;
-    if (request.boot.empty()) {
+    if (managed || request.boot.empty()) {
         paths.image_dir = active.image_dir;
         paths.boot = paths.image_dir / "boot.bin";
     } else {
         paths.boot = PathFromUtf8(request.boot);
         paths.image_dir = paths.boot.has_parent_path() ? paths.boot.parent_path() : fs::path(".");
     }
-    paths.content_profile = request.content_profile.empty() ? paths.image_dir / "content.bin"
+    paths.content_profile = managed || request.content_profile.empty() ? paths.image_dir / "content.bin"
                                                             : PathFromUtf8(request.content_profile);
-    paths.app0 = OrDefault(request.app0, active.app0);
-    paths.user_dir = OrDefault(request.user_dir, defaults.user_dir);
-    paths.logs_dir = OrDefault(request.logs_dir, defaults.logs_dir);
+    paths.app0 = OrDefault(managed ? "" : request.app0, active.app0);
+    paths.user_dir = OrDefault(managed ? "" : request.user_dir, defaults.user_dir);
+    paths.logs_dir = OrDefault(managed ? "" : request.logs_dir, defaults.logs_dir);
     return paths;
 }
 
 } // namespace sos
 
 namespace sos {
-namespace {
 
 #ifdef _WIN32
 bool ExecutableDirectory(fs::path& dir) {
@@ -103,7 +123,11 @@ bool ExecutableDirectory(fs::path& dir) {
     dir = exe.parent_path();
     return true;
 }
+#endif
 
+namespace {
+
+#ifndef _WIN32
 bool Writable(const fs::path& dir) { return access(dir.c_str(), W_OK | X_OK) == 0; }
 
 // The portable folder (game, user, logs): SOS_PORTABLE_DIR, else the folder holding the AppImage (the AppImage's own
@@ -153,13 +177,23 @@ extern "C" int sos_logs_directory(const char* logs_dir, const char* log_file, ch
     return 1;
 }
 
+extern "C" int sos_managed_child_log(const char* logs_dir, const char* log_file) {
+    if (!log_file || !*log_file) return 0;
+    std::error_code ec;
+    const auto log = sos::PathFromUtf8(log_file);
+    const auto name = sos::Utf8(log.filename());
+    return log.is_absolute() && name.starts_with("sons_of_sparta_") && name.ends_with(".log") &&
+           fs::is_regular_file(fs::symlink_status(log, ec)) && !ec &&
+           fs::equivalent(log.parent_path(), sos::PathFromUtf8(logs_dir), ec) && !ec;
+}
+
 extern "C" int sos_resolve_paths(const SosPathRequest* request, SosPaths* out) {
     fs::path exe_dir;
     if (!sos::ExecutableDirectory(exe_dir)) {
         return 0;
     }
 #ifndef _WIN32
-    exe_dir = sos::PortableRoot(exe_dir);
+    if (!sos::RecompLauncherManaged()) exe_dir = sos::PortableRoot(exe_dir);
 #endif
     const auto text = [](const char* value) { return std::string(value ? value : ""); };
     const sos::PathRequest asked{text(request->boot), text(request->content_profile), text(request->app0),

@@ -260,7 +260,8 @@ def aggregate(p,a,out):
     return res
 
 # ---- final ----
-NAMED={'vbh-MWtjMh4':'INIT_PARAMS_CTOR','-bAjEe-hdCg':'INIT_PARAMS_DTOR','s0u30pOfi9Q':'TERM_PARAMS_CTOR','vycUuYWwilI':'TERM_PARAMS_DTOR','LLdnqVnnNBQ':'CORE_INIT','IcuECtP3L0E':'CORE_TERM'}
+NAMED={'vbh-MWtjMh4':'INIT_PARAMS_CTOR','-bAjEe-hdCg':'INIT_PARAMS_DTOR','s0u30pOfi9Q':'TERM_PARAMS_CTOR','vycUuYWwilI':'TERM_PARAMS_DTOR','LLdnqVnnNBQ':'CORE_INIT','IcuECtP3L0E':'CORE_TERM',
+       'wkgY4lDEV9k':'TROPHY_REGISTER_CTOR','buMmdpEwRuM':'TROPHY_REGISTER','uS05QSvf+tY':'TROPHY_UNLOCK_CTOR','QJWQZHC0y4Q':'TROPHY_UNLOCK'}
 BASE={'mIinAn8TvdY':'BUSY','El4tFb9f8dk':'FUNC','5-UHpg8s00I':'RC'}
 def ret_kind(a,k):
     regs={'rax','eax','al','ax'}
@@ -322,6 +323,8 @@ OFFLINE_NOTE = 'fail-closed offline'
 CORE_NAMED = {
     'vbh-MWtjMh4': 'INIT_PARAMS_CTOR', '-bAjEe-hdCg': 'INIT_PARAMS_DTOR', 's0u30pOfi9Q': 'TERM_PARAMS_CTOR',
     'vycUuYWwilI': 'TERM_PARAMS_DTOR', 'LLdnqVnnNBQ': 'CORE_INIT', 'IcuECtP3L0E': 'CORE_TERM',
+    'wkgY4lDEV9k': 'TROPHY_REGISTER_CTOR', 'buMmdpEwRuM': 'TROPHY_REGISTER', 'uS05QSvf+tY': 'TROPHY_UNLOCK_CTOR',
+    'QJWQZHC0y4Q': 'TROPHY_UNLOCK',
 }
 LIB = 'libSceNpToolkit2'
 

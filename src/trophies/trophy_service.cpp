@@ -83,6 +83,12 @@ void TrophyService::Configure(const fs::path& app0, const fs::path& user_dir) {
     np_comm_id_.clear();
     set_.reset();
     stores_.clear();
+    contexts_.clear();
+    handles_.clear();
+    notices_.clear();
+    next_context_ = 1;
+    next_handle_ = 1;
+    lenient_id_ = 0;
     const PackResult pack = PrepareTrophyPack(app0, user_dir);
     np_comm_id_ = pack.np_comm_id;
     if (!np_comm_id_.empty()) {
@@ -125,10 +131,21 @@ int TrophyService::UnlockedInSet(const TrophyStore& store) const {
                                           [&store](const Trophy& trophy) { return store.IsUnlocked(trophy.id); }));
 }
 
-void TrophyService::Persist(TrophyStore& store) {
-    if (!np_comm_id_.empty() && !store.Save()) {
-        std::printf("Trophies: could not write %s\n", store.file().string().c_str());
+int32_t WriteFailureStatus(bool free_space_known, uintmax_t free_bytes) {
+    constexpr uintmax_t kProgressFileRoom = 4096;
+    return free_space_known && free_bytes < kProgressFileRoom ? err::kInsufficientSpace : err::kUnknown;
+}
+
+// A failed write leaves the file as it was, so the unlock is taken back and not reported as done.
+int32_t TrophyService::Persist(TrophyStore& store, const TrophyStore& before) {
+    if (np_comm_id_.empty() || store.Save()) {
+        return 0;
     }
+    std::printf("Trophies: could not write %s\n", store.file().string().c_str());
+    store = before;
+    std::error_code ec;
+    const fs::space_info space = fs::space(store.file().parent_path(), ec);
+    return WriteFailureStatus(!ec, space.available);
 }
 
 int32_t TrophyService::CreateContext(int32_t* context, int32_t user, uint32_t label, uint64_t options) {
@@ -213,7 +230,10 @@ int32_t TrophyService::RegisterContext(int32_t context, int32_t handle, uint64_t
         return err::kAlreadyRegistered;
     }
     found->registered = true;
-    std::printf("Trophies: progress %d/%zu\n", UnlockedInSet(StoreOf(found->user)), set_->trophies.size());
+    const TrophyStore& store = StoreOf(found->user);
+    std::printf("Trophies: progress %d/%zu\n", UnlockedInSet(store), set_->trophies.size());
+    std::printf("Trophies: user %d registered, progress file trophy/%s/%s\n", found->user, np_comm_id_.c_str(),
+                store.file().filename().string().c_str());
     return 0;
 }
 
@@ -259,11 +279,29 @@ int32_t TrophyService::LenientUnlock(int32_t context, int32_t trophy_id, int32_t
     }
     const auto found = contexts_.find(context);
     TrophyStore& store = StoreOf(found == contexts_.end() ? kDefaultUser : found->second.user);
+    const TrophyStore before = store;
     if (store.Unlock(trophy_id, clock_ ? clock_() : static_cast<int64_t>(std::time(nullptr)))) {
-        Persist(store);
+        if (const int32_t status = Persist(store, before)) {
+            return status;
+        }
         std::printf("Trophies: trophy %d unlocked\n", trophy_id);
+        notices_.push_back({trophy_id, Grade::kUnknown, {}, np_comm_id_, TrophyIconPath(user_dir_, np_comm_id_, trophy_id)});
+        if (listener_) listener_(np_comm_id_, trophy_id, 0);
     }
     return 0;
+}
+
+void TrophyService::SetUnlockListener(UnlockListener listener) {
+    std::lock_guard<std::mutex> guard(lock_);
+    listener_ = std::move(listener);
+}
+
+bool TrophyService::SetInfo(std::string* np_comm_id, int* trophies) {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (np_comm_id_.empty()) return false;
+    if (np_comm_id) *np_comm_id = np_comm_id_;
+    if (trophies) *trophies = set_ ? static_cast<int>(set_->trophies.size()) : 0;
+    return true;
 }
 
 int32_t TrophyService::UnlockTrophy(int32_t context, int32_t handle, int32_t trophy_id, int32_t* platinum_id) {
@@ -312,20 +350,25 @@ int32_t TrophyService::UnlockTrophy(int32_t context, int32_t handle, int32_t tro
     if (!trophy) {
         return err::kInvalidTrophyId;
     }
-    *platinum_id = kNoTrophy;
+    const TrophyStore before = store;
+    int32_t platinum_earned = kNoTrophy;
     const int64_t now = clock_ ? clock_() : static_cast<int64_t>(std::time(nullptr));
     store.Unlock(trophy_id, now);
     std::vector<const Trophy*> earned{trophy};
     const int after = base_unlocked + (CountsTowardPlatinum(*trophy) ? 1 : 0);
     if (platinum && !store.IsUnlocked(platinum->id) && base > 0 && after == base) {
         store.Unlock(platinum->id, now);
-        *platinum_id = platinum->id;
+        platinum_earned = platinum->id;
         earned.push_back(platinum);
     }
-    Persist(store);
+    if (const int32_t status = Persist(store, before)) {
+        return status;
+    }
+    *platinum_id = platinum_earned;
     for (const Trophy* item : earned) {
         std::printf("Trophies: trophy %d unlocked (%s)\n", item->id, GradeName(item->grade));
         notices_.push_back({item->id, item->grade, item->name, np_comm_id_, TrophyIconPath(user_dir_, np_comm_id_, item->id)});
+        if (listener_) listener_(np_comm_id_, item->id, static_cast<int>(item->grade));
     }
     std::printf("Trophies: progress %d/%zu\n", UnlockedInSet(store), set_->trophies.size());
     return 0;

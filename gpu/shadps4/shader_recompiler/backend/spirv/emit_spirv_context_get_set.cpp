@@ -84,6 +84,18 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
     if (IR::IsParam(attr)) {
         const u32 param_index{u32(attr) - u32(IR::Attribute::Param0)};
         const auto& param{ctx.input_params.at(param_index)};
+        if (ctx.packed_float_inputs[param_index]) {
+            if (comp == 3) {
+                return ctx.ConstF32(1.f);
+            }
+            const u32 width = comp == 2 ? 10u : 11u;
+            const Id word = ctx.OpLoad(ctx.U32[1], param.id);
+            const Id channel = ctx.OpBitFieldUExtract(ctx.U32[1], word, ctx.ConstU32(comp * 11u),
+                                                       ctx.ConstU32(width));
+            // The unsigned fields share binary16's exponent and have fewer mantissa bits.
+            const Id half = ctx.OpShiftLeftLogical(ctx.U32[1], channel, ctx.ConstU32(15u - width));
+            return ctx.OpCompositeExtract(ctx.F32[1], ctx.OpUnpackHalf2x16(ctx.F32[2], half), 0u);
+        }
         const Id value = [&] {
             if (param.is_array) {
                 ASSERT(param.num_components > 1);

@@ -3,6 +3,7 @@
 #include <openssl/bn.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
+#include <openssl/crypto.h>
 
 #include <algorithm>
 #include <cstring>
@@ -121,6 +122,110 @@ bool RsaDecryptPkcs1(const uint8_t* modulus, const uint8_t* prime1, const uint8_
     }
     message.assign(block + at + 1, block + sizeof(block));
     return true;
+}
+
+struct AeadKey::Impl {
+    uint8_t key[32] = {};
+    bool ready = false;
+
+    bool Run(bool seal, const uint8_t (&nonce)[12], const uint8_t* aad, size_t aad_size, const uint8_t* in, size_t size,
+             uint8_t* out, uint8_t* tag) const {
+        if (!ready || size > 0x7FFFFFF0u || aad_size > 0x7FFFFFF0u) {
+            return false;
+        }
+        EVP_CIPHER_CTX* context = EVP_CIPHER_CTX_new();
+        if (!context) {
+            return false;
+        }
+        int length = 0, tail = 0;
+        bool ok = EVP_CipherInit_ex(context, EVP_aes_256_gcm(), nullptr, nullptr, nullptr, seal ? 1 : 0) == 1 &&
+                  EVP_CIPHER_CTX_ctrl(context, EVP_CTRL_GCM_SET_IVLEN, 12, nullptr) == 1 &&
+                  EVP_CipherInit_ex(context, nullptr, nullptr, key, nonce, seal ? 1 : 0) == 1 &&
+                  (aad_size == 0 || EVP_CipherUpdate(context, nullptr, &length, aad, int(aad_size)) == 1) &&
+                  EVP_CipherUpdate(context, out, &length, in, int(size)) == 1 && size_t(length) == size;
+        if (ok && !seal) {
+            ok = EVP_CIPHER_CTX_ctrl(context, EVP_CTRL_GCM_SET_TAG, int(AeadKey::kTagBytes), tag) == 1;
+        }
+        ok = ok && EVP_CipherFinal_ex(context, out + length, &tail) == 1 && tail == 0;
+        if (ok && seal) {
+            ok = EVP_CIPHER_CTX_ctrl(context, EVP_CTRL_GCM_GET_TAG, int(AeadKey::kTagBytes), tag) == 1;
+        }
+        EVP_CIPHER_CTX_free(context);
+        return ok;
+    }
+};
+
+AeadKey::AeadKey() : impl_(new Impl) {}
+
+AeadKey::~AeadKey() { OPENSSL_cleanse(impl_->key, sizeof(impl_->key)); }
+
+bool AeadKey::Init(const uint8_t (&key)[32]) {
+    std::memcpy(impl_->key, key, sizeof(impl_->key));
+    impl_->ready = true;
+    return true;
+}
+
+bool AeadKey::Seal(const uint8_t (&nonce)[12], const uint8_t* aad, size_t aad_size, const uint8_t* plain, size_t size,
+                   uint8_t* out) {
+    return impl_->Run(true, nonce, aad, aad_size, plain, size, out, out + size);
+}
+
+bool AeadKey::Open(const uint8_t (&nonce)[12], const uint8_t* aad, size_t aad_size, const uint8_t* sealed, size_t size,
+                   uint8_t* out) {
+    if (size < kTagBytes) {
+        return false;
+    }
+    uint8_t tag[kTagBytes];
+    std::memcpy(tag, sealed + size - kTagBytes, kTagBytes);
+    return impl_->Run(false, nonce, aad, aad_size, sealed, size - kTagBytes, out, tag);
+}
+
+struct X25519Key::Impl {
+    EVP_PKEY* key = nullptr;
+    uint8_t public_key[32] = {};
+
+    void Drop() {
+        EVP_PKEY_free(key);
+        key = nullptr;
+    }
+    bool ReadPublic() {
+        size_t size = sizeof(public_key);
+        return key && EVP_PKEY_get_raw_public_key(key, public_key, &size) == 1 && size == sizeof(public_key);
+    }
+};
+
+X25519Key::X25519Key() : impl_(new Impl) {}
+
+X25519Key::~X25519Key() { impl_->Drop(); }
+
+bool X25519Key::Generate() {
+    impl_->Drop();
+    EVP_PKEY_CTX* context = EVP_PKEY_CTX_new_id(EVP_PKEY_X25519, nullptr);
+    const bool ok = context && EVP_PKEY_keygen_init(context) == 1 && EVP_PKEY_keygen(context, &impl_->key) == 1;
+    EVP_PKEY_CTX_free(context);
+    return ok && impl_->ReadPublic();
+}
+
+bool X25519Key::SetPrivate(const uint8_t (&scalar)[32]) {
+    impl_->Drop();
+    impl_->key = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, nullptr, scalar, 32);
+    return impl_->ReadPublic();
+}
+
+const uint8_t (&X25519Key::public_key() const)[32] { return impl_->public_key; }
+
+bool X25519Key::Agree(const uint8_t (&peer)[32], uint8_t (&secret)[32]) const {
+    if (!impl_->key) {
+        return false;
+    }
+    EVP_PKEY* other = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, nullptr, peer, 32);
+    EVP_PKEY_CTX* context = other ? EVP_PKEY_CTX_new(impl_->key, nullptr) : nullptr;
+    size_t size = 32;
+    const bool ok = context && EVP_PKEY_derive_init(context) == 1 && EVP_PKEY_derive_set_peer(context, other) == 1 &&
+                    EVP_PKEY_derive(context, secret, &size) == 1 && size == 32;
+    EVP_PKEY_CTX_free(context);
+    EVP_PKEY_free(other);
+    return ok;
 }
 
 } // namespace sos::crypto

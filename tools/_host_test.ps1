@@ -18,10 +18,7 @@ function Invoke-HostMutationTest {
     . (Join-Path $PSScriptRoot '_common.ps1')
     . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-    $parent = 'E:\ClaudeTemp\opencode'
-    if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-    $temp = Join-Path $parent ("sos_${Name}_test_" + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Force -Path $temp | Out-Null
+    $temp = New-SosTestDirectory $Name
     try {
         $tc = Resolve-Toolchain 'auto'
         $env:PATH = "$($tc.Bin);$env:PATH"
@@ -77,6 +74,6 @@ function Invoke-HostMutationTest {
         Write-Host "$Name mutations: $detected of $($Mutations.Count) detected"
         return $result
     } finally {
-        Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-SosTestDirectory $temp -AllowSubdirectories
     }
 }

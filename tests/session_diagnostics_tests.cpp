@@ -2,6 +2,11 @@
 // ended with no word about PLAY): flushed stage lines with durations, the diagnostic watchdog, the system report, the
 // launcher input telemetry and Gamescope gamepad policy, the deferred graphics card probe, the session outcome rules
 // shared with the dashboard, and the Bug Report reading the new lines. Headless: no window, GPU, network or game.
+#include <cstdint>
+#include <thread>
+#include <optional>
+#include <chrono>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -188,6 +193,10 @@ void TestSystemReport() {
     Check(!Has(deck, "/home/deck") && Has(deck, "sdl_videodriver=(withheld)"),
           "values that could hold a path or user name are never logged");
     Check(Has(deck, "System: memory total 15.2 GiB, available 11.4 GiB, swap 8.0 GiB\n"), "memory from /proc/meminfo");
+    const std::string windows_memory = Report({}, nullptr, "MemTotal: 50331648 kB\nMemAvailable: 10485760 kB\n"
+                                             "WindowsCommitLimit: 67108864 kB\nWindowsCommitAvailable: 6291456 kB\n");
+    Check(Has(windows_memory, "System: memory total 48.0 GiB, available 10.0 GiB, Windows commit headroom 6.0 of 64.0 GiB\n"),
+          "Windows startup reports physical memory and commit headroom");
 
     const std::string desktop = Report({{{"XDG_CURRENT_DESKTOP", "KDE"}, {"WAYLAND_DISPLAY", "wayland-0"},
                                          {"SteamAppId", "1"}, {"XDG_SESSION_TYPE", "wayland"},
@@ -228,31 +237,230 @@ void TestLauncherInput() {
 }
 
 // --- graphics_probe.h ---------------------------------------------------------------------------------------------
-void TestGraphicsProbe(const std::filesystem::path& folder) {
+struct ScriptedProbe : sos::ProbeProcess {
+    bool starts = true, killed = false, dies = true;
+    int64_t now = 0, ends_at = INT64_MAX;
+    int exit_code = 0, waits = 0;
+    std::optional<sos::gpu_probe::Answer> answer;
+    std::atomic<bool>* cancel = nullptr;
+    int64_t cancel_at = INT64_MAX;
+    bool Start() override { return starts; }
+    std::optional<int> WaitExit(int64_t ns) override {
+        ++waits;
+        now += ns;
+        if (cancel && now >= cancel_at) *cancel = true;
+        if ((killed && dies) || now >= ends_at) return exit_code;
+        return std::nullopt;
+    }
+    void Kill() override { killed = true; }
+    std::optional<sos::gpu_probe::Answer> Result() override { return answer; }
+    int64_t NowNs() override { return now; }
+};
+
+sos::gpu_probe::Answer UsableAnswer() {
+    sos::gpu_probe::Answer answer;
+    answer.usable = true;
+    answer.names = {"AMD Custom GPU 0405 (RADV VANGOGH)"};
+    answer.loader_ms = 12;
+    answer.instance_ms = 3400;
+    answer.devices_ms = 40;
+    return answer;
+}
+
+void TestGraphicsAnswer() {
+    namespace probe = sos::gpu_probe;
+    const std::string text = probe::FormatAnswer(UsableAnswer());
+    const auto parsed = probe::ParseAnswer(text);
+    Check(parsed && parsed->usable && parsed->names == UsableAnswer().names && parsed->instance_ms == 3400 &&
+              parsed->loader_ms == 12 && parsed->devices_ms == 40,
+          "the probe answer survives the trip between the processes");
+    Check(!probe::ParseAnswer(text.substr(0, text.size() - 4)), "a cut answer is not an answer");
+    probe::Answer empty = UsableAnswer();
+    empty.names.clear();
+    Check(!probe::ParseAnswer(probe::FormatAnswer(empty)), "a usable system lists a card");
+    probe::Answer refused;
+    refused.cause = "No Vulkan graphics driver was found.\nsecond line";
+    const auto no = probe::ParseAnswer(probe::FormatAnswer(refused));
+    Check(no && !no->usable && Has(no->cause.c_str(), "second line"), "a refusal carries its reason on one line");
+    Check(probe::ResultFile("../x").empty() && probe::ResultFile("").empty() && probe::ResultFile("a1").empty() &&
+              probe::ResultFile("12-3").filename() == "sos-gpu-probe-12-3.txt",
+          "the child writes only its own result file");
+}
+
+void TestProbeProcess() {
+    std::atomic<bool> cancel{false};
+    ScriptedProbe slow;
+    slow.ends_at = 4'000'000'000;
+    slow.answer = UsableAnswer();
+    Check(sos::RunProbeProcess(slow, cancel).available(), "a slow driver is waited for");
+    ScriptedProbe hung;
+    const sos::GpuProbeOutcome timed_out = sos::RunProbeProcess(hung, cancel);
+    Check(timed_out.end == sos::ProbeEnd::kTimedOut && hung.killed && !timed_out.available() &&
+              hung.now <= sos::kProbeTimeoutNs + sos::kProbePollNs + sos::kProbeKillWaitNs,
+          "a hung driver is ended within the bound and never reads as usable");
+    ScriptedProbe closing;
+    closing.cancel = &cancel;
+    closing.cancel_at = 200'000'000;
+    Check(sos::RunProbeProcess(closing, cancel).end == sos::ProbeEnd::kCancelled && closing.killed &&
+              closing.now <= closing.cancel_at + sos::kProbePollNs + sos::kProbeKillWaitNs,
+          "closing the launcher ends the probe at once");
+    cancel = false;
+    ScriptedProbe crashed;
+    crashed.ends_at = 0;
+    crashed.exit_code = 3;
+    crashed.answer = UsableAnswer();
+    Check(sos::RunProbeProcess(crashed, cancel).end == sos::ProbeEnd::kCrashed, "a crashed probe is not believed");
+    ScriptedProbe missing;
+    missing.starts = false;
+    Check(sos::RunProbeProcess(missing, cancel).end == sos::ProbeEnd::kNotStarted, "a probe that cannot start says so");
+    ScriptedProbe stuck;
+    stuck.dies = false;
+    std::atomic<bool> leaving{false};
+    stuck.cancel = &leaving;
+    stuck.cancel_at = sos::kProbePollNs;
+    Check(sos::RunProbeProcess(stuck, leaving).end == sos::ProbeEnd::kCancelled && stuck.killed &&
+              stuck.now == sos::kProbePollNs + sos::kProbeKillWaitNs,
+          "a driver that outlives the kill does not hold the closing launcher");
+}
+
+void TestProbeMarker(const std::filesystem::path& folder) {
+    const std::filesystem::path marker = folder / sos::kGpuProbeMarker;
+    std::atomic<bool> cancel{false};
+    bool present = false;
+    const auto ending = [&](sos::ProbeEnd end) {
+        return sos::ProbeWithMarker(marker, cancel, [&, end](const std::atomic<bool>&) {
+            present = std::filesystem::exists(marker);
+            sos::GpuProbeOutcome outcome;
+            outcome.end = end;
+            return outcome;
+        });
+    };
+    ending(sos::ProbeEnd::kAnswered);
+    Check(present && !sos::ProbeInterrupted(marker), "the marker exists only while the probe runs");
+    ending(sos::ProbeEnd::kCancelled);
+    Check(!sos::ProbeInterrupted(marker), "closing the launcher leaves no marker");
+    for (const sos::ProbeEnd end : {sos::ProbeEnd::kCrashed, sos::ProbeEnd::kTimedOut}) {
+        ending(end);
+        Check(sos::ProbeInterrupted(marker), "a probe that did not come back is remembered");
+        std::filesystem::remove(marker);
+    }
+}
+
+void TestProbeTask() {
+    sos::GpuProbeTask task;
+    std::atomic<bool> release{false};
+    const auto started = std::chrono::steady_clock::now();
+    Check(task.Start([&](const std::atomic<bool>&) {
+              while (!release) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+              return sos::GpuProbeOutcome{sos::ProbeEnd::kAnswered, UsableAnswer()};
+          }),
+          "the probe starts on its own thread");
+    Check(!task.Take() && !task.Start([](const std::atomic<bool>&) { return sos::GpuProbeOutcome{}; }) &&
+              std::chrono::steady_clock::now() - started < std::chrono::seconds(2),
+          "the caller keeps running while the probe is slow");
+    release = true;
+    std::optional<sos::GpuProbeOutcome> done;
+    for (int i = 0; i < 2000 && !done; ++i) {
+        done = task.Take();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    Check(done && done->available() && !task.Take(), "the result is collected once");
+
+    sos::GpuProbeTask closing;
+    closing.Start([](const std::atomic<bool>& cancel) {
+        for (int i = 0; i < 5000 && !cancel; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return sos::Unanswered(sos::ProbeEnd::kCancelled);
+    });
+    const auto closed = std::chrono::steady_clock::now();
+    Check(closing.Shutdown() && !closing.Take() && std::chrono::steady_clock::now() - closed < std::chrono::seconds(2),
+          "closing during the probe cancels it without waiting for the driver");
+}
+
+void TestProbeNotStarted() {
+    using Cards = sos::GraphicsCards;
+    const auto cannot_start = [](const std::atomic<bool>& cancel) {
+        ScriptedProbe missing;
+        missing.starts = false;
+        return sos::RunProbeProcess(missing, cancel);
+    };
+    const auto run = [&](Cards& cards) {
+        sos::GpuProbeTask task;
+        if (!cards.Begin() || !task.Start(cannot_start)) return false;
+        std::optional<sos::GpuProbeOutcome> outcome;
+        for (int i = 0; i < 2000 && !(outcome = task.Take()); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!outcome) return false;
+        cards.Accept(std::move(*outcome));
+        return !task.Shutdown();
+    };
+    Cards cards;
+    cards.FrameShown(3, 0.5);
+    Check(run(cards) && cards.state() == Cards::State::kUnavailable && Has(sos::GraphicsCardsText(cards), "could not be started"),
+          "a probe that cannot start is reported on the card row");
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        Check(cards.CheckForPlay() == Cards::Play::kWait && run(cards), "each PLAY asks again");
+        Check(cards.TakePlayAnswer() == Cards::Play::kRefuse && Has(cards.last().answer.cause, "could not be started") &&
+                  Has(cards.last().answer.advice, "try again"),
+              "PLAY is refused with the reason and a way to retry");
+    }
+    sos::GpuProbeOutcome usable{sos::ProbeEnd::kAnswered, UsableAnswer()};
+    Check(cards.CheckForPlay() == Cards::Play::kWait && cards.Begin(), "PLAY asks after the failures");
+    cards.Accept(usable);
+    Check(cards.TakePlayAnswer() == Cards::Play::kReady, "a retry that answers lets PLAY go on");
+}
+
+void TestGraphicsCards() {
+    using Cards = sos::GraphicsCards;
     Check(!sos::GraphicsProbeDue(2, 5.0) && !sos::GraphicsProbeDue(10, 0.2) && sos::GraphicsProbeDue(3, 0.5),
           "the probe waits for three frames and half a second");
-    const std::filesystem::path marker = folder / sos::kGpuProbeMarker;
-    bool marker_during_probe = false;
-    int probes = 0;
-    const auto probe = [&] {
-        ++probes;
-        marker_during_probe = std::filesystem::exists(marker);
-        return std::vector<std::string>{"AMD Custom GPU 0405 (RADV VANGOGH)", ""};
-    };
-    sos::GraphicsCards cards = sos::DetectGraphicsCards(marker, nullptr, probe);
-    Check(cards.state == sos::GraphicsProbeState::kProbed && probes == 1 && marker_during_probe && !std::filesystem::exists(marker),
-          "the marker exists only while the probe runs");
-    Check(cards.names.size() == 2 && std::string(sos::GraphicsCardsText(cards)).empty(), "cards found: no problem text");
-    { std::ofstream(marker) << "graphics card detection started\n"; }  // a probe that never returned
-    cards = sos::DetectGraphicsCards(marker, nullptr, probe);
-    Check(cards.state == sos::GraphicsProbeState::kInterrupted && probes == 1, "an unfinished probe is not repeated at once");
-    Check(Has(sos::GraphicsCardsText(cards), "did not finish last time"), "the row says why there is no list");
-    cards = sos::DetectGraphicsCards(marker, nullptr, probe);
-    Check(cards.state == sos::GraphicsProbeState::kProbed && probes == 2, "the start after that asks again");
-    Check(std::string(sos::GraphicsCardsText(sos::GraphicsCards{})) == "Detecting graphics cards...", "before the probe");
-    sos::GraphicsCards none;
-    none.state = sos::GraphicsProbeState::kProbed;
-    Check(std::string(sos::GraphicsCardsText(none)) == "No graphics card found", "no card");
+    Cards cards;
+    Check(std::string(sos::GraphicsCardsText(cards)) == "Detecting graphics cards...", "before the probe");
+    cards.FrameShown(1, 0.0);
+    Check(!cards.Begin(), "no probe before the window has drawn");
+    cards.FrameShown(3, 0.5);
+    Check(cards.Begin() && !cards.Begin(), "one probe at a time");
+    Check(cards.CheckForPlay() == Cards::Play::kWait && !cards.TakePlayAnswer(), "PLAY waits for the running probe");
+    cards.Accept({sos::ProbeEnd::kAnswered, UsableAnswer()});
+    Check(cards.TakePlayAnswer() == Cards::Play::kReady && !cards.TakePlayAnswer() &&
+              cards.CheckForPlay() == Cards::Play::kReady && !cards.Begin(),
+          "the waiting PLAY goes on once and a usable answer is reused");
+    Check(std::string(sos::GraphicsCardsText(cards)).empty(), "cards found: no problem text");
+
+    Cards refused;
+    refused.CheckForPlay();
+    refused.Begin();
+    sos::GpuProbeOutcome no;
+    no.answer.cause = "No Vulkan graphics driver was found.";
+    refused.Accept(no);
+    Check(refused.TakePlayAnswer() == Cards::Play::kRefuse &&
+              std::string(sos::GraphicsCardsText(refused)) == "No graphics card found",
+          "an unusable system is refused");
+    Check(refused.CheckForPlay() == Cards::Play::kWait && refused.Begin(), "the next PLAY asks again");
+    refused.Accept(sos::Unanswered(sos::ProbeEnd::kTimedOut));
+    Check(refused.TakePlayAnswer() == Cards::Play::kRefuse &&
+              std::string(sos::GraphicsCardsText(refused)) == "Graphics card detection did not finish",
+          "a probe that hung is never usable");
+
+    Cards unable;
+    unable.CheckForPlay();
+    unable.Begin();
+    unable.Accept(sos::Unanswered(sos::ProbeEnd::kNotStarted));
+    Check(unable.TakePlayAnswer() == Cards::Play::kRefuse, "a system that was never asked is not presented as usable");
+
+    Cards interrupted;
+    interrupted.SkipAutoProbe();
+    interrupted.FrameShown(100, 10.0);
+    Check(!interrupted.Begin() && Has(sos::GraphicsCardsText(interrupted), "did not finish last time"),
+          "an unfinished probe is not repeated on its own");
+    Check(interrupted.CheckForPlay() == Cards::Play::kWait && interrupted.Begin(), "PLAY still asks");
+}
+
+void TestGraphicsProbe(const std::filesystem::path& folder) {
+    TestGraphicsAnswer();
+    TestProbeProcess();
+    TestProbeMarker(folder);
+    TestProbeTask();
+    TestProbeNotStarted();
+    TestGraphicsCards();
 }
 
 // --- session_outcome.h against the shared cases -------------------------------------------------------------------

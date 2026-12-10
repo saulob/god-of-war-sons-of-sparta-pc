@@ -23,12 +23,25 @@ function Pass([string]$Text) { Write-Host "  ok    $Text" }
 function Invoke-Ninja([string[]]$Arguments) {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $text = (& ninja -C $buildDir @Arguments 2>&1 | Out-String) } finally { $ErrorActionPreference = $previous }
+    try { $text = (& ninja -C $buildDir -j 4 @Arguments 2>&1 | Out-String) } finally { $ErrorActionPreference = $previous }
     return [pscustomobject]@{ Code = $LASTEXITCODE; Text = $text }
 }
 
 function Get-CompiledObjects([string]$Text) {
     @([regex]::Matches($Text, '(?m)^\[\d+/\d+\] Building (?:C|CXX) object (\S+)') | ForEach-Object { $_.Groups[1].Value -replace '\\', '/' } | Sort-Object)
+}
+
+# The embedded page icons are checked on every build (launcher\page_icon_assets.cmake): the step rewrites the generated source
+# only when the icons changed, so nothing downstream moves. With the globbed-directory check of CONFIGURE_DEPENDS it is the
+# only step an unchanged build may run.
+$script:IdleSteps = @('Checking embedded page icons', 'Re-checking globbed directories...')
+$iconSource = Join-Path $buildDir 'generated\page_icon_data.cpp'
+
+function Test-IdleBuild($Build, [datetime]$IconSourceBefore) {
+    $steps = @([regex]::Matches($Build.Text, '(?m)^\[\d+/\d+\] (.+?)\s*$') | ForEach-Object { $_.Groups[1].Value })
+    $other = @($steps | Where-Object { $script:IdleSteps -notcontains $_ })
+    return ($Build.Code -eq 0 -and -not $other.Count -and -not @(Get-CompiledObjects $Build.Text).Count -and
+            (Get-Item -LiteralPath $iconSource).LastWriteTimeUtc -eq $IconSourceBefore)
 }
 
 # Objects of production sources whose include closure (quoted includes, by file name) contains the file.
@@ -76,8 +89,9 @@ try {
     $first = Invoke-Ninja @('sons_of_sparta')
     if ($first.Code -ne 0) { Write-Host $first.Text; Write-Host '  [fail] sons_of_sparta does not build'; exit 1 }
 
+    $iconBefore = (Get-Item -LiteralPath $iconSource).LastWriteTimeUtc
     $again = Invoke-Ninja @('sons_of_sparta')
-    if ($again.Code -eq 0 -and $again.Text -match 'no work to do' -and -not @(Get-CompiledObjects $again.Text).Count) { Pass 'an unchanged build recompiles nothing' }
+    if (Test-IdleBuild $again $iconBefore) { Pass 'an unchanged build recompiles and relinks nothing (only the page icon check runs)' }
     else { Fail "an unchanged build did work:`n$($again.Text)" }
 
     $inputs = (Invoke-Ninja @('-t', 'inputs', 'bin/sons_of_sparta.exe')).Text -replace '\\', '/'
@@ -115,8 +129,9 @@ try {
         else { Fail "$($case.What): recompiled [$($compiled -join ', ')], expected [$($expected -join ', ')]" }
         if ((Get-Item -LiteralPath $library).LastWriteTimeUtc -gt $libBefore) { Pass "$($case.What): libdcpgpu.a was rebuilt" } else { Fail "$($case.What): libdcpgpu.a was not rebuilt" }
         if ((Get-Item -LiteralPath $loader).LastWriteTimeUtc -gt $exeBefore) { Pass "$($case.What): sons_of_sparta.exe was relinked" } else { Fail "$($case.What): sons_of_sparta.exe was not relinked" }
+        $iconBefore = (Get-Item -LiteralPath $iconSource).LastWriteTimeUtc
         $after = Invoke-Ninja @('sons_of_sparta')
-        if ($after.Code -eq 0 -and $after.Text -match 'no work to do') { Pass "$($case.What): a second build does no work" }
+        if (Test-IdleBuild $after $iconBefore) { Pass "$($case.What): a second build does no work" }
         else { Fail "$($case.What): a second build did work:`n$($after.Text)" }
     }
 }

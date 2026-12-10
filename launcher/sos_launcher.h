@@ -49,6 +49,9 @@ typedef struct {
 
 /* 0 when the executable's folder is unknown, a path does not fit or SOS_GAME_BUILD cannot be used. */
 int sos_resolve_paths(const SosPathRequest* request, SosPaths* paths);
+int sos_recomplauncher_managed(void);
+int sos_recomplauncher_prepare(int argc, char** argv);
+int sos_managed_child_log(const char* logs_dir, const char* log_file);
 
 /* The folder holding this run's log: the log_file's parent when one is given, else logs_dir. 0 when
  * neither yields a path. */
@@ -79,8 +82,8 @@ typedef struct {
 /* The Xbox prompts need left-stick glyphs and interaction icons the game does not ship; they are added to prepared copies of
  * three of its data files (launcher/controller_icons.h). Does nothing for the PlayStation style or a build without verified prompts. Only when copies
  * have to be made is a small window shown while it happens. Never fails: with no prepared copies the game's own files are used. */
-void sos_prepare_controller_icons(const char* app0, const char* image_dir, int prompt_style, int build_supported,
-                                  SosControllerIcons* icons);
+void sos_prepare_controller_icons(const char* app0, const char* image_dir, const char* user_dir, int prompt_style,
+                                  int build_supported, SosControllerIcons* icons);
 
 typedef struct {
     const char* label;
@@ -94,9 +97,9 @@ typedef struct {
 int sos_game_build(const char* image_dir, SosGameBuild* build);
 void sos_game_build_problem(const char* image_dir, char* out, size_t size);
 
-/* Fills `names` with the distinct names of the Vulkan devices the renderer can use and returns how many; enumerates
- * only, no device is created. */
-int sos_gpu_names(char (*names)[256], int max);
+/* The internal option that starts the headless graphics probe process, and what that process runs. */
+#define SOS_GPU_PROBE_OPTION "--sos-gpu-probe"
+int sos_gpu_probe_child(const char* token);
 
 /* A SosGraphicsCheck: 1 when Vulkan can run the renderer. Otherwise logs why and returns 0. It asks again on every call
  * until it succeeds, so a driver installed meanwhile is found. */

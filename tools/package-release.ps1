@@ -181,8 +181,15 @@ if ($failures.Count -eq 0 -and $packaging -and (Test-Path -LiteralPath $notesTem
     } else {
         "VirusTotal: PENDING`n`nNot every file below has been checked with VirusTotal yet. Do not publish these notes until each row links its scan`n`n$caveat"
     }
+    $upgradeDoc = Join-Path $root "docs\release-$version.md"
+    $manualUpgrade = if (Test-Path -LiteralPath $upgradeDoc -PathType Leaf) {
+        $warning = @(Get-Content -LiteralPath $upgradeDoc -Encoding UTF8 | Where-Object { $_.StartsWith('> **Windows users upgrading') })
+        if ($warning.Count -ne 1) { Stop-Tool "docs\release-$version.md must hold exactly one manual upgrade warning" }
+        $warning[0]
+    } else { '' }
     $notes = (Get-Content -LiteralPath $notesTemplate -Raw -Encoding UTF8) `
         -replace '@VERSION@', $version `
+        -replace '@RECOMPLAUNCHER_UPGRADE@', $manualUpgrade `
         -replace '@WINDOWS_ASSET@', $winAsset `
         -replace '@WINDOWS_SHA256@', $winSha `
         -replace '@WINDOWS_EXE_SHA256@', $programSha['sons_of_sparta.exe'] `

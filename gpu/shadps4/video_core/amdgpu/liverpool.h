@@ -17,6 +17,7 @@
 #include <queue>
 
 #include "common/assert.h"
+#include "common/fault_watch.h"
 #include "common/slot_vector.h"
 #include "common/types.h"
 #include "common/unique_function.h"
@@ -140,6 +141,7 @@ public:
                 ++num_commands;
                 submit_cv.notify_one();
             }
+            DcpFaultWatch::CommandWaitScope noted; // DEBUG_SAULO: SOS-8RNBA6
             sem.acquire();
         } else {
             std::scoped_lock lk{submit_mutex};

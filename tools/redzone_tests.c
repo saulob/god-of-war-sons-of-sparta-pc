@@ -4,7 +4,8 @@
  *   --verify boot.bin [count]   parallel analysis against a sequential full-decode reference, at several worker counts
  *   --cache boot.bin dir        cache misses, hits and every rejection, each install compared with the uncached one
  *   --bench boot.bin            analysis phase medians
- *   --synthetic                 hand-made functions and malformed function tables
+ *   --synthetic                 hand-made functions and malformed function tables, a jump-table function under a fault
+ *   --transform-writer boot.bin build   the game's Transform writer under a handled fault, before and after the install
  * Built against the legacy installer (-DLEGACY_REDZONE) only the digest mode exists. */
 #include <inttypes.h>
 #include <stdarg.h>
@@ -740,6 +741,311 @@ static void synthetic(void) {
     check(!rza_enumerate(t.bytes, sizeof(t.bytes), t.segments, 2, &x), "tiny: no table, no functions");
     rza_free(&reference);
 }
+
+/* A guest function run natively on a worker thread while one page it writes is read-only: the vectored handler makes the
+ * page writable and resumes, as GPU page tracking does. Windows writes the frame's AVX area over the 128 bytes below the
+ * faulting rsp only while the thread's AVX state is in use (XSTATE_BV 4 in the SOS-QWGKYT dump, zeros there), so the
+ * handler zeroes them every time, as SOS_RED_ZONE_SCRIBBLE does. Any other fault ends the thread and is recorded. */
+typedef void (__attribute__((sysv_abi)) *GuestCall)(void *, void *, void *, void *);
+typedef struct {
+    GuestCall call;
+    void *args[4];
+    unsigned char *page;
+    DWORD thread;
+    volatile LONG faults, crashed;
+    uintptr_t crash_rip, crash_rsi, crash_address;
+} Scene;
+static Scene scene;
+
+static void scene_exit(void) { ExitThread(2); }
+
+static LONG CALLBACK scene_fault(EXCEPTION_POINTERS *info) {
+    const EXCEPTION_RECORD *r = info->ExceptionRecord;
+    if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || GetCurrentThreadId() != scene.thread) return EXCEPTION_CONTINUE_SEARCH;
+    const uintptr_t address = (uintptr_t)r->ExceptionInformation[1];
+    DWORD old;
+    CONTEXT *c = info->ContextRecord;
+    if (scene.page && r->ExceptionInformation[0] == 1 && address - (uintptr_t)scene.page < 4096 &&
+        VirtualProtect(scene.page, 4096, PAGE_READWRITE, &old)) {
+        unsigned char *below = (unsigned char *)(uintptr_t)(c->Rsp - 128);
+        if ((uintptr_t)c + sizeof(*c) <= (uintptr_t)below || (uintptr_t)c >= (uintptr_t)below + 128) memset(below, 0, 128);
+        InterlockedIncrement(&scene.faults);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    scene.crash_rip = (uintptr_t)c->Rip;
+    scene.crash_rsi = (uintptr_t)c->Rsi;
+    scene.crash_address = address;
+    scene.crashed = 1;
+    c->Rsp = ((c->Rsp - 256) & ~(DWORD64)15) - 8;
+    c->Rip = (DWORD64)(uintptr_t)scene_exit;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+static DWORD WINAPI scene_thread(LPVOID unused) {
+    (void)unused;
+    scene.call(scene.args[0], scene.args[1], scene.args[2], scene.args[3]);
+    return 0;
+}
+
+/* 1 when the call returned within 5 s; `protect`: the page is read-only when the call starts. */
+static int scene_run(void *code, void *a, void *b, void *c, void *d, unsigned char *protect) {
+    scene.call = (GuestCall)code;
+    scene.args[0] = a; scene.args[1] = b; scene.args[2] = c; scene.args[3] = d;
+    scene.page = protect;
+    scene.faults = scene.crashed = 0;
+    scene.crash_rip = scene.crash_rsi = scene.crash_address = 0;
+    DWORD old;
+    if (protect) VirtualProtect(protect, 4096, PAGE_READONLY, &old);
+    void *handler = AddVectoredExceptionHandler(1, scene_fault);
+    HANDLE thread = CreateThread(NULL, 1 << 20, scene_thread, NULL, CREATE_SUSPENDED, &scene.thread);
+    int finished = 0;
+    if (thread) {
+        ResumeThread(thread);
+        finished = WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0;
+        if (!finished) TerminateThread(thread, 3);
+        CloseHandle(thread);
+    }
+    RemoveVectoredExceptionHandler(handler);
+    if (protect) VirtualProtect(protect, 4096, PAGE_READWRITE, &old);
+    return finished;
+}
+
+static int left_in_place(uint64_t begin, uint64_t end) {
+    for (size_t i = 0; i < rz_skipped_count; ++i)
+        if (rz_skipped[i] >= begin && rz_skipped[i] < end) return 1;
+    return 0;
+}
+
+/* f(count, values, kinds, outputs): outputs[i] = kind 0 ? values[i] : -values[i], through a rip-relative jump table with
+ * entries at +0x25 and +0x37, the values pointer kept in the red zone; the store of item 0 faults. Hoisted: the table's
+ * lea before the loop, its register never written again. Local: the lea after the bound check, the register reused. */
+static const unsigned char kJumpTableHoisted[] = {
+    0x53, 0x4c, 0x8d, 0x05, 0xf8, 0x16, 0x00, 0x00, 0x48, 0x89, 0x74, 0x24, 0xe8, 0x31, 0xdb, 0x48,
+    0x39, 0xfb, 0x74, 0x3b, 0x8b, 0x04, 0x9a, 0x83, 0xf8, 0x01, 0x77, 0x2e, 0x49, 0x63, 0x04, 0x80,
+    0x4c, 0x01, 0xc0, 0xff, 0xe0, 0x4c, 0x8b, 0x4c, 0x24, 0xe8, 0x4d, 0x8b, 0x14, 0xd9, 0x4c, 0x8b,
+    0x1c, 0xd9, 0x4d, 0x89, 0x13, 0xeb, 0x13, 0x4c, 0x8b, 0x4c, 0x24, 0xe8, 0x4d, 0x8b, 0x14, 0xd9,
+    0x49, 0xf7, 0xda, 0x4c, 0x8b, 0x1c, 0xd9, 0x4d, 0x89, 0x13, 0x48, 0xff, 0xc3, 0xeb, 0xc0, 0x5b,
+    0xc3,
+};
+static const unsigned char kJumpTableLocal[] = {
+    0x53, 0x48, 0x89, 0x74, 0x24, 0xe8, 0x31, 0xdb, 0x48, 0x39, 0xfb, 0x74, 0x45, 0x8b, 0x04, 0x9a,
+    0x83, 0xf8, 0x01, 0x77, 0x38, 0x4c, 0x8d, 0x05, 0xe4, 0x16, 0x00, 0x00, 0x49, 0x63, 0x04, 0x80,
+    0x4c, 0x01, 0xc0, 0xff, 0xe0, 0x4c, 0x8b, 0x4c, 0x24, 0xe8, 0x4d, 0x8b, 0x14, 0xd9, 0x4c, 0x8b,
+    0x1c, 0xd9, 0x4d, 0x89, 0x13, 0xeb, 0x16, 0x4c, 0x8b, 0x4c, 0x24, 0xe8, 0x4d, 0x8b, 0x14, 0xd9,
+    0x49, 0xf7, 0xda, 0x4d, 0x89, 0xd0, 0x4c, 0x8b, 0x1c, 0xd9, 0x4d, 0x89, 0x03, 0x48, 0xff, 0xc3,
+    0xeb, 0xb6, 0x5b, 0xc3,
+};
+enum { JT_CODE = 0x100, JT_TABLE = 0x1800, JT_FILLERS = 15 };
+typedef struct { const char *name; const unsigned char *code; size_t size; } JtCode;
+typedef struct { const char *what; uint32_t at; unsigned char byte; int volatile_table; } JtMutation;
+
+static void jump_table_bytes(unsigned char *image, const JtCode *code) {
+    memcpy(image + JT_CODE, code->code, code->size);
+    const int32_t table[2] = {0x125 - JT_TABLE, 0x137 - JT_TABLE};
+    memcpy(image + JT_TABLE, table, sizeof(table));
+}
+
+/* The tiny image in executable memory, installed; NULL without memory. */
+static unsigned char *jump_table_image(const JtCode *code, const JtMutation *mutation) {
+    static Tiny t;
+    memset(&t, 0, sizeof(t));
+    const uint64_t segments[6] = {0x0, 0x1000, 5, 0x2000, 0x2000, 6};
+    memcpy(t.segments, segments, sizeof(segments));
+    jump_table_bytes(t.bytes, code);
+    unsigned index = 0;
+    tiny_function(&t, index++, JT_CODE, (int32_t)code->size, 1);
+    for (unsigned i = 0; i < JT_FILLERS; ++i) {
+        memset(t.bytes + 0x930 + 0x10 * i, 0x90, 4);
+        tiny_function(&t, index++, 0x930 + 0x10 * i, 4, 1);
+    }
+    static const unsigned char head[] = {1, 0x1b, 0x03, 0x3b};
+    memcpy(t.bytes + 0x2000, head, 4);
+    memcpy(t.bytes + 0x2008, &index, 4);
+    if (mutation && !mutation->volatile_table) t.bytes[mutation->at] = mutation->byte;
+    unsigned char *image = VirtualAlloc(NULL, sizeof(t.bytes), MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    if (!image) return NULL;
+    memcpy(image, t.bytes, sizeof(t.bytes));
+    if (mutation && mutation->volatile_table) runtime_redzone_add_volatile(JT_TABLE, 4);
+    runtime_redzone_install(image, sizeof(t.bytes), t.segments, 2);
+    return image;
+}
+
+static void jump_table_case(const JtCode *code, unsigned char *data, const JtMutation *mutations, size_t mutation_count) {
+    unsigned char *page = data + 4096;
+    uint64_t values[4] = {11, 22, 33, 44}, *outputs = (uint64_t *)data;
+    const uint32_t kinds[4] = {0, 1, 0, 1};
+    uint64_t *destinations[4] = {(uint64_t *)page, &outputs[1], &outputs[2], &outputs[3]};
+    const uint64_t expected[4] = {11, (uint64_t)-22, 33, (uint64_t)-44};
+    char what[160];
+
+    /* The code as it is without the red-zone pass. */
+    unsigned char *image = VirtualAlloc(NULL, 0x4000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    if (image) {
+        jump_table_bytes(image, code);
+        memset(data, 0, 4096);
+        const int done = scene_run(image + JT_CODE, (void *)4, values, (void *)kinds, destinations, page);
+        printf("  jump table (%s), unprotected: %s, %ld handled faults\n", code->name,
+               scene.crashed ? "crashed (red zone overwritten by the exception frame)" : "returned", (long)scene.faults);
+        snprintf(what, sizeof(what), "jump table (%s), unprotected: the handled fault corrupts the red zone", code->name);
+        check(done && scene.faults == 1 && (scene.crashed || memcmp(&outputs[1], &expected[1], 3 * 8)), what);
+        VirtualFree(image, 0, MEM_RELEASE);
+    }
+
+    image = jump_table_image(code, NULL);
+    snprintf(what, sizeof(what), "jump table (%s): tiny image installed", code->name);
+    check(image != NULL, what);
+    if (image) {
+        snprintf(what, sizeof(what), "jump table (%s): every access moved (table resolved)", code->name);
+        check(!left_in_place(JT_CODE, JT_CODE + code->size), what);
+        snprintf(what, sizeof(what), "jump table (%s): both entries still start an instruction", code->name);
+        check((image[0x125] == 0xe9 || image[0x125] == 0x4c) && (image[0x137] == 0xe9 || image[0x137] == 0x4c), what);
+        memset(data, 0, 4096);
+        const int done = scene_run(image + JT_CODE, (void *)4, values, (void *)kinds, destinations, page);
+        const uint64_t first = *(uint64_t *)page;
+        printf("  jump table (%s), protected: %s, %ld handled faults, outputs %lld %lld %lld %lld\n", code->name,
+               scene.crashed ? "crashed" : "returned", (long)scene.faults, (long long)first, (long long)outputs[1],
+               (long long)outputs[2], (long long)outputs[3]);
+        snprintf(what, sizeof(what), "jump table (%s), protected: the fault is handled and every output is right", code->name);
+        check(done && !scene.crashed && scene.faults == 1 && first == expected[0] &&
+              !memcmp(&outputs[1], &expected[1], 3 * 8), what);
+        reset_installer(image, 0);
+    }
+
+    /* Shapes that are not a provable table keep the function as it was (left alone, accesses in place). */
+    for (size_t i = 0; i < mutation_count; ++i) {
+        image = jump_table_image(code, &mutations[i]);
+        snprintf(what, sizeof(what), "jump table (%s) left alone: %s", code->name, mutations[i].what);
+        check(image && left_in_place(JT_CODE, JT_CODE + code->size), what);
+        if (image) reset_installer(image, 0);
+    }
+}
+
+static void jump_table_synthetic(void) {
+    unsigned char *data = VirtualAlloc(NULL, 2 * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    check(data != NULL, "jump table: scene memory");
+    if (!data) return;
+    static const JtMutation hoisted[] = {
+        {"bound check on another register", 0x118, 0xf9, 0},
+        {"bound check that is not unsigned", 0x11a, 0x7f, 0},
+        {"entry outside the function", JT_TABLE + 3, 0x7f, 0},
+        {"entry not on an instruction", JT_TABLE, 0x26, 0},
+        {"direct branch into the bounded path", 0x136, 0xe5, 0},
+        {"table base register written elsewhere", 0x142, 0xd8, 0},
+        {"table bytes hold run-dependent values", 0, 0, 1},
+    };
+    static const JtMutation local[] = {
+        {"direct branch between the lea and the load", 0x136, 0xe5, 0},
+    };
+    const JtCode codes[] = {{"hoisted lea", kJumpTableHoisted, sizeof(kJumpTableHoisted)},
+                            {"local lea, register reused", kJumpTableLocal, sizeof(kJumpTableLocal)}};
+    jump_table_case(&codes[0], data, hoisted, sizeof(hoisted) / sizeof(*hoisted));
+    jump_table_case(&codes[1], data, local, sizeof(local) / sizeof(*local));
+    VirtualFree(data, 0, MEM_RELEASE);
+}
+
+/* The game's writer of animated positions, rotations and scales into Transforms, a red-zone function with a jump table
+ * (its scale case reads rsi back from [rsp-0x18] and loads [rsi] at TW_CRASH): the same bytes in 1.00 and 1.01. */
+enum { TW_BEGIN = 0xe70200, TW_SIZE = 0x453, TW_CRASH = 0xe704f2 };
+static const uint64_t kTransformWriterFnv = 0x7a13b8a34322be25ull;
+
+static uint64_t fnv1a(const unsigned char *p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
+
+/* Two scale bindings; the first Transform's local TRS lies on `page`. Layout read from the function itself. */
+static void transform_scene(unsigned char *data, unsigned char *page, void **bindings, void **values) {
+    memset(data, 0, 4096);
+    memset(page, 0, 4096);
+    unsigned char *p = data;
+#define TAKE(n) (p += (n), p - (n))
+    uint64_t *header = (uint64_t *)TAKE(16);
+    unsigned char *entries = TAKE(64);
+    header[0] = 2;
+    header[1] = (uint64_t)(uintptr_t)entries;
+    unsigned char *s = TAKE(0x40);
+    float *positions = (float *)TAKE(32), *rotations = (float *)TAKE(32), *scales = (float *)TAKE(32);
+    const int64_t offsets[3] = {(int64_t)((uintptr_t)positions - (uintptr_t)(s + 8)),
+                                (int64_t)((uintptr_t)rotations - (uintptr_t)(s + 0x18)),
+                                (int64_t)((uintptr_t)scales - (uintptr_t)(s + 0x28))};
+    memcpy(s + 8, &offsets[0], 8);
+    memcpy(s + 0x18, &offsets[1], 8);
+    memcpy(s + 0x28, &offsets[2], 8);
+    const float wanted[8] = {2, 2, 2, 0, 3, 4, 5, 0};
+    memcpy(scales, wanted, sizeof(wanted));
+    for (int t = 0; t < 2; ++t) {
+        unsigned char *transform = TAKE(0x48), *hierarchy = TAKE(0x78);
+        float *trs = t ? (float *)TAKE(48) : (float *)page;
+        for (int k = 0; k < 3; ++k) trs[8 + k] = 1.0f;
+        trs[4 + 3] = 1.0f;
+        uint32_t *deep = (uint32_t *)TAKE(8);
+        uint64_t *changed = (uint64_t *)TAKE(8), *interest = (uint64_t *)TAKE(8);
+        unsigned char *flags = TAKE(8);
+        int32_t *next = (int32_t *)TAKE(8);
+        deep[0] = 1;
+        interest[0] = 5;
+        (void)next;
+        const uint64_t fields[][2] = {{0x18, (uintptr_t)trs}, {0x28, (uintptr_t)deep}, {0x48, (uintptr_t)changed},
+                                      {0x50, (uintptr_t)interest}, {0x68, (uintptr_t)flags}, {0x70, (uintptr_t)next}};
+        for (size_t f = 0; f < sizeof(fields) / sizeof(*fields); ++f) memcpy(hierarchy + fields[f][0], &fields[f][1], 8);
+        const uint64_t h = (uintptr_t)hierarchy;
+        memcpy(transform + 0x38, &h, 8);
+        const uint32_t type = 3;
+        const uint64_t object = (uintptr_t)transform;
+        memcpy(entries + 32 * t + 8, &type, 4);
+        memcpy(entries + 32 * t + 0x18, &object, 8);
+    }
+#undef TAKE
+    *bindings = header;
+    *values = s;
+}
+
+static int transform_writer(const Boot *boot, const char *build) {
+    const uint64_t fnv = boot->size > TW_BEGIN + TW_SIZE ? fnv1a(boot->pristine + TW_BEGIN, TW_SIZE) : 0;
+    char what[160];
+    snprintf(what, sizeof(what), "%s: the Transform writer has the known bytes (fingerprint %016" PRIx64 ")", build, fnv);
+    check(fnv == kTransformWriterFnv, what);
+    if (fnv != kTransformWriterFnv) return 0;
+    unsigned char *data = VirtualAlloc(NULL, 2 * 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    unsigned char *image = prepare_image(boot, 0x1480, 0x7ff700000000ull, 1);
+    if (!data || !image) { check(0, "transform writer: memory"); return 0; }
+    unsigned char *page = data + 4096;
+    unsigned char *code = image + TW_BEGIN;
+    DWORD old;
+    VirtualProtect(image + (TW_BEGIN & ~0xfffull), 0x2000, PAGE_EXECUTE_READWRITE, &old);
+    void *bindings, *values;
+    static unsigned char reference[2 * 4096];
+
+    transform_scene(data, page, &bindings, &values);
+    const int ran = scene_run(code, bindings, values, NULL, (void *)~(uintptr_t)0, NULL);
+    memcpy(reference, data, sizeof(reference));
+    snprintf(what, sizeof(what), "%s: without a fault the writer returns and stores both scales", build);
+    check(ran && !scene.crashed && ((float *)page)[8] == 2.0f, what);
+
+    transform_scene(data, page, &bindings, &values);
+    scene_run(code, bindings, values, NULL, (void *)~(uintptr_t)0, page);
+    printf("  %s, unprotected: %s at guest offset %#" PRIx64 " (rsi %#" PRIx64 ", fault address %#" PRIx64 "), %ld handled faults\n",
+           build, scene.crashed ? "crashed" : "returned", (uint64_t)(scene.crash_rip - (uintptr_t)image),
+           (uint64_t)scene.crash_rsi, (uint64_t)scene.crash_address, (long)scene.faults);
+    snprintf(what, sizeof(what), "%s, unprotected: the reported crash, mov r9,[rsi] at %#x with rsi 0", build, TW_CRASH);
+    check(scene.crashed && scene.crash_rip - (uintptr_t)image == TW_CRASH && scene.crash_rsi == 0, what);
+
+    runtime_redzone_install(image, boot->size, boot->segments, boot->segment_count);
+    VirtualProtect(image + (TW_BEGIN & ~0xfffull), 0x2000, PAGE_EXECUTE_READWRITE, &old);
+    snprintf(what, sizeof(what), "%s: every access of the Transform writer moved (its jump table resolved)", build);
+    check(!left_in_place(TW_BEGIN, TW_BEGIN + TW_SIZE), what);
+    transform_scene(data, page, &bindings, &values);
+    const int done = scene_run(code, bindings, values, NULL, (void *)~(uintptr_t)0, page);
+    printf("  %s, protected: %s, %ld handled faults\n", build, scene.crashed ? "crashed" : "returned", (long)scene.faults);
+    snprintf(what, sizeof(what), "%s, protected: the fault is handled and the writer returns", build);
+    check(done && !scene.crashed && scene.faults == 1, what);
+    snprintf(what, sizeof(what), "%s, protected: the same Transforms as a run without a fault", build);
+    check(!memcmp(reference, data, sizeof(reference)), what);
+    reset_installer(image, boot->size);
+    VirtualFree(data, 0, MEM_RELEASE);
+    return 1;
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -749,12 +1055,13 @@ int main(int argc, char **argv) {
 #ifndef LEGACY_REDZONE
     if (!strcmp(mode, "--synthetic")) {
         synthetic();
+        jump_table_synthetic();
         printf("Red zone synthetic: %u checks, %u failures\n", checks, failures);
         return failures != 0;
     }
 #endif
     if (!boot_path || !load_boot(boot_path, &boot)) {
-        fprintf(stderr, "usage: redzone_tests [--verify|--cache dir|--bench dir|--synthetic] boot.bin\n");
+        fprintf(stderr, "usage: redzone_tests [--verify|--synthetic] boot.bin | --cache|--bench boot.bin dir | --transform-writer boot.bin build\n");
         return 2;
     }
     if (!*mode) {
@@ -768,6 +1075,12 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "--verify")) {
         verify(&boot, argc > 3 ? (size_t)strtoull(argv[3], NULL, 10) : 0);
         printf("Red zone verify: %u checks, %u failures\n", checks, failures);
+        return failures != 0;
+    }
+    if (!strcmp(mode, "--transform-writer") && argc > 3) {
+        _putenv_s("SOS_RED_ZONE_WORKERS", "4");
+        transform_writer(&boot, argv[3]);
+        printf("Red zone transform writer %s: %u checks, %u failures\n", argv[3], checks, failures);
         return failures != 0;
     }
     if (!strcmp(mode, "--cache") && argc > 3) {

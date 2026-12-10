@@ -2,45 +2,110 @@
 # manual barycentrics, Intel Xe2 native barycentrics, Intel ARL driver-interpolation fallback), every module checked by
 # spirv-val; the fallback module must carry no barycentric or AMD explicit-vertex capability, extension, built-in or
 # decoration, keep its flat input Flat and its integer fix; a P10/P20 V_INTERP_MOV_F32 the fallback cannot express stops
-# with status 23 naming the shader after draining the log. Linux (WSL: clang++, libfmt, libZydis, Boost, SPIRV-Tools);
-# without them the group reports not applicable. Mutated copies of the recompiler sources must fail it.
+# with status 23 naming the shader after draining the log. WSL runs these tests and their mutations.
+# The packed vertex fixtures also run on native CLANG64 with SPIRV-Tools and Zydis.
 # No window, GPU, launcher or game; the repository is only read.
 [CmdletBinding()]
-param([switch]$BaseOnly)
+param([switch]$BaseOnly, [switch]$Native)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
+function Invoke-NativePackedVertexTest {
+    $tc = Resolve-Toolchain 'auto'
+    $prefix = Split-Path $tc.Bin -Parent
+    $validator = Join-Path $tc.Bin 'spirv-val.exe'
+    if (-not (Test-Path -LiteralPath $validator) -or
+        -not (Test-Path -LiteralPath (Join-Path $prefix 'include/Zydis/Zydis.h'))) {
+        Write-Host '  [n/a]  CLANG64 SPIRV-Tools or Zydis headers unavailable'
+        return 0
+    }
+    $dir = New-SosTestDirectory 'packed_vertex_spirv'
+    $savedPath = $env:PATH
+    try {
+        $env:PATH = "$($tc.Bin);$savedPath"
+        $includes = @('gpu/shim', 'gpu/shadps4', 'src', 'gpu/third_party/sirit/include',
+            'gpu/third_party/sirit/src', 'gpu/third_party/sirit/externals/SPIRV-Headers/include',
+            'gpu/third_party/magic_enum/include', 'gpu/third_party/half/include',
+            'gpu/third_party/gcn/include', 'gpu/third_party/xbyak')
+        $sources = @(Get-ChildItem -LiteralPath (Join-Path $root 'gpu/shadps4/shader_recompiler'),
+            (Join-Path $root 'gpu/third_party/sirit/src') -Recurse -Filter '*.cpp' -File |
+            Select-Object -ExpandProperty FullName)
+        $sources += @('gpu/shim/common/assert.cpp', 'gpu/shim/common/device_lost.cpp',
+            'gpu/shim/common/gpu_trace.cpp', 'gpu/shim/common/logging/log.cpp',
+            'gpu/shadps4/common/error.cpp', 'gpu/shadps4/common/io_file.cpp',
+            'gpu/shadps4/common/path_util.cpp',
+            'gpu/shadps4/common/decoder.cpp', 'gpu/shadps4/common/signal_context.cpp',
+            'gpu/shadps4/video_core/amdgpu/pixel_format.cpp',
+            'tests/interpolation_fallback_spirv_tests.cpp') | ForEach-Object { Join-Path $root $_ }
+
+        $flags = @('-std=gnu++23', '-O0', '-DNDEBUG', '-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN',
+            '-DBOOST_ASIO_STANDALONE', '-Wno-missing-field-initializers', '-include',
+            ('"' + (Join-Path $root 'gpu/shim/dcp_win_compat.h').Replace('\', '/') + '"'))
+        $flags += $includes | ForEach-Object { '-I"' + (Join-Path $root $_).Replace('\', '/') + '"' }
+        $rules = @("flags = $($flags -join ' ')", 'rule compile',
+            '  command = clang++ $flags -c $in -o $out', '  description = Compiling $in',
+            'rule link',
+            '  command = clang++ $in -o $out -lfmt -lZydis -lonecore -lntdll -lws2_32 -lsynchronization -lwinmm',
+            '  description = Linking $out')
+        $objects = for ($i = 0; $i -lt $sources.Count; ++$i) {
+            $name = "shader_$i.o"
+            $source = $sources[$i].Replace('\', '/').Replace('$', '$$').Replace(':', '$:').Replace(' ', '$ ')
+            $rules += "build ${name}: compile $source"
+            $name
+        }
+        $rules += "build packed_vertex_spirv_tests.exe: link $($objects -join ' ')"
+        $rules += 'default packed_vertex_spirv_tests.exe'
+        [IO.File]::WriteAllLines((Join-Path $dir 'build.ninja'), $rules)
+        $build = Invoke-TimedProgram (Join-Path $tc.Bin 'ninja.exe') 300 "-C `"$dir`" -j 4"
+        if ($build.Code -ne 0) {
+            $build.Text -split "\r?\n" | Where-Object { $_ -notmatch '^\[\d+/\d+\] Compiling ' } |
+                ForEach-Object { Write-Host $_ }
+            throw "packed vertex test build failed ($($build.Code))"
+        }
+        $run = Invoke-TimedProgram (Join-Path $dir 'packed_vertex_spirv_tests.exe') 60 "`"$dir`""
+        Write-Host $run.Text.TrimEnd()
+        if ($run.Code -ne 0) { return $run.Code }
+        foreach ($name in 'packed_fallback', 'ordinary_float', 'packed_remapped', 'packed_native') {
+            $module = Join-Path $dir "$name.spv"
+            $valid = Invoke-TimedProgram $validator 60 "--target-env vulkan1.3 `"$module`""
+            if ($valid.Code -ne 0) { throw $valid.Text }
+            Write-Host "  [ok]  $name passes spirv-val"
+        }
+        return 0
+    } finally {
+        $env:PATH = $savedPath
+        Remove-SosTestDirectory $dir
+    }
+}
+
+if ($Native) { exit (Invoke-NativePackedVertexTest) }
+
 $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
 $probe = if ($wsl) {
     (& wsl.exe -e sh -c 'command -v clang++ >/dev/null && command -v spirv-val >/dev/null && command -v spirv-dis >/dev/null && test -d /usr/include/fmt && test -f /usr/include/Zydis/Zydis.h && test -d /usr/include/boost && echo ready' 2>$null) -join ''
 } else { '' }
 if ($probe.Trim() -ne 'ready') {
-    Write-Host '  [n/a]  no WSL with clang++, libfmt, libZydis, Boost and SPIRV-Tools (spirv-val): not applicable, not a failure'
-    exit 0
+    Write-Host '  [n/a]  WSL interpolation fixtures unavailable. Running the native packed vertex fixtures.'
+    exit (Invoke-NativePackedVertexTest)
 }
 
 function ConvertTo-WslPath([string]$Path) {
     return ((& wsl.exe -e wslpath -a ($Path.Replace('\', '/'))) | Select-Object -First 1).Trim()
 }
 
-$repo = ConvertTo-WslPath $root
-# Content-keyed objects: safe to keep between runs, so later runs only compile what changed.
-$cache = '/tmp/sos-interpolation-spirv-cache'
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_interp_spirv_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+function Quote-Sh([string]$Value) {
+    return "'" + $Value.Replace("'", "'\''") + "'"
+}
 
 function Invoke-SpirvTest([string]$Overlay, [string]$Label) {
     $overlayWsl = if ($Overlay) { ConvertTo-WslPath $Overlay } else { '' }
-    $exe = "$cache/$Label/interpolation_fallback_spirv_tests"
-    $script = "tr -d '\r' < '$repo/tools/interpolation_spirv_build.sh' > '/tmp/sos_interp_build_$Label.sh' && " +
-        "mkdir -p '$cache/$Label' && ln -sfn '$cache/obj' '$cache/$Label/obj' 2>/dev/null; mkdir -p '$cache/obj'; " +
-        "SOS_OVERLAY='$overlayWsl' sh '/tmp/sos_interp_build_$Label.sh' '$repo' '$cache/$Label' || exit 97; " +
-        "cd /tmp && '$exe'; code=`$?; rm -f '$exe' '/tmp/sos_interp_build_$Label.sh'; exit `$code"
+    $out = Quote-Sh "$scratch/$Label"
+    $script = "SOS_OBJECT_DIR=$(Quote-Sh "$scratch/obj") SOS_OVERLAY=$(Quote-Sh $overlayWsl) " +
+        "sh $(Quote-Sh "$scratch/build.sh") $(Quote-Sh $repo) $out || exit 97; " +
+        "cd $out && ./interpolation_fallback_spirv_tests"
     # Windows PowerShell 5.1 turns native stderr into terminating errors under Stop.
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -50,7 +115,12 @@ function Invoke-SpirvTest([string]$Overlay, [string]$Label) {
 }
 
 $failures = 0
+$temp = New-SosTestDirectory 'interp_spirv'
 try {
+    $repo = ConvertTo-WslPath $root
+    $scratch = ConvertTo-WslPath $temp
+    $scriptText = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'interpolation_spirv_build.sh'))
+    [IO.File]::WriteAllText((Join-Path $temp 'build.sh'), $scriptText.Replace("`r`n", "`n"))
     $run = Invoke-SpirvTest '' 'base'
     $run.Lines | Where-Object { $_ -notmatch '^GPU \[' } | ForEach-Object { Write-Host "  $_" }
     if ($run.Code -eq 97) { throw 'the interpolation SPIR-V test did not build under WSL' }
@@ -84,6 +154,6 @@ try {
     }
     Write-Host "interpolation_spirv mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories
 }
 exit $failures

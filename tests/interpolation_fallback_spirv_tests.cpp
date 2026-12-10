@@ -8,30 +8,40 @@
 //    device does not expose, decorates the flat input Flat, and carries the interpolated-integer fix;
 //  - a P10 V_INTERP_MOV_F32 of a smooth attribute is valid on the AMD and barycentric routes, and on the fallback it stops
 //    with status 23 naming the shader, after draining the session log (exit flush), never silently.
-// Linux only (spirv-val and spirv-dis from SPIRV-Tools); tools/test_interpolation_spirv.ps1 builds and runs it under WSL.
+// The interpolation fixtures run under WSL. The packed vertex fixtures also run on Windows.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #include <vector>
 
+#include <spirv/unified1/spirv.hpp11>
 #include "common/device_lost.h"
 #include "dcp_first_ops.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/runtime_info.h"
+#include "shader_recompiler/specialization.h"
 #include "video_core/renderer_vulkan/vk_gpu_compat.h"
 
 // The runtime's optimization toggles (src/runtime_memory.c in the game): none disabled.
 extern "C" std::uint64_t runtime_disabled_optimizations;
 std::uint64_t runtime_disabled_optimizations = 0;
+
+#ifdef _WIN32
+extern "C" FILE* sos_stderr_stream() { return stdout; }
+#endif
 
 namespace DcpFirstOps {
 Tracker& Global() noexcept {
@@ -43,7 +53,7 @@ Tracker& Global() noexcept {
 namespace {
 
 int g_checks = 0, g_failures = 0;
-std::string g_work = "/tmp";
+std::string g_work;
 
 void Check(bool ok, const std::string& what) {
     ++g_checks;
@@ -196,6 +206,76 @@ std::vector<u32> Compile(const std::vector<u32>& code, u64 hash, const Shader::P
     return CompileStage(code, hash, profile, FragmentRuntime());
 }
 
+void TestPackedVertexInputs() {
+    const std::vector<u32> code{SMovVccHi, 0, 0xBE802102u, ExpWord0(12, true),
+                                ExpVgprs(4, 5, 6, 7), SEndPgm};
+    auto runtime = VertexRuntime();
+    Shader::Info info{};
+    info.hw_stage = runtime.hw_stage;
+    info.sw_stage = runtime.sw_stage;
+    info.pgm_base = reinterpret_cast<VAddr>(code.data());
+    info.pgm_hash = 0x5090000000000001ull;
+
+    Shader::Gcn::FetchShaderSnapshot snapshot{.info = &info, .fetch = Shader::Gcn::FetchShaderData{}};
+    snapshot.fetch->attributes.push_back({.semantic = 0, .dest_vgpr = 4, .num_elements = 4});
+    AmdGpu::Buffer sharp{};
+    sharp.base_address = 16;
+    sharp.stride = 20;
+    sharp.num_records = 3;
+    sharp.num_format = u32(AmdGpu::NumberFormat::Float);
+    sharp.dst_sel_x = u32(AmdGpu::CompSwizzle::Red);
+    sharp.dst_sel_y = u32(AmdGpu::CompSwizzle::Green);
+    sharp.dst_sel_z = u32(AmdGpu::CompSwizzle::Blue);
+    sharp.dst_sel_w = u32(AmdGpu::CompSwizzle::Alpha);
+    snapshot.buffers.push_back(sharp);
+    Shader::Gcn::ScopedFetchShaderSnapshot use_snapshot{snapshot};
+
+    Shader::Profile fallback{};
+    fallback.supported_spirv = 0x00010600;
+    fallback.unpack_packed_float_vertex_input = true;
+    Shader::Pools pools;
+    const auto compile = [&](const Shader::Profile& profile, AmdGpu::DataFormat format,
+                             const char* name, bool expect_decode) {
+        snapshot.buffers[0].data_format = u32(format);
+        const auto program = Shader::TranslateProgram(code, pools, info, runtime, profile);
+        const Shader::StageSpecialization spec{info, runtime, profile, {}};
+        Check(spec.vs_attribs.size() == 1 &&
+                  spec.vs_attribs[0].unpack_packed_float == expect_decode,
+              std::string(name) + " specializes on packed decoding");
+        Shader::Backend::Bindings bindings{};
+        const auto words = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
+        unsigned extracts = 0;
+        bool requires_float16 = false;
+        for (size_t i = 5; i < words.size();) {
+            const u32 count = words[i] >> 16;
+            if (!count || count > words.size() - i) break;
+            const auto opcode = spv::Op(words[i] & 0xffffu);
+            extracts += opcode == spv::Op::OpBitFieldUExtract;
+            requires_float16 |= opcode == spv::Op::OpCapability && count == 2 &&
+                                words[i + 1] == u32(spv::Capability::Float16);
+            i += count;
+        }
+        Check(!words.empty() && extracts == (expect_decode ? 3u : 0u) && !requires_float16,
+              std::string(name) + " has the expected vertex decode without Float16");
+        std::ofstream out(std::filesystem::path(g_work) / (std::string(name) + ".spv"),
+                          std::ios::binary);
+        out.write(reinterpret_cast<const char*>(words.data()),
+                  std::streamsize(words.size() * sizeof(u32)));
+        Check(bool(out), std::string(name) + " wrote SPIR-V");
+        return spec.vs_attribs;
+    };
+    auto native = fallback;
+    native.unpack_packed_float_vertex_input = false;
+    const auto packed = AmdGpu::DataFormat::Format10_11_11;
+    const auto decoded = compile(fallback, packed, "packed_fallback", true);
+    const auto ordinary = compile(fallback, AmdGpu::DataFormat::Format32_32_32, "ordinary_float",
+                                  false);
+    Check(decoded != ordinary, "same numeric class cannot reuse the packed shader permutation");
+    compile(fallback, AmdGpu::DataFormat::Format11_11_10, "packed_remapped", true);
+    compile(native, packed, "packed_native", false);
+}
+
+#ifndef _WIN32
 int Run(const std::string& command, std::string* output) {
     const std::string out_file = g_work + "/cmd.txt";
     const int status = std::system((command + " > '" + out_file + "' 2>&1").c_str());
@@ -328,18 +408,23 @@ void TestFallbackStopsWithAName(const std::string& self) {
     Check(Has(output, "Runtime: first shader translation started: fragment shader 0x00000000badc0de5"),
           "fallback: the first-operation line names the shader in translation");
 }
+#endif
 
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    if (argc != 2 || !std::filesystem::is_directory(argv[1])) return 2;
+    g_work = argv[1];
+    TestPackedVertexInputs();
+#else
     const std::string self = argc > 0 ? argv[0] : "interpolation_fallback_spirv_tests";
     if (argc == 2 && std::string{argv[1]} == "--edge-child") {
         return EdgeChild();
     }
     char work[] = "/tmp/sos-interp-XXXXXX";
-    if (mkdtemp(work)) {
-        g_work = work;
-    }
+    if (!mkdtemp(work)) return 2;
+    g_work = work;
     std::string version;
     if (Run("spirv-val --version", &version) != 0) {
         std::printf("spirv-val is not installed: not applicable\n");
@@ -349,7 +434,18 @@ int main(int argc, char** argv) {
     TestVertexAndComputeOnEveryRoute();
     TestPerVertexEdgeNeedsPerVertexRoutes();
     TestFallbackStopsWithAName(self);
-    Run("rm -rf '" + g_work + "'", nullptr);
+    TestPackedVertexInputs();
+    for (const char* name : {"packed_fallback", "ordinary_float", "packed_remapped", "packed_native"}) {
+        std::string errors;
+        Check(Run("spirv-val --target-env vulkan1.3 '" + g_work + "/" + name + ".spv'", &errors) == 0,
+              std::string(name) + " passes spirv-val\n" + errors);
+    }
+    for (const auto& entry : std::filesystem::directory_iterator(g_work)) {
+        if (!std::filesystem::is_regular_file(entry.symlink_status())) return 2;
+        std::filesystem::remove(entry.path());
+    }
+    std::filesystem::remove(g_work);
+#endif
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

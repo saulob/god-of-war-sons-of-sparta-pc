@@ -9,6 +9,7 @@
 #include <deque>
 
 #include "core/libraries/videoout/buffer.h"
+#include "dcp_stream_vulkan.h"
 #include "video_core/renderer_backend.h"
 #include "video_core/renderer_vulkan/host_passes/fsr_pass.h"
 #include "video_core/renderer_vulkan/host_passes/pp_pass.h"
@@ -183,6 +184,8 @@ private:
     std::condition_variable free_cv;
     std::condition_variable_any frame_cv;
     std::vector<VAddr> vo_buffers_addr;
+    DcpStreamVulkan::Capture stream_capture; ///< present thread
+    DcpStreamVulkan::View stream_view;       ///< present thread
 };
 
 } // namespace Vulkan

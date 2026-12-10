@@ -23,6 +23,7 @@
 #include "dcp_options_ui.h"
 #include "dcp_settings.h"
 #include "dcp_overlay_box.h"
+#include "dcp_startup_overlay.h"
 #include "dcp_ping.h"
 #include "runtime_cheats.h"
 #include "runtime_online_overlay.h"
@@ -1088,7 +1089,7 @@ void ShowNotice(const std::string& text) {
 bool Visible() {
     const auto& s = DcpSettings::Get();
     return initialized && (loading || background_total || cheat_open || options_open || text_entry_active || choice_active ||
-                           choice_retiring || s.show_fps || PingShown() || NoticeShown());
+                           choice_retiring || s.show_fps || PingShown() || NoticeShown() || StartupOverlayVisible());
 }
 
 void SetDisplayScale(float scale) {
@@ -1185,6 +1186,15 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     }
     if (DcpSettings::Get().show_fps) {
         FpsCounter();
+    }
+    if (StartupOverlayVisible() && !text_entry_active && !choice_active) {
+        const bool stack = sos_startup_overlay_stack_fps(FpsCounterShown(), DcpSettings::Get().overlay_corner);
+        const OverlayPanel fps = stack ? FpsCounterBox(OverlayText().c_str()) : OverlayPanel{};
+        char label[64];
+        std::snprintf(label, sizeof(label), "%s    ", sos_startup_overlay_text(sos_startup_overlay_state()));
+        const OverlayPanel panel = PlaceOverlayPanel(label, 0, stack ? &fps : nullptr);
+        DrawOverlayPanel(panel, label);
+        DrawStartupActivity(panel.box, panel.size);
     }
     if (PingShown()) {
         PingCounter();

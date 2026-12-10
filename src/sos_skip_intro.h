@@ -49,6 +49,7 @@ int sos_skip_intro_hook_title(uint8_t *check, uint8_t *stubs);
  * SOS_SKIP_INTRO_MIN_TICKS times and its main menu is open and not processing the load button; else 0. Called by the stub
  * (System V). */
 void sos_skip_intro_arm(void);
+void sos_skip_intro_set_ready_callback(void (*callback)(void));
 __attribute__((sysv_abi)) int sos_skip_intro_claim(const uint8_t *state);
 
 #if defined(_WIN32)

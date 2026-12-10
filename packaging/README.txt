@@ -1,4 +1,4 @@
-God of War: Sons of Sparta — PC Port (v0.1.2)
+God of War: Sons of Sparta — PC Port (v0.2.0)
 ==============================================
 
 Native PC port of the PlayStation 4 release of God of War: Sons of Sparta
@@ -10,7 +10,7 @@ NO GAME FILES ARE INCLUDED. Bring your own legally obtained PS4 package.
 
 Supported Versions
 ------------------
-- PC Port Version: 0.1.2
+- PC Port Version: 0.2.0
 - Supported PS4 Game Builds:
     * CUSA57767 1.00 USA (base game)
     * CUSA57767 1.01 USA (official update 1.01, separate or consolidated package)
@@ -20,8 +20,8 @@ Both 1.00 and 1.01 expose equivalent features.
 Requirements
 ------------
 - Windows x64 (Windows 10/11) or Linux x86_64 (glibc 2.31+ / Ubuntu 20.04+;
-  Linux and Steam Deck remain experimental: v0.1.2 includes fixes from real
-  Linux and Steam Deck reports, but runtime coverage is still more limited
+  Linux and Steam Deck remain experimental: the release includes fixes from
+  real Linux and Steam Deck reports, but runtime coverage is still more limited
   than on Windows)
 - Vulkan 1.3-capable GPU with current graphics drivers
 - x86-64 processor with AVX and POPCNT (Intel Core 2nd generation or newer,
@@ -32,7 +32,7 @@ Quick Start
 -----------
 1. Extract this archive to a writable folder (Windows) or mark the .AppImage
    executable with `chmod +x` (Linux).
-2. Run `sons_of_sparta.exe` (Windows) or `SonsOfSpartaPC-v0.1.2-x86_64.AppImage`
+2. Run `sons_of_sparta.exe` (Windows) or `SonsOfSpartaPC-v0.2.0-x86_64.AppImage`
    (Linux).
 3. On the Play page, click "Install game..." and choose your CUSA57767 1.00 .pkg,
    or a consolidated USA 1.01 package.
@@ -52,6 +52,23 @@ Key Features
 - Optional Unlock The Pit Early (off by default): the game's own The Pit of
   Agonies entry appears in the title menu before the story is completed, and
   saves are never modified. The Pit keeps its original local two-player co-op
+- Exclusive Online co-op via Remote Play in The Pit of Agonies (off by default;
+  the story campaign stays single-player): Kratos and Deimos with one invited
+  friend. The host runs the game and streams its picture and sound directly to
+  the guest, whose controller plays Deimos. Accepting returns the guest's own
+  game to its title screen: unsaved progress is lost, and a guest's own saves
+  and trophies are never written during a session. Cheats are disabled while
+  Online play is On. F9 or L3 + R3 open the online menu (configurable under
+  Controls). Needs the same port version and game build on both PCs and a direct
+  UDP connection. Validated with two instances on one Windows PC (1.01); two
+  separate computers, the 1.00 build, Linux and Steam Deck are not validated
+- Worldwide Leaderboards (optional, own participation setting) with Pit boards,
+  statistics, trophy rankings and a Community page; only runs without cheat
+  marks are ranked. Friends, friend codes and invitations are on the Online page
+- Trophy notifications (icon, name, grade and chime, configurable on the
+  Trophies page) and trophy unlocking through the game's own Toolkit2 calls
+- RecompLauncher manifest (recomplauncher.json) for installing and starting the
+  port from RecompLauncher
 - Optional cheats, all Off by default: God Mode, Super Armor (take damage
   normally without knockback, hit stun or knockdown; independent of God Mode),
   Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (2x/4x/6x/10x),

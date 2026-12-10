@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -80,11 +81,16 @@ inline bool Unseal(std::vector<std::uint8_t>& bytes) {
 
 /// One store folder per game build: 1.00 and 1.01 of a title never share one. An unknown build
 /// (empty version) keeps the serial alone, the folder every build used before.
-inline std::string CacheFolderName(std::string_view serial, std::string_view version) {
+/// An emulated GPU profile (SOS_EMULATE_GPU) gets a store of its own, so switching it never
+/// rebuilds the store of the real GPU.
+inline std::string CacheFolderName(std::string_view serial, std::string_view version,
+                                   std::string_view emulated_profile = {}) {
     std::string name{serial};
-    if (!version.empty()) {
-        name += '-';
-        name += version;
+    for (const auto part : {version, emulated_profile}) {
+        if (!part.empty()) {
+            name += '-';
+            name += part;
+        }
     }
     for (auto& c : name) {
         const bool plain = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') ||
@@ -132,9 +138,14 @@ struct StoreFormat {
 struct StoreIdentity {
     std::uint64_t game{};
     StoreFormat format{};
+    std::uint64_t render_modes{};
     bool operator==(const StoreIdentity&) const = default;
 };
-static_assert(sizeof(StoreFormat) == 24 && sizeof(StoreIdentity) == 32);
+static_assert(sizeof(StoreFormat) == 24 && sizeof(StoreIdentity) == 40);
+
+constexpr std::uint64_t RenderModes(bool classic_render_pass, bool dynamic_vertex_input) {
+    return std::uint64_t(classic_render_pass) | (std::uint64_t(dynamic_vertex_input) << 1);
+}
 
 constexpr std::uint32_t StoreIdentityMagic = 0x49504344; // "DCPI"
 constexpr std::uint32_t WarmupPolicyMagic = 0x57504344;  // "DCPW"
@@ -176,8 +187,9 @@ inline std::optional<StoreFormat> DecodeLegacyStoreIdentity(std::span<const std:
 }
 
 inline StoreIdentity CurrentStoreIdentity(std::string_view serial, std::string_view version,
-                                          const StoreFormat& format) {
-    return {.game = GameIdentity(serial, version), .format = format};
+                                          const StoreFormat& format,
+                                          std::uint64_t render_modes = 0) {
+    return {.game = GameIdentity(serial, version), .format = format, .render_modes = render_modes};
 }
 
 /// Legacy: the single-folder store's record, on this GPU and format, so the only thing it does not
@@ -193,7 +205,11 @@ inline StoreVerdict CheckStore(std::span<const std::uint8_t> stored, const Store
         return *identity == current ? StoreVerdict::Reuse : StoreVerdict::Incompatible;
     }
     if (const auto format = DecodeLegacyStoreIdentity(stored)) {
-        return *format == current.format ? StoreVerdict::Legacy : StoreVerdict::Incompatible;
+        return *format == current.format && current.render_modes == 0 ? StoreVerdict::Legacy
+                                                                      : StoreVerdict::Incompatible;
+    }
+    if (Detail::DecodeRecord<std::array<std::uint64_t, 4>>(StoreIdentityMagic, stored)) {
+        return StoreVerdict::Incompatible;
     }
     return StoreVerdict::Corrupt;
 }

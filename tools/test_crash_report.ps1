@@ -17,8 +17,8 @@ $serverProcess = $null
 try {
     $result = 0
 
-    # 1. Worker, protocol and admin tests on the production server/bug-report sources.
-    $workerDir = Join-Path $root 'server\bug-report'
+    # 1. Worker, protocol and admin tests on the production server/lobby sources.
+    $workerDir = Join-Path $root 'server\lobby'
     $nodeOut = & node --test (Join-Path $workerDir 'test\incidents.test.js') (Join-Path $workerDir 'test\admin.test.js') (Join-Path $workerDir 'test\worker.test.js') 2>&1
     $nodeCode = $LASTEXITCODE
     $nodeOut | ForEach-Object { Write-Host $_ }
@@ -26,10 +26,11 @@ try {
 
     # 1b. The manual Worker script and the single client endpoint stay as documented.
     $sourceChecks = @(
-        @{ Name = 'tools/worker.ps1 exists'; File = 'tools\worker.ps1'; Pattern = 'server\\bug-report' },
+        @{ Name = 'tools/worker.ps1 exists'; File = 'tools\worker.ps1'; Pattern = 'server\\lobby' },
         @{ Name = 'the Worker script supports a dry run'; File = 'tools\worker.ps1'; Pattern = '--dry-run' },
         @{ Name = 'the Worker script never installs Wrangler'; File = 'tools\worker.ps1'; Pattern = '--no-install' },
-        @{ Name = 'the Worker script names the Sons dashboard secret'; File = 'tools\worker.ps1'; Pattern = 'SOS_DASHBOARD_TOKEN' },
+        @{ Name = 'the Worker script never touches secrets or bindings'; File = 'tools\worker.ps1'; Pattern = 'never touches\s+#?\s*secrets' },
+        @{ Name = 'the Worker reads the Sons dashboard secret'; File = 'server\lobby\src\admin.js'; Pattern = 'env\.SOS_DASHBOARD_TOKEN' },
         @{ Name = 'the client has one endpoint resolver'; File = 'launcher\bug_report_link.cpp'; Pattern = 'ResolveBugReportConfig' },
         @{ Name = 'the compiled production endpoint is the confirmed Worker'; File = 'launcher\bug_report_link.cpp'; Pattern = 'kDefaultBugReportUrl\[\] = "wss://sons-of-sparta-bug-report\.saulobenigno\.workers\.dev/ws"' },
         @{ Name = 'the environment override remains available'; File = 'launcher\bug_report_link.cpp'; Pattern = 'SOS_BUG_REPORT_URL' },
@@ -47,7 +48,7 @@ try {
         }
     }
     $endpointHits = @(Get-ChildItem -LiteralPath (Join-Path $root 'launcher'), (Join-Path $root 'src') -Recurse -File -Include '*.cpp', '*.h' |
-        Select-String -SimpleMatch 'sons-of-sparta-bug-report.saulobenigno.workers.dev')
+        Select-String -SimpleMatch 'sons-of-sparta-bug-report.saulobenigno.workers.dev/ws')
     if ($endpointHits.Count -eq 1 -and $endpointHits[0].Path -match 'bug_report_link\.cpp$') {
         Write-Host '  [pass] the production endpoint is defined in exactly one client source'
     } else {

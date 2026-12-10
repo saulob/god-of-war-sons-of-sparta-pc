@@ -24,6 +24,7 @@
 #include "dcp_mouse.h"
 #include "dcp_present.h"
 #include "dcp_settings.h"
+#include "dcp_stream.h"
 #include "dcp_title.h"
 #include "dcpgpu.h"
 #include "sos_gamescope_touch.h"
@@ -378,11 +379,15 @@ void WindowSDL::RefreshTitle() {
     if (text_active) {
         entry = " \u2014 " + text_prompt + ": " + text + "_  (Enter = OK, Esc = cancel)";
     }
+    DcpTitle::Size stream;
+    const bool streaming = DcpStream::GuestLive();
+    if (streaming) DcpStream::GuestPictureSize(stream.width, stream.height);
+    const DcpTitle::Size shown = DcpTitle::ShownResolution({settings.image_width, settings.image_height}, streaming, stream);
     const std::string title = DcpTitle::Compose({
         .base = base_title,
         .show_resolution = settings.show_resolution_title,
-        .width = settings.image_width,
-        .height = settings.image_height,
+        .width = shown.width,
+        .height = shown.height,
         .show_fps = settings.show_fps_title,
         .fps = fps,
         .entry = entry,
@@ -400,16 +405,24 @@ void WindowSDL::UpdateFpsTitle() {
         return;
     }
     const auto now = std::chrono::steady_clock::now();
+    // While a host's game is shown, the rate that matters is the one of its new pictures, not of the local game's frames.
+    const bool streaming = DcpStream::GuestLive();
+    const auto counted = [&] { return streaming ? DcpStream::GuestShownFrames() : u64(DcpOverlay::PresentedFrames()); };
+    if (streaming != fps_streaming) {
+        fps_streaming = streaming;
+        fps_started = {};
+        fps = -1.0;
+    }
     if (fps_started == std::chrono::steady_clock::time_point{}) {
         fps_started = now;
-        fps_frames = DcpOverlay::PresentedFrames();
+        fps_frames = counted();
         return;
     }
     const double elapsed = std::chrono::duration<double>(now - fps_started).count();
     if (elapsed < 1.0) {
         return;
     }
-    const u64 frames = DcpOverlay::PresentedFrames();
+    const u64 frames = counted();
     fps = double(frames - fps_frames) / elapsed;
     fps_started = now;
     fps_frames = frames;

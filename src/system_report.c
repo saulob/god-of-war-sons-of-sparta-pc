@@ -158,8 +158,14 @@ size_t sos_system_report_format(char *out, size_t size, const char *port_version
         value_of(environment, "ENABLE_VKBASALT") ? "yes" : "no", clean(environment, "VK_INSTANCE_LAYERS", d, sizeof(d)),
         value_of(environment, "VK_ICD_FILENAMES") || value_of(environment, "VK_DRIVER_FILES") ? "yes" : "no");
     if (meminfo) {
-        put(&text, "System: memory total %.1f GiB, available %.1f GiB, swap %.1f GiB\n", gib(meminfo_kb(meminfo, "MemTotal")),
-            gib(meminfo_kb(meminfo, "MemAvailable")), gib(meminfo_kb(meminfo, "SwapTotal")));
+        put(&text, "System: memory total %.1f GiB, available %.1f GiB", gib(meminfo_kb(meminfo, "MemTotal")),
+            gib(meminfo_kb(meminfo, "MemAvailable")));
+        const long long swap = meminfo_kb(meminfo, "SwapTotal");
+        const long long commit = meminfo_kb(meminfo, "WindowsCommitLimit");
+        if (swap >= 0) put(&text, ", swap %.1f GiB", gib(swap));
+        if (commit >= 0) put(&text, ", Windows commit headroom %.1f of %.1f GiB",
+                             gib(meminfo_kb(meminfo, "WindowsCommitAvailable")), gib(commit));
+        put(&text, "\n");
     }
     return text.used;
 }
@@ -197,8 +203,10 @@ void sos_system_report_log(const char *port_version) {
     MEMORYSTATUSEX memory;
     memory.dwLength = sizeof(memory);
     if (GlobalMemoryStatusEx(&memory))
-        snprintf(meminfo, sizeof(meminfo), "MemTotal: %llu kB\nMemAvailable: %llu kB\nSwapTotal: 0 kB\n",
-                 (unsigned long long)(memory.ullTotalPhys / 1024), (unsigned long long)(memory.ullAvailPhys / 1024));
+        snprintf(meminfo, sizeof(meminfo), "MemTotal: %llu kB\nMemAvailable: %llu kB\n"
+                 "WindowsCommitLimit: %llu kB\nWindowsCommitAvailable: %llu kB\n",
+                 (unsigned long long)(memory.ullTotalPhys / 1024), (unsigned long long)(memory.ullAvailPhys / 1024),
+                 (unsigned long long)(memory.ullTotalPageFile / 1024), (unsigned long long)(memory.ullAvailPageFile / 1024));
     sos_system_report_format(report, sizeof(report), port_version, process_environment, NULL, meminfo[0] ? meminfo : NULL, kernel,
                              "x86_64");
 #else

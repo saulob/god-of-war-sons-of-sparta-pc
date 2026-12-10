@@ -137,6 +137,9 @@ static struct {
 
 enum { LineActive = 1, Requested = 2, MailboxStep = 4, TimeoutMs = 3000, RecentMs = 1000 };
 static const double scene_speed = 10.0, minimum_duration = 15.0;
+static atomic_uint skips_used;
+
+unsigned sos_skip_dialogue_uses(void) { return atomic_load(&skips_used); }
 static atomic_uint_fast64_t mailbox;
 static atomic_bool input_blocked;
 static atomic_uint input_focus;
@@ -301,15 +304,16 @@ static void invalidate_advance(void) {
     game.manual.invalidated = true;
 }
 
+static bool timeline_still_playing(const Playback *playback);
+
 static void check_acceleration(uint64_t now) {
     const Playback *playback = &game.acceleration.playback;
+    Handle mixer_graph;
     if (!game.acceleration.active) return;
     if (now >= game.acceleration.deadline) {
         restore_speed("timeout");
-    } else if (!playback_root_valid(playback) || !game.api.handle_valid(&playback->mixer) ||
-               !game.api.graph_playing(&playback->graph) ||
-               game.api.root_count(&playback->graph) != 1 ||
-               game.api.get_resolver(&playback->graph) != playback->director)
+    } else if (!playback_root_valid(playback) || !timeline_still_playing(playback) ||
+               !get_graph(playback->mixer, &mixer_graph) || !same_handle(mixer_graph, playback->graph))
         restore_speed("graph stopped or invalid");
     else if (game.api.get_speed(&playback->root) != scene_speed)
         restore_speed("speed changed by game");
@@ -448,6 +452,7 @@ static void advance_scene(Playback playback, uintptr_t controller, Line source, 
         printf("Cutscene Fast Forward: rejected (requested=10x, readback=%.3gx)\n", applied);
         return;
     }
+    atomic_fetch_add(&skips_used, 1u);
     *scene = (Acceleration){
         .playback = playback, .controller = controller, .conversation = source.conversation, .entry = source.entry,
         .deadline = now + TimeoutMs, .pending = 1, .original_speed = original,
@@ -652,6 +657,7 @@ static void complete_advance(const SosCheatContext *context, uint64_t now) {
         if (!manual.invalidated) printf("Skip Dialogue: request rejected (game ignored continue)\n");
         return;
     }
+    atomic_fetch_add(&skips_used, 1u);
     printf("Skip Dialogue: spoken line skipped (waitForContinue=%d)\n", manual.waited);
     if (manual.invalidated) return;
     if (manual.rejected) {

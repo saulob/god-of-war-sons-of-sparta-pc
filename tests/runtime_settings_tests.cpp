@@ -77,6 +77,7 @@ void TestDefaults() {
     Check(v.overlay_scale == 100 && v.overlay_corner == 1 && v.graphics_card.empty(), "overlay and card defaults");
     Check(v.window_mode_key == SDL_SCANCODE_F11, "F11 is the window mode key");
     Check(v.menu_key == SDL_SCANCODE_F10, "F10 is the Cheats menu key");
+    Check(v.online_menu_key == SDL_SCANCODE_F9 && v.online_chord == 0, "F9 and L3 + R3 open the online menu");
 }
 
 void TestDisplaySettings() {
@@ -276,12 +277,16 @@ void TestFrameCounter() {
     Check(Contains(overlay, "DcpSettings::Get().show_fps && frame_ms_avg > 0.0f"), "the counter follows show_fps");
     Check(Contains(overlay, "DcpSettings::Get().overlay_scale / 100.0f") && Contains(overlay, "DcpSettings::Get().overlay_corner"),
           "the counter follows scale and corner");
-    Check(Contains(overlay, "return initialized && (loading || background_total || cheat_open || DcpSettings::Get().show_fps || NoticeShown());"),
+    const size_t visible_at = overlay.find("bool Visible() {");
+    const std::string visible_body = visible_at == std::string::npos ? std::string() : overlay.substr(visible_at, 400);
+    Check(Contains(visible_body, "DcpSettings::Get().show_fps") && Contains(visible_body, "NoticeShown()"),
           "the overlay is visible while the counter is on");
     Check(Contains(overlay, "ImGui_ImplVulkan_Init(&info)") && Contains(overlay, "ImGui_ImplVulkan_RenderDrawData"),
           "the overlay draws through the ImGui Vulkan backend");
     const std::string presenter = Source("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp");
-    Check(Contains(presenter, "DcpOverlay::Init(instance,") && Contains(presenter, "if (overlay) {\n            DcpOverlay::Render("),
+    const size_t drawn_at = presenter.find("if (overlay) {");
+    Check(Contains(presenter, "DcpOverlay::Init(instance,") && drawn_at != std::string::npos &&
+              presenter.substr(drawn_at, 400).find("DcpOverlay::Render(") != std::string::npos,
           "the presenter initialises and renders the overlay");
     Check(Contains(Source("gpu/CMakeLists.txt"), "shim/dcp_overlay_generic.cpp"), "the overlay is built");
 }
@@ -315,6 +320,11 @@ void TestWindowSettings() {
     Check(menu.menu_key == SDL_SCANCODE_F8, "the Cheats menu key is rebindable");
     const DcpSettings::Values& invalid = ReadValues("hotkey_cheats_menu = nonsense\n");
     Check(invalid.menu_key == SDL_SCANCODE_F10, "an unknown Cheats menu key keeps F10");
+    const DcpSettings::Values& online = ReadValues("hotkey_online_menu = f7\ncontroller_online_menu = l1+r3\n");
+    Check(online.online_menu_key == SDL_SCANCODE_F7 && online.online_chord == 3, "the online menu shortcuts are rebindable");
+    const DcpSettings::Values& unknown = ReadValues("hotkey_online_menu = nonsense\ncontroller_online_menu = a+b\n");
+    Check(unknown.online_menu_key == SDL_SCANCODE_F9 && unknown.online_chord == 0,
+          "unknown online menu shortcuts keep F9 and L3 + R3");
     const std::string overlay = Source("gpu/shim/dcp_overlay_generic.cpp");
     Check(Contains(overlay, "sos::cheats::MenuCloseHint(KeyLabel(DcpSettings::Get().menu_key))") &&
               Contains(overlay, "event.key.scancode == DcpSettings::Get().menu_key"),

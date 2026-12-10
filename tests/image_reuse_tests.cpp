@@ -14,6 +14,7 @@
 
 #include "video_core/amdgpu/resource.h"
 #include "video_core/texture_cache/aliasing.h"
+#include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/page_ownership.h"
 
@@ -136,6 +137,13 @@ void CacheWiring() {
           "the replaced depth image is freed and the new one carries no clear mask");
     Check(Has(depth, "case BindingType::DepthTarget:") && Has(depth, "recreate |= !cache_image.info.props.is_depth;"),
           "a depth target over a cached color image recreates it");
+    Check(Has(depth, "recreate |= cache_image.info.props.is_depth && !(stencil_match && bpp_match);"),
+          "a depth target whose stencil presence differs from the cached depth image recreates it");
+    Check(!VideoCore::IsVulkanFormatCompatible(vk::Format::eD32SfloatS8Uint, vk::Format::eD32Sfloat) &&
+              !VideoCore::IsVulkanFormatCompatible(vk::Format::eD32Sfloat, vk::Format::eD32SfloatS8Uint) &&
+              !VideoCore::IsVulkanFormatCompatible(vk::Format::eD16UnormS8Uint, vk::Format::eD16Unorm) &&
+              !VideoCore::IsVulkanFormatCompatible(vk::Format::eD24UnormS8Uint, vk::Format::eD32SfloatS8Uint),
+          "a depth-only and a depth/stencil buffer at one address never share an image (no D32S8 view under a D32 pipeline)");
 
     const auto stencil = Between(cache, "void TextureCache::AssociateStencil(", "void TextureCache::RefreshImage");
     Check(Has(stencil, "AssociateDepth(depth_id, slot_images[depth_id].image_uid)"), "stencil memory is tied to its depth image by uid");
@@ -505,6 +513,40 @@ void LinearOwnershipCases() {
     }
 }
 
+// The capture loop of the PS5 reference (linearCaptureTests): each capture is written by the GPU over the memory of the
+// previous one, at the photo and the thumbnail size, with heap neighbours written in its boundary pages; the guest reads
+// the whole latest capture and every watch is released after each one.
+void RepeatedCaptureCases() {
+    for (const auto& size : {std::array<u32, 2>{1280, 720}, {256, 144}}) {
+        Ledger ledger;
+        std::vector<u8> memory;
+        bool whole = true, settled = true, released = true;
+        for (int capture = 0; capture < 4; ++capture) {
+            World w(ledger, kBase, size[0], size[1], size[0]);
+            if (!memory.empty()) w.guest = w.gpu = w.truth = memory;
+            w.value = static_cast<u8>(capture * 40);
+            const u8 pixels = w.Fresh();
+            if (capture % 2) w.CpuStore(w.region_begin, w.begin, w.Fresh());
+            w.GpuWriteAll(pixels);
+            if (capture % 2 == 0) w.CpuStore(w.end, w.region_end, w.Fresh());
+            w.Download();
+            for (VAddr a = w.begin; a < w.end && whole; ++a) {
+                if (w.IsTexel(a) && w.guest[w.At(a)] != pixels) whole = false;
+            }
+            w.Settle();
+            settled = settled && w.Consistent();
+            w.Untrack();
+            w.owner.TakeDirty();
+            released = released && ledger.Total() == 0 && !ledger.negative;
+            memory = w.guest;
+        }
+        const std::string name = std::to_string(size[0]) + "x" + std::to_string(size[1]);
+        Check(whole, "four " + name + " captures over the previous one: the guest reads each whole");
+        Check(settled, "four " + name + " captures: heap neighbours in the boundary pages keep their CPU data");
+        Check(released, "four " + name + " captures: every watch is released after each");
+    }
+}
+
 void SharedPageCases() {
     {
         Ledger ledger;
@@ -796,6 +838,7 @@ int main() {
     CacheWiring();
     FenceOrdering();
     LinearOwnershipCases();
+    RepeatedCaptureCases();
     SharedPageCases();
     WatcherBalanceCases();
     LinearRectCases();

@@ -11,6 +11,7 @@
 #include "dcp_startup_watch.h"
 #include "dcp_toggles.h"
 #include <cstdio>
+#include <optional>
 #include <boost/preprocessor/stringize.hpp>
 
 #include "common/assert.h"
@@ -98,6 +99,7 @@ void Liverpool::ProcessCommands() {
             command_queue.pop();
             --num_commands;
         }
+        DcpFaultWatch::NoteCommandTaken(); // DEBUG_SAULO: SOS-8RNBA6
         // dcp: commands touch the caches and record: the draw recording thread must be done first,
         // including for commands queued after any earlier check.
         if (rasterizer) {
@@ -248,6 +250,21 @@ bool PipelinedOpcode(PM4ItOpcode opcode) {
     default:
         return false;
     }
+}
+
+// DEBUG_SAULO: SOS-76NZYH frame stall report (gpu/shim/common/fault_watch.h).
+void NoteQueueWait(std::optional<DcpFaultWatch::QueueWaitScope>& noted, const PM4CmdWaitRegMem& wait,
+                   std::span<const u32> regs, DcpFaultWatch::QueueKind kind, u32 queue, bool flip_label) {
+    const bool memory = wait.mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory;
+    const u32 value = memory ? *wait.Address() : regs[wait.Reg()];
+    if (noted) {
+        noted->Saw(value);
+        return;
+    }
+    noted.emplace(kind,
+                  DcpFaultWatch::QueueWaitInfo{queue, memory ? wait.Address<u64>() : wait.Reg(), memory, flip_label,
+                                               wait.ref, wait.mask, static_cast<u32>(wait.function.Value())},
+                  value);
 }
 } // namespace
 
@@ -1270,10 +1287,15 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 // there are no other submits to yield to we can sleep the thread
                 // instead and allow other tasks to run.
                 const u64* wait_addr = wait_reg_mem->Address<u64*>();
+                std::optional<DcpFaultWatch::QueueWaitScope> noted;
                 if (vo_port->IsVoLabel(wait_addr) &&
                     num_submits == mapped_queues[GfxQueueId].submits.size()) {
                     if (rasterizer) {
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+                    }
+                    if (!wait_reg_mem->Test(regs.reg_array)) {
+                        NoteQueueWait(noted, *wait_reg_mem, regs.reg_array, DcpFaultWatch::GraphicsQueue,
+                                      GfxQueueId, true);
                     }
                     vo_port->WaitVoLabel([&] { return wait_reg_mem->Test(regs.reg_array); });
                     break;
@@ -1290,6 +1312,8 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 // Else the value may come from a fence that thread has yet to write: let it
                 // catch up before yielding to other queues.
                 while (!wait_reg_mem->Test(regs.reg_array)) {
+                    NoteQueueWait(noted, *wait_reg_mem, regs.reg_array, DcpFaultWatch::GraphicsQueue,
+                                  GfxQueueId, vo_port->IsVoLabel(wait_addr));
                     if (rasterizer && !rasterizer->DrawPipeIdle()) {
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
                         continue;
@@ -1685,7 +1709,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         case PM4ItOpcode::WaitRegMem: {
             const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
+            std::optional<DcpFaultWatch::QueueWaitScope> noted;
             while (!wait_reg_mem->Test(regs.reg_array)) {
+                NoteQueueWait(noted, *wait_reg_mem, regs.reg_array, DcpFaultWatch::ComputeQueue, vqid + 1, false);
                 YIELD_ASC(vqid);
             }
             break;

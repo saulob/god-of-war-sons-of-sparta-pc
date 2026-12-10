@@ -39,7 +39,7 @@ inline constexpr ToggleInfo kToggles[] = {
     {Toggle::SuperArmor, "cheat_super_armor", "Super Armor",
      "Take damage normally without knockback, hit stun or knockdown"},
     {Toggle::InfiniteSpirit, "cheat_infinite_spirit", "Infinite Spartan Spirit", "Keeps the player's Spartan Spirit full"},
-    {Toggle::InfiniteMagic, "cheat_infinite_magic", "Infinite Magic", "Keeps the player's magic full"},
+    {Toggle::InfiniteMagic, "cheat_infinite_magic", "Infinite Magic", "Prevents the player's magic from draining"},
     {Toggle::PassThroughGates, "cheat_pass_through_gates", "Pass Through Gates",
      "Pass through closed gates and supported barriers without disabling normal world collisions"},
 };
@@ -91,6 +91,7 @@ inline constexpr char kBusy[] = "Busy";
 inline constexpr char kFailed[] = "Failed";
 inline constexpr char kPending[] = "Pending";
 
+inline constexpr char kOnlineLockoutText[] = "Cheats are disabled while Online Play is enabled";
 inline constexpr char kLauncherHelp[] =
     "Defaults for the next game. Press F10 while playing to change them for that session only; those changes are not saved.";
 inline constexpr char kActionsHelp[] = "Add 1000 Blood Orbs and Add 10 Upgrade Materials are in the F10 menu, while playing.";
@@ -287,8 +288,6 @@ constexpr Meter HeldSpirit(bool on, bool player, float max, Meter in) {
     return {max, in.delta < 0.0f || in.delta != in.delta ? 0.0f : in.delta};
 }
 
-// Infinite Magic: the value OffsetMana stores becomes the maximum, so a cost takes nothing and a gain leaves it full.
-constexpr float HeldMana(bool on, bool player, float max, float stored) { return on && player ? max : stored; }
 
 // Damage Multiplier: only a hit the player deals to something that is not a player, with a finite nonzero damage the
 // game lets modifiers change, is multiplied; the product must be finite too.

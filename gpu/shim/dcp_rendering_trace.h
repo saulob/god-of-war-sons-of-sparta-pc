@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 namespace DcpRendering {
 
@@ -71,8 +72,7 @@ public:
 
     constexpr explicit Tracker(Print print_ = nullptr) : print{print_} {}
 
-    // Just before vkCmdBeginRendering. The first pass with an unbound color attachment is logged once, so a log shows
-    // whether the game reaches that shape even when nothing crashes.
+    // Log which backend records the first pass with an unbound color attachment.
     void Begin(const Shape& shape, std::uint32_t thread, const Details& details = {},
                bool legacy = false) noexcept {
         packed.store(Pack(shape), std::memory_order_relaxed);
@@ -88,10 +88,13 @@ public:
         count.fetch_add(1, std::memory_order_relaxed);
         in_driver.store(true, std::memory_order_release);
         if (shape.unbound_colors && !logged_unbound.exchange(true, std::memory_order_relaxed)) {
-            char line[200];
+            char line[256];
             int used = std::snprintf(line, sizeof(line), "Runtime: first rendering pass with an unbound color attachment: ");
             if (used > 0 && std::size_t(used) < sizeof(line)) {
                 FormatShape(line + used, sizeof(line) - std::size_t(used), shape);
+                const auto end = std::strlen(line);
+                std::snprintf(line + end, sizeof(line) - end, " backend=%s",
+                              legacy ? "classic_render_pass" : "dynamic_rendering");
             }
             Emit(line);
         }

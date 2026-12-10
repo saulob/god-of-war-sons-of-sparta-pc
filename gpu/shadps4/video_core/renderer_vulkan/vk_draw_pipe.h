@@ -24,6 +24,7 @@
 #include <x86intrin.h>
 
 #include "common/assert.h"
+#include "common/fault_watch.h"
 #include "common/thread.h"
 #include "common/types.h"
 
@@ -108,6 +109,7 @@ public:
             return;
         }
         ++drains;
+        DcpFaultWatch::DrainScope noted; // DEBUG_SAULO: SOS-8RNBA6
         const u32 slot = reason < NumReasons ? reason : ReasonRasterizer;
         ++drains_by_reason[slot];
         const u64 start = __rdtsc();

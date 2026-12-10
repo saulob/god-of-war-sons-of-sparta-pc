@@ -15,6 +15,11 @@ extern "C" {
 /* Row states the menu shows (sos::cheats::RowState). */
 enum { SOS_CHEAT_UNAVAILABLE, SOS_CHEAT_OFF, SOS_CHEAT_ON, SOS_CHEAT_PENDING, SOS_CHEAT_FAILED };
 
+/* The effective Online Play setting: on locks every cheat Off for the whole process. Called before
+ * runtime_cheats_start and before the native hooks are prepared. */
+void runtime_cheats_set_online(int online);
+int runtime_cheats_online_locked(void);
+
 typedef struct {
     uint8_t has_value, value;
 } SosNullableBool;
@@ -96,6 +101,14 @@ void runtime_cheats_frame(void);
 int runtime_cheats_used(void);
 /* 1 when any cheat's hooks were recognised on this build. */
 int runtime_cheats_available(void);
+
+/* Every gameplay cheat turned On and every item action that added something, from any thread; the sink must not block. */
+enum { SOS_CHEAT_ACTIVITY_ENABLED, SOS_CHEAT_ACTIVITY_ITEM };
+void runtime_cheats_set_activity_sink(void (*sink)(int kind));
+/* 1 while any gameplay cheat or multiplier takes effect now. */
+int runtime_cheats_gameplay_active(void);
+/* 1 when the settings file this session started from turns any gameplay cheat On. */
+int runtime_cheats_configured(void);
 
 #ifdef __cplusplus
 }
