@@ -9,13 +9,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_evidence as evidence
 from cheat_sites import Build, decode, fnv1a, sweep
-from prompt_assets_check import object_name, parse
+from prompt_assets_check import components_of, named_scripts, object_name, parse
 from ps4_module import nid, read_module
 
 
 GAME = "Assembly-CSharp.dll"
 DIALOGUE = "Assembly-CSharp-firstpass.dll"
 UNITY = "UnityEngine.CoreModule.dll"
+TIMELINE = "Unity.Timeline.dll"
 PIXEL = "PixelCrushers.DialogueSystem."
 METHODS = {
     "Initialize": (PIXEL + "ConversationController", "Initialize", DIALOGUE),
@@ -36,7 +37,7 @@ METHODS = {
     "ConversationMixer": (PIXEL + "ConversationMixerBehaviour", "ProcessFrame", DIALOGUE),
     "ContinueMixer": (PIXEL + "ContinueConversationMixerBehaviour", "ProcessFrame", DIALOGUE),
     "GraphStop": (PIXEL + "ContinueConversationMixerBehaviour", "OnGraphStop", DIALOGUE),
-    "TimelineEvaluate": ("UnityEngine.Timeline.TimelinePlayable", "Evaluate", "Unity.Timeline.dll"),
+    "TimelineEvaluate": ("UnityEngine.Timeline.TimelinePlayable", "Evaluate", TIMELINE),
 }
 METHODS["BeforeContinue"] = METHODS["AfterBroadcast"] = METHODS["ContinueMixer"]
 METHODS["UpdateReturn"] = METHODS["Update"]
@@ -53,6 +54,11 @@ SCRIPTED = (
     ("<TeleportToPosition>d__201", "MoveNext", GAME),
     ("<StartSavedConversation>d__6", "MoveNext", DIALOGUE),
 )
+
+
+REAL_TIME_TYPES = ("ApplyForceToEntity", "PropScripts.EventModuleInvoker", "EventModules.EventModule_RunCoroutineModule",
+                   "EventModules.PlayerSpecific.EventModule_DoCineMovement", "EventModules.EventModule_ModuleList",
+                   "ActionSystem.ModuleInvoker.ModuleInvokerClip", "ActionSystem.SceneTransform.TeleporterClip")
 
 
 def require(condition, message):
@@ -146,6 +152,106 @@ def check_intro_tracks(version):
         asset_data.close()
         db.close()
 
+
+def track_clips(data, start):
+    """(muted, child tracks, [(start, duration, asset, display name)]) of a serialized TrackAsset."""
+    def u32(at):
+        return struct.unpack_from("<I", data, at)[0]
+
+    def text_end(at):
+        return at + 4 + (u32(at) + 3 & ~3)
+
+    at = text_end(start + 28)
+    muted, at = u32(at + 20), at + 52
+    children = [struct.unpack_from("<iq", data, at + 4 + 12 * i)[1] for i in range(u32(at))]
+    at += 4 + 12 * len(children)
+    clips, at, count = [], at + 4, u32(at)
+    for _ in range(count):
+        begin, _, file, asset, duration = struct.unpack_from("<ddiqd", data, at + 4)
+        at += 92
+        for _ in range(2):
+            at += 4 + 28 * u32(at) + 12
+        at += 8
+        names, at = u32(at), at + 4
+        for _ in range(names):
+            at = text_end(at)
+        at += 40
+        clips.append((begin, duration, asset if file == 0 else None, data[at + 4:at + 4 + u32(at)].decode()))
+        at = text_end(at)
+    return muted, children, clips
+
+
+def script_names(version):
+    media = evidence.game_file(version, "Media/globalgamemanagers.assets").parent
+    return {key: name for name, keys in named_scripts(media).items() for key in keys}
+
+
+def check_port3_launch(version):
+    """The regression table is the shipped timeline, and what it switches on is what the game's scene holds."""
+    paths = [evidence.game_file(version, f"Media/{name}") for name in ("level28", "sharedassets28.assets", "globalgamemanagers.assets")]
+    if None in paths:
+        evidence.report("content", version, evidence.NOT_INSTALLED, "Port_Chunk_9 scene or timeline unavailable")
+        return
+    header = (evidence.SOURCE_ROOT / "tests" / "skip_dialogue_timeline.h").read_text(encoding="utf-8")
+    rows = [(float(start), float(length), kind, name) for start, length, kind, name in
+            re.findall(r'X\(\s*([\d.]+),\s*([\d.]+),\s*(\w+),\s*"([^"]*)"\)', header)]
+    expected_continues = [float(v) for v in re.findall(r"X\(([\d.]+)\)", header)]
+    scripts = script_names(version)
+    scene, scene_objects = parse(paths[0])
+    data, objects = parse(paths[1])
+    try:
+        def script(source, table, key):
+            at, _, cls = table[key]
+            return scripts.get(struct.unpack_from("<q", source, at + 20)[0]) if cls == 114 else None
+
+        timelines = [key for key, (at, size, cls) in objects.items() if cls == 114 and
+                     object_name(data, at, size, cls) == "CINE_Act2_Port3_s040" and script(data, objects, key) == "TimelineAsset"]
+        require(len(timelines) == 1, "Port3 s040: timeline asset")
+        at = objects[timelines[0]][0]
+        at += 32 + (struct.unpack_from("<I", data, at + 28)[0] + 3 & ~3) + 4
+        pending = [struct.unpack_from("<iq", data, at + 4 + 12 * i)[1] for i in range(struct.unpack_from("<I", data, at)[0])]
+        found, continues, last = [], [], 0
+        while pending:
+            muted, children, clips = track_clips(data, objects[pending[0]][0])
+            pending[:1] = [] if muted else children
+            for start, length, asset, name in [] if muted else clips:
+                last = max(last, start + length)
+                if asset not in objects:
+                    continue
+                offset, size, _ = objects[asset]
+                kind = script(data, objects, asset)
+                if kind == "ContinueConversationClip":
+                    continues.append(round(start, 3))
+                elif kind == "TeleporterClip":
+                    found.append((round(start, 3), round(length, 3), "Teleporter", name))
+                elif kind == "ModuleInvokerClip":
+                    module = re.search(rb"EventModule_(\w+)", data[offset + 28:offset + size])[1].decode()
+                    if module == "SetGameObjectActive":
+                        module = "Activate" if struct.unpack_from("<i", data, offset + size - 4)[0] else "Deactivate"
+                    found.append((round(start, 3), round(length, 3), module, name))
+        require(found == [(a, b, "Activate" if k in ("ActivateForce", "ActivateCoroutine") else k, n) for a, b, k, n in rows],
+                "Port3 s040: gameplay clips differ from tests/skip_dialogue_timeline.h")
+        require(sorted(continues) == expected_continues, "Port3 s040: Continue clips")
+        require(f"DURATION {last:.3f}" in header, f"Port3 s040: duration {last:.3f}")
+
+        def holders(name):
+            text = struct.pack("<I", len(name)) + name.encode()
+            return [key for key, (at, size, cls) in scene_objects.items() if cls == 1 and text in scene[at:at + size]]
+
+        def components(name):
+            return [(script(scene, scene_objects, part), scene[scene_objects[part][0]:sum(scene_objects[part][:2])])
+                    for key in holders(name) for part in components_of(scene, scene_objects, key)]
+        require(any(kind == "ApplyForceToEntity" for kind, _ in components("StartLauncher")), "StartLauncher applies the force")
+        require(any(kind == "EventModuleInvoker" and b"EventModule_RunCoroutineModule" in body
+                    for kind, body in components("YK/YD_Move")), "YK/YD_Move runs a coroutine module")
+        evidence.report("content", version, evidence.AVAILABLE,
+                        f"Port3 s040: {len(found)} gameplay clips, {len(continues)} Continue clips, {last:.3f}s, "
+                        "StartLauncher applies a force, YK/YD_Move runs a coroutine")
+    finally:
+        scene.close()
+        data.close()
+
+
 def check_layout(build):
     fields = (
         (PIXEL + "ConversationController", DIALOGUE, {"m_view": 0x18, "<isActive>k__BackingField": 0x28}),
@@ -157,18 +263,60 @@ def check_layout(build):
         (PIXEL + "ContinueConversationBehaviour", DIALOGUE, {"operation": 0x10}),
         ("UnityEngine.Playables.PlayableHandle", UNITY, {"m_Handle": 0x10, "m_Version": 0x18}),
         ("UnityEngine.Playables.PlayableGraph", UNITY, {"m_Handle": 0x10, "m_Version": 0x18}),
-        ("UnityEngine.Timeline.TimelinePlayable", "Unity.Timeline.dll", {"m_IntervalTree": 0x10}),
-        ("UnityEngine.Timeline.RuntimeClip", "Unity.Timeline.dll", {"m_Playable": 0x20, "m_ParentMixer": 0x30}),
+        ("UnityEngine.Timeline.TimelinePlayable", TIMELINE, {"m_IntervalTree": 0x10}),
+        ("UnityEngine.Timeline.RuntimeClip", TIMELINE, {"m_Clip": 0x18, "m_Playable": 0x20, "m_ParentMixer": 0x30}),
+        ("UnityEngine.Timeline.TimelineClip", TIMELINE, {"m_Start": 0x18, "m_Asset": 0x28, "m_Duration": 0x30}),
+        ("ActionSystem.ModuleInvoker.ModuleInvokerClip", GAME, {"EventModule": 0x18, "OptionalOverrideTarget": 0x20}),
+        ("ActionSystem.ModuleInvoker.ModuleInvokerBehaviour", GAME, {"TargetGameObject": 0x20, "OwnerGameObject": 0x28}),
+        ("EventModules.EventModule_SetGameObjectActive", GAME, {"isActive": 0x10}),
+        ("EventModules.EventModule_ModuleList", GAME, {"modules": 0x10}),
+        ("PropScripts.EventModuleInvoker", GAME, {"eventModules": 0x20, "invokeOnEnable": 0x38}),
         ("Subsystems.MenuSubsystem", GAME, {"openMenus": 0x20}),
     )
     for owner, assembly, expected in fields:
         for name, offset in expected.items():
             require(build.field(owner, name, assembly) == offset, f"{owner}.{name}: object layout")
+    index = build.index
+    for owner, expected in (("Entry", ["intervalStart", "intervalEnd", "item"]),
+                            ("UnityEngine.Timeline.IntervalTree`1", ["m_Entries", "m_Nodes", "<dirty>k__BackingField"])):
+        kind, = index.type_indices(owner, TIMELINE)
+        first, count = index.types[kind][8], index.types[kind][18]
+        names = [index.meta.string(index.fields[first + k][0]) for k in range(count)]
+        require([name for name in names if not name.startswith("k")] == expected, f"{owner}: generic field order")
+    for name in REAL_TIME_TYPES:
+        require(len(list(index.type_indices(name, GAME))) == 1, f"{name}: type name")
+
+
+def check_internal_calls(version):
+    """Every internal call Fast Forward asks for by name is one the game's own code asks for."""
+    source = (evidence.SOURCE_ROOT / "src" / "sos_skip_dialogue.c").read_text(encoding="utf-8")
+    macros = {name: "UnityEngine.Playables." + value for name, value in
+              re.findall(r'#define (\w+) "UnityEngine\.Playables\.(\w+)"', source)}
+    calls = re.findall(r'(?:RESOLVE\(\w+, |GAME_CALL\(resolve, )((?:"[^"]*"|\w+|\s)+)\)', source)
+    names = ["".join(macros[word] if word in macros else word[1:-1] for word in re.findall(r'"[^"]*"|\w+', call))
+             for call in calls if call != "name"]
+    image = Path(evidence.boot_image(version)[0]).read_bytes()
+    require(len(names) >= 19, "internal calls listed in the source")
+    for name in names:
+        require(b"\0" + name.encode() + b"\0" in image, f"{name}: not an internal call of this build")
+
+
+def check_class_getters(build, module):
+    """The class fields the pacing reads are the ones the build's own il2cpp_class_get_* return."""
+    for name, field in (("il2cpp_class_get_name", 0x10), ("il2cpp_class_get_namespace", 0x18), ("il2cpp_class_get_parent", 0x58)):
+        export = next(s for s in module["symbols"] if s["name"].split("#")[0] == nid(name))
+        at = build.module_base() + export["value"]
+        for _ in range(3):
+            if build.read(at, 1) != b"\xe9":
+                break
+            at = relative_target(build, at, 0xE9)
+        require(bytes((0x48, 0x8b, 0x47, field)) in build.read(at, 32), f"{name}: class layout")
 
 
 def check_build(version, text):
     build = Build(version)
     check_layout(build)
+    check_internal_calls(version)
     module_path = evidence.game_file(version, "Media/Modules/Il2cppUserAssemblies.prx")
     module = read_module(module_path) if module_path else None
     code_segment = next(s for s in module["ph"] if s["type"] == 1 and s["flags"] == 5) if module else None
@@ -237,6 +385,7 @@ def check_build(version, text):
         export = next(s for s in module["symbols"] if s["name"].split("#")[0] == nid("il2cpp_resolve_icall"))
         resolver = relative_target(build, build.module_base() + export["value"], 0xE9)
         require(f".resolve = CODE({resolver:#x}," in text, "internal-call resolver target")
+        check_class_getters(build, module)
     print(f"  {evidence.key_of(version)}: {len(rows)} instruction ranges checked against IL2CPP and boot"
           + (" and PRX" if module else ""), flush=True)
 
@@ -254,6 +403,7 @@ def main():
         if boot and evidence.game_file(version, "Media/Metadata/global-metadata.dat"):
             check_build(version, profile(source, version))
         check_intro_tracks(version)
+        check_port3_launch(version)
     return subprocess.run([sys.argv[1], *paths], check=False).returncode
 
 

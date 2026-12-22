@@ -9,6 +9,7 @@
 #include "sos_guest_call.h"
 #include "sos_reveal_full_map.h"
 #include "sos_skip_intro.h"
+#include "skip_dialogue_timeline.h"
 #ifdef PAD_DRIVER
 #include "pad_driver.h"
 #endif
@@ -56,8 +57,160 @@ static void write_object(void *object, size_t offset, const void *bytes, size_t 
 }
 #define SET(object, offset, value) do { __typeof__(value) data = (value); write_object(object, offset, &data, sizeof(data)); } while (0)
 
+/* The game's timeline objects: what TimelinePlayable, its clips, their modules and the objects they switch on look like. */
+typedef enum {
+    ToggleFlagTrueByObject, PerformAction, RemoveEffect, ApplyEffect, DestroySelf, Screenshake, ControllerHaptics, Teleporter,
+    Activate, ActivateForce, ActivateCoroutine, ActivateNested, ActivateIdleInvoker, Deactivate, DeactivateForce, Force,
+    CineMovement, OverrideForce, DefaultForce, OwnerForce, KindCount
+} ClipKind;
+
+typedef struct {
+    double start, duration;
+    ClipKind kind;
+    const char *name;
+} EventClip;
+
+typedef struct {
+    uintptr_t word[12];
+} Object;
+
+typedef struct {
+    Object clip, runtime, asset, module, behaviour;
+} ClipObjects;
+
+enum { MaxClips = MaxGameplayClips + 1, ClipHandle = 0x1000, OverrideName = 77 };
+static struct { uintptr_t header[3], length, items[MaxClips * TreeEntrySize / sizeof(uintptr_t)]; } entries;
+static struct { uintptr_t header[3], length, items[2]; } coroutine_modules, nested_modules, plain_modules;
+static ClipObjects clip_objects[MaxClips];
+static Object timeline_object, tree_object, entry_list;
+static Object plain_target, force_target, coroutine_target, nested_target, idle_target;
+static Object force_component, coroutine_component, nested_component, idle_component, plain_component;
+static Object coroutine_module, plain_module, list_module;
+static unsigned clip_count;
+static bool timeline_unreadable;
+
+static uintptr_t class_of(const char *space, const char *name, uintptr_t parent) {
+    static Object classes[40];
+    static unsigned used;
+    for (unsigned i = 0; i < used; ++i)
+        if (!strcmp((const char *)pointer_field((uintptr_t)&classes[i], ClassName), name)) return (uintptr_t)&classes[i];
+    CHECK(used < sizeof(classes) / sizeof(*classes));
+    Object *type = &classes[used++];
+    SET(type, ClassName, (uintptr_t)name);
+    SET(type, ClassNamespace, (uintptr_t)space);
+    SET(type, ClassParent, parent);
+    return (uintptr_t)type;
+}
+
+static void make_object(Object *object, const char *space, const char *name) {
+    *object = (Object){{class_of(space, name, 0), 0, 1}};
+}
+
+static void make_target(Object *object, Object *component) {
+    make_object(object, "UnityEngine", "GameObject");
+    object->word[4] = (uintptr_t)component;
+}
+
+static void make_invoker(Object *component, void *modules, bool on_enable) {
+    make_object(component, "PropScripts", "EventModuleInvoker");
+    SET(component, EnableInvokerModules, (uintptr_t)modules);
+    SET(component, EnableInvokerOnEnable, (uint8_t)on_enable);
+}
+
+static void make_clip(unsigned index, EventClip event) {
+    static const char *const modules[KindCount] = {
+        [ToggleFlagTrueByObject] = "EventModule_ToggleFlagTrueByObject", [PerformAction] = "EventModule_PerformAction",
+        [RemoveEffect] = "EventModule_RemoveEffect", [ApplyEffect] = "EventModule_ApplyEffect",
+        [DestroySelf] = "EventModule_DestroySelf", [Screenshake] = "EventModule_Screenshake",
+        [ControllerHaptics] = "EventModule_ControllerHaptics", [CineMovement] = "EventModule_DoCineMovement",
+    };
+    ClipObjects *o = &clip_objects[index];
+    make_object(&o->clip, "UnityEngine.Timeline", "TimelineClip");
+    SET(&o->clip, ClipStart, event.start);
+    SET(&o->clip, ClipDuration, event.duration);
+    SET(&o->clip, ClipAsset, (uintptr_t)&o->asset);
+    make_object(&o->asset, "ActionSystem.ModuleInvoker", event.kind == Teleporter ? "TeleporterClip" : "ModuleInvokerClip");
+    SET(&o->asset, InvokerModule, (uintptr_t)&o->module);
+    SET(&o->asset, InvokerOverrideName, (int32_t)0);
+    make_object(&o->behaviour, "ActionSystem.ModuleInvoker", "ModuleInvokerBehaviour");
+    Object *target = &plain_target;
+    if (event.kind == Force) make_object(&o->module, "EventModules.PhysicsEventModules", "EventModule_ApplyForceAsJump");
+    else if (modules[event.kind]) make_object(&o->module, "EventModules", modules[event.kind]);
+    else {
+        make_object(&o->module, "EventModules", "EventModule_SetGameObjectActive");
+        SET(&o->module, ModuleActivates, (uint8_t)(event.kind != Deactivate && event.kind != DeactivateForce));
+        if (event.kind == ActivateForce || event.kind == DeactivateForce) target = &force_target;
+        if (event.kind == ActivateCoroutine) target = &coroutine_target;
+        if (event.kind == ActivateNested) target = &nested_target;
+        if (event.kind == ActivateIdleInvoker) target = &idle_target;
+        if (event.kind == OverrideForce) SET(&o->asset, InvokerOverrideName, (int32_t)OverrideName);
+        if (event.kind == DefaultForce) SET(&o->asset, InvokerOverrideDefault, (uintptr_t)&force_target);
+        if (event.kind == OwnerForce) target = NULL;
+    }
+    SET(&o->behaviour, BehaviourTarget, (uintptr_t)target);
+    SET(&o->behaviour, BehaviourOwner, (uintptr_t)(event.kind == OwnerForce ? &force_target : &plain_target));
+    *(&o->runtime) = (Object){{class_of("UnityEngine.Timeline", "RuntimeClip",
+                                      class_of("UnityEngine.Timeline", "RuntimeClipBase", 0))}};
+    SET(&o->runtime, RuntimeClipSource, (uintptr_t)&o->clip);
+    SET(&o->runtime, RuntimeClipPlayable, ((Handle){ClipHandle + index, 1, 0}));
+    SET(&entries, ArrayItems + index * TreeEntrySize + TreeEntryItem, (uintptr_t)&o->runtime);
+}
+
+static void make_timeline(const EventClip *events, unsigned count) {
+    clip_count = count;
+    timeline_unreadable = false;
+    make_object(&plain_module, "EventModules", "EventModule_UnityEvent");
+    make_object(&coroutine_module, "EventModules", "EventModule_RunCoroutineModule");
+    make_object(&list_module, "EventModules", "EventModule_ModuleList");
+    plain_modules.length = coroutine_modules.length = nested_modules.length = 2;
+    plain_modules.items[0] = coroutine_modules.items[0] = nested_modules.items[0] = (uintptr_t)&plain_module;
+    coroutine_modules.items[1] = (uintptr_t)&coroutine_module;
+    nested_modules.items[1] = (uintptr_t)&list_module;
+    SET(&list_module, ModuleListItems, (uintptr_t)&coroutine_modules);
+    make_object(&force_component, "", "ApplyForceToEntity");
+    make_invoker(&plain_component, &plain_modules, true);
+    make_invoker(&coroutine_component, &coroutine_modules, true);
+    make_invoker(&nested_component, &nested_modules, true);
+    make_invoker(&idle_component, &coroutine_modules, false);
+    make_target(&plain_target, &plain_component);
+    make_target(&force_target, &force_component);
+    make_target(&coroutine_target, &coroutine_component);
+    make_target(&nested_target, &nested_component);
+    make_target(&idle_target, &idle_component);
+    make_object(&timeline_object, "UnityEngine.Timeline", "TimelinePlayable");
+    make_object(&tree_object, "UnityEngine.Timeline", "IntervalTree`1");
+    make_object(&entry_list, "System.Collections.Generic", "List`1");
+    SET(&timeline_object, TimelineTree, (uintptr_t)&tree_object);
+    SET(&tree_object, TreeEntries, (uintptr_t)&entry_list);
+    SET(&entry_list, ListItems, (uintptr_t)&entries);
+    SET(&entry_list, ListSize, (int32_t)count);
+    entries.length = MaxClips;
+    for (unsigned i = 0; i < count; ++i) make_clip(i, events[i]);
+}
+
+static bool clip_handle(const Handle *handle) {
+    return handle->version == 1 && handle->pointer >= ClipHandle && handle->pointer < ClipHandle + clip_count;
+}
+static uintptr_t ABI get_script(const Handle *handle) {
+    if (clip_handle(handle)) return (uintptr_t)&clip_objects[handle->pointer - ClipHandle].behaviour;
+    CHECK(same_handle(*handle, root));
+    return timeline_unreadable ? 0 : (uintptr_t)&timeline_object;
+}
+static uintptr_t ABI get_reference(uintptr_t value, const int32_t *name, bool *valid) {
+    CHECK(value == (uintptr_t)director);
+    *valid = *name == OverrideName;
+    return *valid ? (uintptr_t)&force_target : 0;
+}
+static int ABI component_count(uintptr_t object) { return ((const Object *)object)->word[4] ? 2 : 1; }
+static uintptr_t ABI component_at(uintptr_t object, int index) {
+    static Object transform;
+    make_object(&transform, "UnityEngine", "Transform");
+    CHECK(index >= 0 && index < component_count(object));
+    return index ? ((const Object *)object)->word[4] : (uintptr_t)&transform;
+}
+
 static bool ABI handle_valid(const Handle *handle) {
-    return (root_alive && same_handle(*handle, root)) || same_handle(*handle, origin) ||
+    return clip_handle(handle) || (root_alive && same_handle(*handle, root)) || same_handle(*handle, origin) ||
            (mixer_alive && same_handle(*handle, mixer));
 }
 static bool ABI graph_valid(const Handle *handle) { return graph_alive && same_handle(*handle, graph); }
@@ -149,7 +302,9 @@ static void setup(void) {
     game.menu_open = false;
     game.api = (Playables){GUEST_FN(handle_valid), GUEST_FN(get_graph_mock), GUEST_FN(graph_valid), GUEST_FN(graph_playing),
         GUEST_FN(root_count), GUEST_FN(get_root), GUEST_FN(resolver), GUEST_FN(get_speed), GUEST_FN(set_speed),
-        GUEST_FN(get_duration), GUEST_FN(director_graph), GUEST_FN(get_time), GUEST_FN(get_director_time)};
+        GUEST_FN(get_duration), GUEST_FN(director_graph), GUEST_FN(get_time), GUEST_FN(get_director_time),
+        GUEST_FN(get_script), GUEST_FN(get_reference), GUEST_FN(component_count), GUEST_FN(component_at), 0, 0};
+    make_timeline(NULL, 0);
     game_thread = true;
     input.source = 0;
     input.released = input.sampled = false;
@@ -623,6 +778,252 @@ static void test_intro_replay(void) {
     CHECK(!game.observed.mixer_object && speed == 1);
 }
 
+/* One run of a timeline frame by frame: the hooks see each frame as in the game, the clips are sampled at one instant, and the
+ * launcher's force and the scripted walk advance with the frame time, not with the timeline. */
+typedef struct {
+    double frame, start, stop_at;
+    const EventClip *events;
+    unsigned event_count;
+    const double *presses;
+    unsigned press_count;
+    void (*interrupt)(void);
+} Scenario;
+
+typedef struct {
+    unsigned order[2 * MaxClips], played, times[MaxClips];
+    unsigned delivered, consumed, clicks, original_frames;
+    double force_seconds, walk_seconds, walk_before_fight, fastest, elapsed;
+    bool interrupted;
+} Run;
+
+static void evaluate_timeline(void) {
+    on_timeline_evaluate(&(SosCheatContext){.rsi = root.pointer, .rdx = root.version}, NULL);
+}
+
+static Run play(const Scenario *scenario) {
+    static const double continues[] = {
+#define X(start) start,
+        PORT3_S040_CONTINUES(X)
+#undef X
+    };
+    Run run = {0};
+    bool inside[MaxClips] = {false}, force = false, walking = false;
+    unsigned pressed = 0;
+    MixerFixture mixer_state = {0};
+    setup();
+    make_timeline(scenario->events, scenario->event_count);
+    duration = PORT3_S040_DURATION;
+    speed = 1;
+    playhead = scenario->start;
+    while (playhead < duration && run.elapsed < 60) {
+        if (scenario->stop_at && playhead >= scenario->stop_at) {
+            scenario->interrupt();
+            run.interrupted = true;
+            break;
+        }
+        if (pressed < scenario->press_count && playhead >= scenario->presses[pressed]) {
+            ++pressed;
+            press();
+        }
+        on_tick(NULL, NULL);
+        run.elapsed += scenario->frame;
+        if (force) run.force_seconds += scenario->frame;
+        if (walking) run.walk_seconds += scenario->frame;
+        if (speed == 1) ++run.original_frames;
+        if (speed > run.fastest) run.fastest = speed;
+        playhead += speed * scenario->frame;
+        evaluate_timeline();
+        for (unsigned i = 0; i < scenario->event_count; ++i) {
+            const EventClip *event = &scenario->events[i];
+            const bool now = playhead >= event->start && playhead < event->start + event->duration;
+            if (now && !inside[i]) {
+                run.order[run.played++] = i;
+                ++run.times[i];
+                if (event->kind == ActivateForce) force = true;
+                if (event->kind == Deactivate) force = false;
+                if (event->kind == ActivateCoroutine) walking = true;
+                if (!strcmp(event->name, "StartFight")) run.walk_before_fight = run.walk_seconds;
+            }
+            inside[i] = now;
+        }
+        for (unsigned i = 0; i < sizeof(continues) / sizeof(*continues); ++i)
+            if (playhead >= continues[i] && playhead < continues[i] + 1 && !(mixer_state.played & (1u << i))) {
+                if (evaluate_continue(&mixer_state, i, 0, 123, mixer)) ++run.delivered;
+                else ++run.consumed;
+            }
+    }
+    run.clicks = (unsigned)clicks;
+    return run;
+}
+
+static bool same_events(const Run *a, const Run *b, unsigned count) {
+    bool same = a->played == b->played && a->played == count;
+    for (unsigned i = 0; same && i < count; ++i) same = a->times[i] == 1 && b->times[i] == 1 && a->order[i] == b->order[i];
+    return same;
+}
+
+static const EventClip port3_s040[] = {
+#define X(start, duration, kind, name) {start, duration, kind, name},
+    PORT3_S040_CLIPS(X)
+#undef X
+};
+enum { Port3Clips = sizeof(port3_s040) / sizeof(*port3_s040) };
+
+static void test_port3_launch(void) {
+    static const struct { double at[8]; unsigned count; } presses[] = {
+        {{4.467}, 1}, {{7.333, 7.6}, 2}, {{8.233, 8.5}, 2}, {{18.569}, 1}, {{4.467, 7.333, 7.6}, 3}, {{0.6, 3.6, 7.0, 17.0}, 4},
+        {{12.0}, 1}, {{13.0, 13.2}, 2}, {{8.0, 9.0}, 2},
+    };
+    static const double frames[] = {1.0 / 60, 1.0 / 30};
+    for (unsigned f = 0; f < sizeof(frames) / sizeof(*frames); ++f) {
+        Scenario scenario = {.frame = frames[f], .events = port3_s040, .event_count = Port3Clips};
+        const Run plain = play(&scenario);
+        CHECK(plain.played == Port3Clips && plain.delivered == 4 && plain.clicks == 0 && plain.fastest == 1);
+        CHECK(plain.force_seconds > 1.5 && plain.force_seconds < 1.65);
+        for (unsigned i = 0; i < sizeof(presses) / sizeof(*presses); ++i) {
+            scenario.presses = presses[i].at;
+            scenario.press_count = presses[i].count;
+            const Run skipped = play(&scenario);
+            CHECK(same_events(&skipped, &plain, Port3Clips));
+            CHECK(fabs(skipped.force_seconds - plain.force_seconds) <= 2 * frames[f]);
+            CHECK(fabs(skipped.walk_before_fight - plain.walk_before_fight) <= 2 * frames[f]);
+            CHECK(skipped.clicks == presses[i].count && skipped.consumed == skipped.clicks);
+            CHECK(skipped.delivered + skipped.consumed == 4);
+            CHECK(!game.acceleration.active && speed == 1);
+            if (presses[i].at[0] < 5) CHECK(skipped.fastest > 5 && skipped.elapsed < plain.elapsed - 1);
+        }
+    }
+    CHECK(game.pacing.hold_cause && game.pacing.hold_start == 8.667 && game.pacing.hold_end == 20.933);
+}
+
+static void leave_scene(void) { on_scene_change(&(SosCheatContext){0}, NULL); }
+static void load_save(void) { on_save_load(&(SosCheatContext){0}, NULL); }
+static void return_to_title(void) { on_title(&(SosCheatContext){0}, NULL); }
+static void stop_graph(void) {
+    on_graph_stop(&(SosCheatContext){.rdi = 123, .rsi = mixer.pointer, .rdx = mixer.version}, NULL);
+}
+static void destroy_director(void) {
+    SET(director, ObjectNative, (uintptr_t)0);
+    on_tick(NULL, NULL);
+}
+static void rewind_timeline(void) {
+    playhead = 0;
+    evaluate_timeline();
+}
+
+static void test_port3_interruptions(void) {
+    static void (*const interrupts[])(void) = {leave_scene, load_save, return_to_title, stop_graph, destroy_director, rewind_timeline};
+    static const double early[] = {4.467, 4.6}, during[] = {7.333, 7.6};
+    Scenario scenario = {.frame = 1.0 / 60, .events = port3_s040, .event_count = Port3Clips};
+    const Run plain = play(&scenario);
+    for (unsigned i = 0; i < sizeof(interrupts) / sizeof(*interrupts); ++i)
+        for (unsigned held = 0; held < 2; ++held) {
+            scenario.presses = held ? during : early;
+            scenario.press_count = 2;
+            scenario.stop_at = held ? 13 : 5.5;
+            scenario.interrupt = interrupts[i];
+            CHECK(play(&scenario).interrupted);
+            CHECK(!game.acceleration.active && game.acceleration.pending == 0 && speed == 1);
+            SET(director, ObjectNative, (uintptr_t)1);
+
+            scenario.stop_at = 0;
+            const Run again = play(&scenario);
+            CHECK(same_events(&again, &plain, Port3Clips) && again.consumed == 2);
+            CHECK(fabs(again.force_seconds - plain.force_seconds) <= 2 * scenario.frame);
+        }
+}
+
+static void test_port3_pending(void) {
+    setup();
+    make_timeline(port3_s040, Port3Clips);
+    duration = PORT3_S040_DURATION;
+    speed = 1;
+    playhead = 7.333;
+    MixerFixture state = {.played = 3};
+    press();
+    press();
+    CHECK(game.acceleration.pending == 2 && speed > 1);
+    playhead = 9;
+    evaluate_timeline();
+    CHECK(game.acceleration.held && speed == 1);
+    const int writes = speed_writes;
+    press();
+    CHECK(clicks == 3 && game.acceleration.pending == 3 && speed == 1);
+
+    game.acceleration.deadline = monotonic_ms() + 1000;
+    playhead = 9.1;
+    evaluate_timeline();
+    CHECK(game.acceleration.deadline > monotonic_ms() + 2000 && speed_writes == writes);
+    const uint64_t deadline = game.acceleration.deadline = monotonic_ms() + 1000;
+    evaluate_timeline();
+    CHECK(game.acceleration.deadline == deadline);
+
+    playhead = 16.4;
+    evaluate_timeline();
+    CHECK(!evaluate_continue(&state, 2, 0, 123, mixer) && game.acceleration.pending == 2);
+    CHECK(!evaluate_continue(&state, 2, 0, 123, mixer) && game.acceleration.pending == 2);
+    speed = 2;
+    on_tick(NULL, NULL);
+    CHECK(!game.acceleration.active && speed == 2);
+    CHECK(evaluate_continue(&state, 3, 0, 123, mixer));
+}
+
+static void test_short_and_close_clips(void) {
+    static const EventClip events[] = {
+        {5.150, 0.050, PerformAction, "second"}, {5.100, 0.500, PerformAction, "first"}, {6.000, 0.034, ToggleFlagTrueByObject, "flag"},
+        {4.840, 0.500, RemoveEffect, "after"}, {4.800, 0.500, ApplyEffect, "before"}, {9.000, 0.050, Activate, "door"},
+    };
+    static const double frames[] = {1.0 / 60, 1.0 / 30};
+    for (unsigned phase = 0; phase < 20; ++phase) {
+        Scenario scenario = {.frame = frames[phase & 1], .events = events, .event_count = 6};
+        const Run plain = play(&scenario);
+        const double presses[] = {3.6 + 0.017 * phase, 4};
+        scenario.presses = presses;
+        scenario.press_count = 2;
+        const Run skipped = play(&scenario);
+        CHECK(skipped.consumed == 2 && skipped.fastest == 10 && skipped.elapsed < plain.elapsed);
+        CHECK(same_events(&skipped, &plain, 6));
+        CHECK(!game.pacing.hold_cause);
+    }
+}
+
+static void test_real_time_clips(void) {
+    static const struct { ClipKind kind; bool held; } kinds[] = {
+        {ActivateForce, true}, {ActivateCoroutine, true}, {ActivateNested, true}, {Force, true}, {CineMovement, true},
+        {OverrideForce, true}, {DefaultForce, true}, {OwnerForce, true}, {Activate, false}, {ActivateIdleInvoker, false},
+        {DeactivateForce, false}, {Teleporter, false}, {PerformAction, false}, {DestroySelf, false},
+    };
+    for (unsigned i = 0; i < sizeof(kinds) / sizeof(*kinds); ++i) {
+        const EventClip events[] = {{0.500, 0.200, PerformAction, "earlier"}, {1.800, 0.400, PerformAction, "overlap"},
+                                    {2.000, 1.000, kinds[i].kind, "subject"}, {6.000, 1.000, PerformAction, "next"}};
+        setup();
+        make_timeline(events, 4);
+        speed = 1;
+        press();
+        CHECK(game.acceleration.active && game.pacing.count == 4 && speed > 1);
+        CHECK((game.pacing.hold_cause != NULL) == kinds[i].held);
+        playhead = 2.5;
+        evaluate_timeline();
+        CHECK((speed == 1) == kinds[i].held);
+        if (kinds[i].held) CHECK(game.pacing.hold_start == 1.8 && game.pacing.hold_end == 6);
+        playhead = 6;
+        evaluate_timeline();
+        CHECK(speed == 10 && game.acceleration.active);
+    }
+
+    static EventClip many[MaxClips];
+    for (unsigned i = 0; i < MaxClips; ++i) many[i] = (EventClip){20 + i * 0.01, 1, PerformAction, "many"};
+    for (unsigned refused = 0; refused < 5; ++refused) {
+        setup();
+        make_timeline(many, refused == 0 ? MaxClips : MaxGameplayClips);
+        if (refused == 1) timeline_unreadable = true;
+        if (refused == 2) SET(&tree_object, TreeEntries, (uintptr_t)0);
+        if (refused == 3) SET(&clip_objects[7].clip, ClipStart, (double)NAN);
+        press();
+        CHECK(clicks == 1 && (speed_writes == 0) == (refused < 4) && game.acceleration.active == (refused == 4));
+    }
+}
+
 static void test_conversation_boundaries(void) {
     setup();
     final_line = true;
@@ -883,6 +1284,11 @@ static void test_all(void) {
     test_timeline();
     test_invalidation();
     test_intro_replay();
+    test_port3_launch();
+    test_port3_interruptions();
+    test_port3_pending();
+    test_short_and_close_clips();
+    test_real_time_clips();
     test_conversation_boundaries();
     test_native_stub();
 }

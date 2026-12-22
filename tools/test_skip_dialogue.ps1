@@ -94,11 +94,35 @@ try {
         @{ File = $skip; Unit = 'skip'; Program = 'android'; Expect = 'clicks == 1'
            Old = "    if (!input.released) return;`n    input.released = false;"; New = '    if (!input.released) return;'; What = 'a held button skips line after line' }
         @{ File = $skip; Unit = 'skip'; Program = 'android'; Expect = 'speed == 10'
-           Old = 'PLAY(set_speed, &playback.root, scene_speed);'; New = '(void)scene_speed;'; What = 'Fast Forward changes no speed' }
+           Old = "        PLAY(set_speed, &playback.root, requested);`n        applied"; New = '        applied'; What = 'Fast Forward changes no speed' }
         @{ File = $skip; Unit = 'skip'; Program = 'android'; Expect = 'speed == 0\.75'
            Old = 'PLAY(set_speed, &scene.playback.root, scene.original_speed);'; New = ''; What = 'the scene keeps the fast speed' }
         @{ File = $skip; Unit = 'skip'; Program = 'android'; Expect = 'runs\[Update\]'
            Old = 'note_run(hook);'; New = '(void)note_run;'; What = 'a hook run is not counted' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'force_seconds'
+           Old = '    if (in_hold(time)) return original;'; New = '    if (in_hold(time)) return scene_speed;'; What = 'SOS-SYM9S8: the launch window runs at 10x' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'hold_cause != NULL'
+           Old = '"EventModule_RunCoroutineModule"'; New = '"EventModule_None"'; What = 'a scripted walk is not real-time gameplay' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'hold_cause != NULL'
+           Old = 'if (instance_of(component, "ApplyForceToEntity")) cause = "ApplyForceToEntity";'; New = 'if (!component) cause = "";'; What = 'an object that applies force is not real-time gameplay' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'hold_cause != NULL'
+           Old = 'class_text_is(type, ClassNamespace, "EventModules.PhysicsEventModules") ||'; New = ''; What = 'a physics module is not real-time gameplay' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'same_events\(&skipped, &plain'
+           Old = 'limit = least(limit, pacing->clips[i].end);'; New = '(void)limit;'; What = 'a short event is stepped over and lost' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'same_events\(&skipped, &plain'
+           Old = 'if (pacing->clips[i].start > next + clip_epsilon) limit = least(limit, pacing->clips[i].start);'; New = '(void)next;'; What = 'two events of one step run out of order' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'consumed == 2|skipped\.consumed|pending == 2'
+           Old = '    --scene->pending;'; New = ''; What = 'a queued continue is never taken off the queue' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'skipped\.consumed'
+           Old = "consumed`");`n    return 1;"; New = "consumed`");`n    return 0;"; What = 'a skipped line is also advanced by the timeline' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'deadline > monotonic_ms'
+           Old = 'scene->applied_speed < scene_speed) scene->deadline'; New = 'scene->applied_speed > scene_speed) scene->deadline'; What = 'the queue expires during real-time gameplay' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'hold_end == 20\.933'
+           Old = '    pacing->hold_end = next;'; New = '    (void)next;'; What = 'the movement gets no time to finish' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'speed == 1'
+           Old = 'current != scene.applied_speed'; New = 'current != scene_speed'; What = 'the original speed is not restored from a slower step' }
+        @{ File = $skip; Unit = 'plain'; Program = 'plain'; Expect = 'speed_writes == 0'
+           Old = 'if (pacing->count == MaxGameplayClips) return "too many gameplay clips";'; New = 'if (pacing->count == MaxGameplayClips) break;'; What = 'an incomplete event list is accepted' }
     )
     if ($haveImages) {
         $mutations += @(
@@ -113,13 +137,13 @@ try {
     foreach ($m in $mutations) {
         $folder = Join-Path $temp "mutation_$([array]::IndexOf($mutations, $m))"
         $workspace = Join-Path $folder 'tree'
-        foreach ($file in $android, 'android/native/pad_android_map.h', $skip, $desktop, 'tests/skip_dialogue_tests.c', 'tests/android_pad_tests.c', 'tools/pad_input_tests.c') {
+        foreach ($file in $android, 'android/native/pad_android_map.h', $skip, $desktop, 'tests/skip_dialogue_tests.c', 'tests/skip_dialogue_timeline.h', 'tests/android_pad_tests.c', 'tools/pad_input_tests.c') {
             $null = Copy-ToWorkspace $workspace (Join-Path $root $file) $file
         }
         Edit-WorkspaceText (Join-Path $workspace $m.File) $m.Old $m.New
         if (-not (Build-Unit $m.Unit $folder $workspace)) { Write-Host "  [fail] mutation '$($m.What)' did not compile"; $result = 1; continue }
         $program = Build-Program $m.Program $folder $temp $m.Unit
-        $arguments = if ($m.Program -eq 'plain') { '"' + ($images -join '" "') + '"' } else { '' }
+        $arguments = if ($m.Program -eq 'plain' -and $haveImages) { '"' + ($images -join '" "') + '"' } else { '' }
         $run = Invoke-TimedProgram $program 60 $arguments
         if ($run.Code -ne 0 -and $run.Text -match $m.Expect -and (-not $m.ContainsKey('Keep') -or $run.Text -match $m.Keep)) {
             $detected++; Write-Host "  mutation detected: $($m.What)"

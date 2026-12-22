@@ -25,6 +25,15 @@ enum {
     StringLength = 0x10, StringChars = 0x14, ListSize = 0x18, MenuOpenList = 0x20
 };
 
+enum {
+    ClassName = 0x10, ClassNamespace = 0x18, ClassParent = 0x58, ListItems = 0x10, ArrayLength = 0x18, ArrayItems = 0x20,
+    TimelineTree = 0x10, TreeEntries = 0x10, TreeEntrySize = 24, TreeEntryItem = 0x10,
+    RuntimeClipSource = 0x18, RuntimeClipPlayable = 0x20, ClipStart = 0x18, ClipAsset = 0x28, ClipDuration = 0x30,
+    InvokerModule = 0x18, InvokerOverrideName = 0x20, InvokerOverrideDefault = 0x28,
+    BehaviourTarget = 0x20, BehaviourOwner = 0x28, ModuleActivates = 0x10, ModuleListItems = 0x10,
+    EnableInvokerModules = 0x20, EnableInvokerOnEnable = 0x38
+};
+
 typedef struct {
     const char *key;
     uint64_t size;
@@ -71,6 +80,12 @@ typedef struct {
     void(ABI *director_graph)(uintptr_t, Handle *);
     double(ABI *get_time)(const Handle *);
     double(ABI *director_time)(uintptr_t);
+    uintptr_t(ABI *get_script)(const Handle *);
+    uintptr_t(ABI *reference)(uintptr_t, const int32_t *, bool *);
+    int(ABI *component_count)(uintptr_t);
+    uintptr_t(ABI *component_at)(uintptr_t, int);
+    uintptr_t(ABI *playable_asset)(uintptr_t);
+    uintptr_t(ABI *object_name)(uintptr_t);
 } Playables;
 
 typedef struct {
@@ -106,13 +121,27 @@ typedef struct {
 } ManualAdvance;
 
 typedef struct {
+    double start, end;
+} GameplayClip;
+
+enum { MaxGameplayClips = 256 };
+
+/* The clips of a timeline that run game code, and the part of it whose result depends on real time. */
+typedef struct {
+    GameplayClip clips[MaxGameplayClips];
+    unsigned count;
+    double hold_start, hold_end;
+    const char *hold_cause;
+} Pacing;
+
+typedef struct {
     Playback playback;
     uintptr_t controller, mixer_frame;
     uint64_t deadline;
     int32_t conversation, entry;
     unsigned pending;
-    double original_speed, initial_time, last_time;
-    bool active, source_closed, consumed_in_frame;
+    double original_speed, applied_speed, initial_time, last_time, frame;
+    bool active, source_closed, consumed_in_frame, held, evaluated;
 } Acceleration;
 
 static struct {
@@ -131,6 +160,7 @@ static struct {
     Line line;
     ManualAdvance manual;
     Acceleration acceleration;
+    Pacing pacing;
     Playback observed;
     double observed_time;
     uint64_t generation;
@@ -171,12 +201,23 @@ static double play_get_duration(uintptr_t fn, const Handle *h) { return real(fn,
 static void play_director_graph(uintptr_t fn, uintptr_t director, Handle *out) { ints(fn, (uint64_t[]){director, ARG(out)}, 2); }
 static double play_get_time(uintptr_t fn, const Handle *h) { return real(fn, (uint64_t[]){ARG(h)}, 1); }
 static double play_director_time(uintptr_t fn, uintptr_t director) { return real(fn, (uint64_t[]){director}, 1); }
+static uintptr_t play_get_script(uintptr_t fn, const Handle *h) { return (uintptr_t)ints(fn, (uint64_t[]){ARG(h)}, 1); }
+static uintptr_t play_reference(uintptr_t fn, uintptr_t director, const int32_t *name, bool *valid) {
+    return (uintptr_t)ints(fn, (uint64_t[]){director, ARG(name), ARG(valid)}, 3);
+}
+static int play_component_count(uintptr_t fn, uintptr_t object) { return (int)ints(fn, (uint64_t[]){object}, 1); }
+static uintptr_t play_component_at(uintptr_t fn, uintptr_t object, int index) {
+    return (uintptr_t)ints(fn, (uint64_t[]){object, (uint64_t)(int64_t)index}, 2);
+}
+static uintptr_t play_playable_asset(uintptr_t fn, uintptr_t director) { return (uintptr_t)ints(fn, (uint64_t[]){director}, 1); }
+static uintptr_t play_object_name(uintptr_t fn, uintptr_t object) { return (uintptr_t)ints(fn, (uint64_t[]){object}, 1); }
 static bool game_paused(uintptr_t fn, const void *method) { return (ints(fn, (uint64_t[]){ARG(method)}, 1) & 0xff) != 0; }
 static uintptr_t game_resolve(uintptr_t fn, const char *name) { return (uintptr_t)ints(fn, (uint64_t[]){ARG(name)}, 1); }
 #endif
 
 enum { LineActive = 1, Requested = 2, MailboxStep = 4, TimeoutMs = 3000, RecentMs = 1000 };
 static const double scene_speed = 10.0, minimum_duration = 15.0;
+static const double first_frame = 1.0 / 30, frame_margin = 2.0, clip_epsilon = 0.001;
 static atomic_uint skips_used;
 
 unsigned sos_skip_dialogue_uses(void) { return atomic_load(&skips_used); }
@@ -266,6 +307,12 @@ static uintptr_t pointer_field(uintptr_t object, size_t offset) {
 
 static int32_t int_field(uintptr_t object, size_t offset) {
     int32_t value = -1;
+    if (object) memcpy(&value, (const void *)(object + offset), sizeof(value));
+    return value;
+}
+
+static double double_field(uintptr_t object, size_t offset) {
+    double value = NAN;
     if (object) memcpy(&value, (const void *)(object + offset), sizeof(value));
     return value;
 }
@@ -363,7 +410,13 @@ static bool ready_playables(void) {
     RESOLVE(get_duration, HANDLE "::GetDuration_Injected(" HANDLE "&)");
     RESOLVE(director_graph, DIRECTOR "::GetGraphHandle_Injected(" GRAPH "&)");
     RESOLVE(get_time, HANDLE "::GetTime_Injected(" HANDLE "&)");
+    RESOLVE(get_script, HANDLE "::GetScriptInstance_Injected(" HANDLE "&)");
+    RESOLVE(reference, DIRECTOR "::GetReferenceValue_Injected(UnityEngine.PropertyName&,System.Boolean&)");
+    RESOLVE(component_count, "UnityEngine.GameObject::GetComponentCount()");
+    RESOLVE(component_at, "UnityEngine.GameObject::QueryComponentAtIndex(System.Int32)");
     game.api.director_time = (__typeof__(game.api.director_time))GAME_CALL(resolve, DIRECTOR "::get_time()");
+    game.api.playable_asset = (__typeof__(game.api.playable_asset))GAME_CALL(resolve, DIRECTOR "::Internal_GetPlayableAsset()");
+    game.api.object_name = (__typeof__(game.api.object_name))GAME_CALL(resolve, "UnityEngine.Object::GetName(UnityEngine.Object)");
 #undef RESOLVE
 #undef DIRECTOR
 #undef HANDLE
@@ -394,7 +447,7 @@ static void restore_speed(const char *reason) {
         return;
     }
     const double current = PLAY(get_speed, &scene.playback.root);
-    if (current != scene_speed) {
+    if (current != scene.applied_speed) {
         printf("Cutscene Fast Forward: ended (%s, current speed=%.3gx)\n", reason, current);
         return;
     }
@@ -422,7 +475,7 @@ static void check_acceleration(uint64_t now) {
     } else if (!playback_root_valid(playback) || !timeline_still_playing(playback) ||
                !get_graph(playback->mixer, &mixer_graph) || !same_handle(mixer_graph, playback->graph))
         restore_speed("graph stopped or invalid");
-    else if (PLAY(get_speed, &playback->root) != scene_speed)
+    else if (PLAY(get_speed, &playback->root) != game.acceleration.applied_speed)
         restore_speed("speed changed by game");
     else if (game.menu_open || !input_available() || GAME_CALL(paused, NULL))
         restore_speed("input paused");
@@ -522,6 +575,167 @@ static const char *classify_playback(const Conversation *owner, uint64_t now, Pl
     return NULL;
 }
 
+static double least(double a, double b) { return a < b ? a : b; }
+static double most(double a, double b) { return a > b ? a : b; }
+
+static bool class_text_is(uintptr_t type, size_t field, const char *text) {
+    const char *value = (const char *)pointer_field(type, field);
+    return value && !strcmp(value, text);
+}
+
+static bool instance_of(uintptr_t object, const char *name) {
+    uintptr_t type = pointer_field(object, 0);
+    for (unsigned depth = 0; type && depth < 16; ++depth, type = pointer_field(type, ClassParent))
+        if (class_text_is(type, ClassName, name)) return true;
+    return false;
+}
+
+static bool alive(uintptr_t object) { return pointer_field(object, ObjectNative) != 0; }
+
+static const char *real_time_modules(uintptr_t array, unsigned depth);
+
+/* Forces and coroutines advance with the game's clock, not with the timeline's. */
+static const char *real_time_module(uintptr_t module, unsigned depth) {
+    const uintptr_t type = pointer_field(module, 0);
+    if (!type) return NULL;
+    if (class_text_is(type, ClassNamespace, "EventModules.PhysicsEventModules") ||
+        class_text_is(type, ClassName, "EventModule_RunCoroutineModule") ||
+        class_text_is(type, ClassName, "EventModule_DoCineMovement")) return (const char *)pointer_field(type, ClassName);
+    if (class_text_is(type, ClassName, "EventModule_ModuleList"))
+        return real_time_modules(pointer_field(module, ModuleListItems), depth);
+    return NULL;
+}
+
+static const char *real_time_modules(uintptr_t array, unsigned depth) {
+    const int32_t count = array ? int_field(array, ArrayLength) : 0;
+    for (int32_t i = 0; depth < 4 && i < count && i < 64; ++i) {
+        const char *cause = real_time_module(pointer_field(array, ArrayItems + (size_t)i * sizeof(uintptr_t)), depth + 1);
+        if (cause) return cause;
+    }
+    return NULL;
+}
+
+/* The game's own order: the clip's override, then the track's binding, then the director's object. */
+static uintptr_t clip_target(uintptr_t asset, uintptr_t behaviour, uintptr_t director) {
+    const int32_t name = int_field(asset, InvokerOverrideName);
+    bool valid = false;
+    uintptr_t target = name ? PLAY(reference, director, &name, &valid) : 0;
+    if (!valid || !alive(target)) target = pointer_field(asset, InvokerOverrideDefault);
+    if (!alive(target)) target = pointer_field(behaviour, BehaviourTarget);
+    if (!alive(target)) target = pointer_field(behaviour, BehaviourOwner);
+    return alive(target) ? target : 0;
+}
+
+static const char *real_time_clip(uintptr_t asset, uintptr_t behaviour, uintptr_t director) {
+    const uintptr_t module = pointer_field(asset, InvokerModule);
+    const char *cause = real_time_module(module, 0);
+    if (cause || !instance_of(module, "EventModule_SetGameObjectActive") || !flag(module, ModuleActivates)) return cause;
+    const uintptr_t target = clip_target(asset, behaviour, director);
+    const int count = target ? PLAY(component_count, target) : 0;
+    for (int i = 0; i < count && !cause; ++i) {
+        const uintptr_t component = PLAY(component_at, target, i);
+        if (instance_of(component, "ApplyForceToEntity")) cause = "ApplyForceToEntity";
+        else if (instance_of(component, "EventModuleInvoker") && flag(component, EnableInvokerOnEnable))
+            cause = real_time_modules(pointer_field(component, EnableInvokerModules), 0);
+    }
+    return cause;
+}
+
+/* Overlapping clips are one authored beat; the gap to the next one is the time the game gave its movement to finish. */
+static void widen_hold(Pacing *pacing) {
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (unsigned i = 0; i < pacing->count; ++i) {
+            const GameplayClip clip = pacing->clips[i];
+            if (clip.start > pacing->hold_end + clip_epsilon || clip.end < pacing->hold_start - clip_epsilon) continue;
+            if (clip.start < pacing->hold_start) { pacing->hold_start = clip.start; changed = true; }
+            if (clip.end > pacing->hold_end) { pacing->hold_end = clip.end; changed = true; }
+        }
+    }
+    double next = INFINITY;
+    for (unsigned i = 0; i < pacing->count; ++i)
+        if (pacing->clips[i].start > pacing->hold_end) next = least(next, pacing->clips[i].start);
+    pacing->hold_end = next;
+}
+
+static const char *read_pacing(const Playback *playback, Pacing *pacing) {
+    *pacing = (Pacing){.hold_start = INFINITY, .hold_end = -INFINITY};
+    const uintptr_t timeline = PLAY(get_script, &playback->root);
+    if (!instance_of(timeline, "TimelinePlayable")) return "root is not a timeline";
+    const uintptr_t entries = pointer_field(pointer_field(timeline, TimelineTree), TreeEntries);
+    const uintptr_t items = pointer_field(entries, ListItems);
+    const int32_t count = entries ? int_field(entries, ListSize) : -1;
+    if (!items || count < 0 || count > int_field(items, ArrayLength)) return "timeline clips unreadable";
+    for (int32_t i = 0; i < count; ++i) {
+        const uintptr_t element = pointer_field(items, ArrayItems + (size_t)i * TreeEntrySize + TreeEntryItem);
+        if (!instance_of(element, "RuntimeClip")) continue;
+        const uintptr_t clip = pointer_field(element, RuntimeClipSource), asset = pointer_field(clip, ClipAsset);
+        const bool invoker = instance_of(asset, "ModuleInvokerClip");
+        if (!invoker && !instance_of(asset, "TeleporterClip")) continue;
+        const double start = double_field(clip, ClipStart), end = start + double_field(clip, ClipDuration);
+        if (!isfinite(start) || !isfinite(end)) return "gameplay clip time invalid";
+        if (pacing->count == MaxGameplayClips) return "too many gameplay clips";
+        pacing->clips[pacing->count++] = (GameplayClip){start, end};
+        if (!invoker) continue;
+        Handle handle;
+        memcpy(&handle, (const void *)(element + RuntimeClipPlayable), sizeof(handle));
+        const uintptr_t behaviour = PLAY(handle_valid, &handle) ? PLAY(get_script, &handle) : 0;
+        const char *cause = real_time_clip(asset, behaviour, playback->director);
+        if (!cause) continue;
+        if (start < pacing->hold_start) pacing->hold_cause = cause;
+        pacing->hold_start = least(pacing->hold_start, start);
+        pacing->hold_end = most(pacing->hold_end, end);
+    }
+    if (pacing->hold_cause) widen_hold(pacing);
+    return NULL;
+}
+
+static bool in_hold(double time) {
+    return game.pacing.hold_cause && time >= game.pacing.hold_start && time < game.pacing.hold_end;
+}
+
+/* The timeline samples one instant per frame and runs the clips found there in track order: a step past the end of a clip
+   that has not started drops its event, and a step over two starts can swap them. */
+static double paced_speed(double time, double frame, double original) {
+    const Pacing *pacing = &game.pacing;
+    if (in_hold(time)) return original;
+    double limit = pacing->hold_cause && time < pacing->hold_start ? pacing->hold_start : INFINITY, next = INFINITY;
+    for (unsigned i = 0; i < pacing->count; ++i)
+        if (pacing->clips[i].start > time) {
+            next = least(next, pacing->clips[i].start);
+            limit = least(limit, pacing->clips[i].end);
+        }
+    for (unsigned i = 0; i < pacing->count; ++i)
+        if (pacing->clips[i].start > next + clip_epsilon) limit = least(limit, pacing->clips[i].start);
+    const double speed = least(scene_speed, (limit - time) / (frame * frame_margin));
+    return most((int)speed, original);
+}
+
+static void note_hold(double time) {
+    Acceleration *scene = &game.acceleration;
+    const bool held = in_hold(time);
+    if (held == scene->held) return;
+    scene->held = held;
+    if (held)
+        printf("Cutscene Fast Forward: original speed kept for real-time gameplay (%s, timeline %.3fs, clips %.3fs -> %.3fs, "
+               "pending=%u)\n", game.pacing.hold_cause, time, game.pacing.hold_start, game.pacing.hold_end, scene->pending);
+    else
+        printf("Cutscene Fast Forward: real-time gameplay finished (timeline %.3fs, pending=%u)\n", time, scene->pending);
+}
+
+static void timeline_name(const Playback *playback, char *name, size_t size) {
+    const uintptr_t asset = game.api.playable_asset ? PLAY(playable_asset, playback->director) : 0;
+    const uintptr_t string = game.api.object_name && alive(asset) ? PLAY(object_name, asset) : 0;
+    const int32_t length = string ? int_field(string, StringLength) : 0;
+    size_t used = 0;
+    for (int32_t i = 0; i < length && used + 1 < size; ++i) {
+        uint16_t c;
+        memcpy(&c, (const void *)(string + StringChars + (size_t)i * sizeof(c)), sizeof(c));
+        name[used++] = c >= 0x20 && c < 0x7f ? (char)c : '?';
+    }
+    name[used] = '\0';
+}
+
 static bool same_playback(Playback a, Playback b) {
     return a.director == b.director && a.mixer_object == b.mixer_object && same_handle(a.graph, b.graph) &&
            same_handle(a.root, b.root) && same_handle(a.mixer, b.mixer);
@@ -552,12 +766,23 @@ static void advance_scene(Playback playback, uintptr_t controller, Line source, 
         printf("Cutscene Fast Forward: rejected (speed=%.3gx, timeline time=%.3fs after continue)\n", original, time);
         return;
     }
-    PLAY(set_speed, &playback.root, scene_speed);
-    const double applied = PLAY(get_speed, &playback.root);
-    if (applied != scene_speed) {
+    char name[64];
+    timeline_name(&playback, name, sizeof(name));
+    const char *unreadable = read_pacing(&playback, &game.pacing);
+    if (unreadable) {
+        printf("Cutscene Fast Forward: rejected (%s, timeline %s)\n", unreadable, name);
+        return;
+    }
+    const double requested = paced_speed(time, first_frame, original);
+    double applied = original;
+    if (requested != original) {
+        PLAY(set_speed, &playback.root, requested);
+        applied = PLAY(get_speed, &playback.root);
+    }
+    if (applied != requested) {
         if (applied != original && playback_root_valid(&playback))
             PLAY(set_speed, &playback.root, original);
-        printf("Cutscene Fast Forward: rejected (requested=10x, readback=%.3gx)\n", applied);
+        printf("Cutscene Fast Forward: rejected (requested=%.3gx, readback=%.3gx)\n", requested, applied);
         return;
     }
     atomic_fetch_add(&skips_used, 1u);
@@ -565,13 +790,14 @@ static void advance_scene(Playback playback, uintptr_t controller, Line source, 
     *scene = (Acceleration){
         .playback = playback, .controller = controller, .conversation = source.conversation, .entry = source.entry,
         .deadline = now + TimeoutMs, .pending = 1, .original_speed = original,
-        .initial_time = time, .last_time = time, .active = true, .source_closed = closed,
+        .applied_speed = applied, .frame = first_frame, .initial_time = time, .last_time = time, .active = true, .source_closed = closed,
     };
     game.observed = playback;
     game.observed_time = time;
-    printf("Cutscene Fast Forward: started speed=10x (original=%.3gx, applied=%.3gx, root=%.3fs, "
-           "director=%.3fs, duration=%.3fs, source closed=%d)\n",
-           original, applied, time, director_time(&playback), playback.duration, closed);
+    printf("Cutscene Fast Forward: started timeline %s (original=%.3gx, applied=%.3gx, root=%.3fs, "
+           "director=%.3fs, duration=%.3fs, source closed=%d, gameplay clips=%u)\n",
+           name, original, applied, time, director_time(&playback), playback.duration, closed, game.pacing.count);
+    note_hold(time);
 }
 
 static bool called_from(const SosCheatContext *context, uintptr_t expected_frame, const uintptr_t *returns, size_t count) {
@@ -945,8 +1171,19 @@ HANDLER(on_timeline_evaluate) {
         restore_speed("timeline rewound or time invalid");
         return 0;
     }
-    game.acceleration.last_time = time;
+    Acceleration *scene = &game.acceleration;
+    const double elapsed = (time - scene->last_time) / scene->applied_speed;
+    if (scene->evaluated && elapsed > 0) scene->frame = most(elapsed, (scene->frame + elapsed) / 2);
+    scene->evaluated = true;
+    if (time > scene->last_time && scene->applied_speed < scene_speed) scene->deadline = monotonic_ms() + TimeoutMs;
+    scene->last_time = time;
     game.observed_time = time;
+    const double speed = paced_speed(time, scene->frame, scene->original_speed);
+    if (speed != scene->applied_speed) {
+        PLAY(set_speed, &playback->root, speed);
+        scene->applied_speed = speed;
+    }
+    note_hold(time);
     return 0;
 }
 

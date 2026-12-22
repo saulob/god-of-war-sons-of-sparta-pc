@@ -161,7 +161,9 @@ game already uses: **Tab** is the touchpad and **F** is R2.
 
 The same option includes Cutscene Fast Forward. Eligible cinematic timelines of at least 15 seconds may run at 10×
 temporarily after an accepted press. The game continues to evaluate the timeline, and its original speed returns
-when the pending continues are handled, the timeline stops, or the three-second timeout expires. Other sequences can still advance
+when the pending continues are handled, the timeline stops, or the three-second timeout expires. Parts of a timeline that move
+characters with physics or scripted walks play at the original speed, and lines can still be skipped during them. The
+speed also drops briefly where a step would pass over a gameplay event. Other sequences can still advance
 individual spoken lines. The game's own full-cutscene controls remain separate.
 
 The hooks use the CUSA57767 1.00 USA and 1.01 USA profiles, including the consolidated 1.01 installation.
