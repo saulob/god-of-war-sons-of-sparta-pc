@@ -5,6 +5,7 @@
 
 #include "controller_prompts.h"
 #include "image_glyphs_sites.h"
+#include "sos_guest_call.h"
 
 enum { CONTROL_DEVICE_GAMEPAD = 2 };
 enum { NATIVE_OBJECT = 0x10, STRING_LENGTH = 0x10, STRING_CHARS = 0x14, CLASS_STATICS = 0xb8, RUNTIME_SUBSYSTEMS = 0x20 };
@@ -162,8 +163,17 @@ int sos_image_glyphs_install_site(uint8_t *image, uint64_t size, const SosImageG
         snprintf(message, message_size, "not applied: no room for the stubs within reach of the image");
         return 0;
     }
-    const uintptr_t handlers[SOS_GLYPH_HOOKS] = {(uintptr_t)sos_image_glyphs_on_enable, (uintptr_t)sos_image_glyphs_on_disable,
-                                                 (uintptr_t)sos_image_glyphs_on_set_sprite, (uintptr_t)sos_prompt_hook_handler};
+    const uintptr_t handlers[SOS_GLYPH_HOOKS] = {
+        (uintptr_t)sos_guest_handler((const void *)sos_image_glyphs_on_enable, "glyph enable hook"),
+        (uintptr_t)sos_guest_handler((const void *)sos_image_glyphs_on_disable, "glyph disable hook"),
+        (uintptr_t)sos_guest_handler((const void *)sos_image_glyphs_on_set_sprite, "glyph sprite hook"),
+        (uintptr_t)sos_guest_handler((const void *)sos_prompt_hook_handler, "glyph text hook")};
+    for (int i = 0; i < hooks; ++i) {
+        if (!handlers[i]) {
+            snprintf(message, message_size, "not applied: the guest CPU cannot call the handlers");
+            return 0;
+        }
+    }
     for (int i = 0; i < hooks; ++i) write_hook(image + site->hooks[i].method, stubs + i * SOS_GLYPH_STUB_SLOT, handlers[i]);
     snprintf(message, message_size, "Menu glyph hooks installed at image+0x%x%s", site->hooks[0].method,
              hooks > SOS_GLYPH_HOOK_TEXT_ATLAS ? " and the text atlas" : "");
@@ -254,7 +264,7 @@ static int runtime_ready(void) {
 static const void *xbox_icons(void) {
     const void *method = resolved_slot(g_glyphs.game.overseer_slot);
     if (!method || !runtime_ready()) return NULL;
-    const void *overseer = g_glyphs.game.get_overseer(method);
+    const void *overseer = (void *)(uintptr_t)SOS_GUEST_CALL_INTS(g_glyphs.game.get_overseer, SOS_GUEST_ARG(method));
     if (!overseer || int_at(overseer, g_glyphs.site.input_device) != CONTROL_DEVICE_GAMEPAD) return NULL;
     const void *icons = pointer_at(overseer, g_glyphs.site.icon_data);
     return alive(icons) ? (const uint8_t *)icons + g_glyphs.site.xbox_icons : NULL;
@@ -263,10 +273,10 @@ static const void *xbox_icons(void) {
 /* Instance IDs are never reused, unlike object addresses. */
 static int glyph_of_sprite(void *sprite) {
     if (!alive(sprite)) return SOS_GLYPH_NONE;
-    const int32_t id = g_glyphs.game.get_instance_id(sprite, NULL);
+    const int32_t id = (int32_t)SOS_GUEST_CALL_INTS(g_glyphs.game.get_instance_id, SOS_GUEST_ARG(sprite), SOS_GUEST_ARG(NULL));
     const uint32_t slot = ((uint32_t)id * UINT32_C(2654435761)) >> 22;
     if (id && g_glyphs.sprites[slot].id == id) return g_glyphs.sprites[slot].glyph;
-    const void *name = g_glyphs.game.get_name(sprite, NULL);
+    const void *name = (void *)(uintptr_t)SOS_GUEST_CALL_INTS(g_glyphs.game.get_name, SOS_GUEST_ARG(sprite), SOS_GUEST_ARG(NULL));
     const int glyph = name ? sos_image_glyph_of_name((const uint16_t *)((const uint8_t *)name + STRING_CHARS), int_at(name, STRING_LENGTH))
                            : SOS_GLYPH_NONE;
     g_glyphs.sprites[slot].id = id;
@@ -281,7 +291,7 @@ static void show(TrackedImage *tracked, const void *icons) {
     if (sprite == tracked->shown) return;
     if (!tracked->shown && pointer_at(tracked->image, g_glyphs.site.override_sprite)) return;
     tracked->shown = sprite;
-    g_glyphs.game.set_override_sprite(tracked->image, sprite, NULL);
+    (void)SOS_GUEST_CALL_INTS(g_glyphs.game.set_override_sprite, SOS_GUEST_ARG(tracked->image), SOS_GUEST_ARG(sprite), SOS_GUEST_ARG(NULL));
 }
 
 static const void *wanted_icons(void) {
@@ -356,7 +366,7 @@ SOS_IMAGE_GLYPHS_SYSV void sos_image_glyphs_on_set_sprite(void *image, void *spr
     } else if (tracked && glyph != tracked->glyph) {
         tracked->glyph = glyph;
         show(tracked, wanted_icons());
-    } else if (!tracked && glyph != SOS_GLYPH_NONE && alive(image) && g_glyphs.game.is_active(image, NULL)) {
+    } else if (!tracked && glyph != SOS_GLYPH_NONE && alive(image) && (uint8_t)SOS_GUEST_CALL_INTS(g_glyphs.game.is_active, SOS_GUEST_ARG(image), SOS_GUEST_ARG(NULL))) {
         track(image, glyph);
     }
     g_glyphs.busy = 0;

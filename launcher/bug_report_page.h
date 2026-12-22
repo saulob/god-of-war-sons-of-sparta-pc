@@ -29,7 +29,17 @@ public:
     void Draw(trg::Ui& ui, const ReportFacts& facts);
 
 private:
+    // Shared with the scanning thread, which may outlive the page.
+    struct LogScan {
+        std::atomic<bool> done{false};
+        LogFolderStamp stamp;
+        bool changed = false;
+        std::vector<GameLog> logs;
+    };
+
     void FindLogs();
+    void WatchLogs();
+    void ApplyLogs(std::vector<GameLog> logs);
     void Collect();
     void RetryDump();
     void SelectLog(size_t index);
@@ -50,6 +60,12 @@ private:
     std::vector<GameLog> logs_;
     bool logs_found_ = false;
     size_t selected_ = 0;
+    bool chosen_by_player_ = false;
+    bool new_failure_ = false;
+    LogFolderStamp stamp_;
+    std::shared_ptr<LogScan> scan_;
+    double next_watch_ = 0.0;
+    int last_frame_ = -2;
     DraftProblem problem_ = DraftProblem::kNone;
     double problem_time_ = 0.0;
     bool bring_problem_into_view_ = false;

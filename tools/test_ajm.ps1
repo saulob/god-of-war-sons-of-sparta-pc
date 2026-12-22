@@ -11,14 +11,12 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 $atrac9 = Join-Path $root 'third_party\LibAtrac9\C\src'
 if (-not (Test-Path -LiteralPath (Join-Path $atrac9 'libatrac9.h'))) {
-    Write-Host '  [skip] LibAtrac9 is not fetched yet: run tools\build.ps1 once'
+    Write-GroupSkipped 'LibAtrac9 is not fetched yet: run tools\build.ps1 once'
     exit 0
 }
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_ajm_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'ajm'
+try {
 
 $tc = Resolve-Toolchain 'auto'
 $clang = Join-Path $tc.Bin 'clang.exe'
@@ -46,5 +44,7 @@ if ($python -and (Test-Path -LiteralPath (Join-Path $root 'game\extracted'))) {
 $env:PATH = "$($tc.Bin);$env:PATH"
 & $exe
 $result = $LASTEXITCODE
-Remove-Item -LiteralPath $temp -Recurse -Force
+} finally {
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
+}
 exit $result

@@ -6,6 +6,7 @@
 #include <string_view>
 #include "core/libraries/avplayer/avplayer.h"
 #include "core/libraries/avplayer/avplayer_data_streamer.h"
+#include "core/libraries/avplayer/avplayer_stats.h"
 
 struct AVIOContext;
 
@@ -13,7 +14,7 @@ namespace Libraries::AvPlayer {
 
 class AvPlayerFileStreamer : public IDataStreamer {
 public:
-    AvPlayerFileStreamer(const AvPlayerFileReplacement& file_replacement);
+    AvPlayerFileStreamer(const AvPlayerFileReplacement& file_replacement, PlaybackCounters* counters = nullptr);
     ~AvPlayerFileStreamer();
 
     bool Init(std::string_view path) override;
@@ -28,6 +29,7 @@ private:
     static s64 Seek(void* opaque, s64 buffer, int whence);
 
     AvPlayerFileReplacement m_file_replacement;
+    PlaybackCounters* m_counters = nullptr;
 
     int m_fd = -1;
     u64 m_position{};

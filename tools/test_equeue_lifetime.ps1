@@ -9,10 +9,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_equeue_lifetime_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'equeue_lifetime'
 
 try {
     $tc = Resolve-Toolchain 'auto'
@@ -128,7 +125,7 @@ void Write(std::string_view log_class, Level level, const char* file, int line, 
             (Join-Path $root 'tests/equeue_lifetime_tests.cpp'),
             (Join-Path $Dir $equeueCpp)
         )
-        & $clang @flags @Extra "-DSOS_SOURCE_DIR=$rootText" @includes @inputs '-lws2_32' '-o' $Exe
+        $null = Invoke-ClangBuild $clang (@($flags) + @($Extra) + @("-DSOS_SOURCE_DIR=$rootText") + @($includes) + @($inputs) + @('-lws2_32', '-o', $Exe)) @($Dir)
     }
 
     $mutations = @(
@@ -293,5 +290,5 @@ void Write(std::string_view log_class, Level level, const char* file, int line, 
     Write-Host "equeue-lifetime: $checkCount baseline passed, $detected of $($mutations.Count) mutations detected"
     exit $result
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }

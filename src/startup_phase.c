@@ -8,8 +8,11 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#include <stdlib.h>
 #include <time.h>
 #endif
+
+#define PLAY_VARIABLE "SOS_STARTUP_PLAY"
 
 #define MAX_CHECKPOINT_LINES 96
 #define MAX_STAGE_LINES 192
@@ -246,7 +249,6 @@ static unsigned long current_thread(void) {
 }
 
 #ifdef _WIN32
-#define PLAY_VARIABLE "SOS_STARTUP_PLAY"
 static int64_t play_ticks; /* QueryPerformanceCounter at PLAY; QPC is the same clock in every process */
 static int inherit_play;
 
@@ -308,7 +310,11 @@ static double process_ms(void) {
     return now_ms() - process_at;
 }
 void sos_startup_play(void) { play_at = now_ms(); }
-void sos_startup_inherit_play(void) {}
+void sos_startup_inherit_play(void) {
+    const char *value = getenv(PLAY_VARIABLE);
+    const double at = value ? strtod(value, NULL) : 0;
+    if (play_at < 0 && at > 0 && at <= now_ms()) play_at = at;
+}
 static double since_play_ms(void) { return play_at < 0 ? -1 : now_ms() - play_at; }
 #endif
 
@@ -329,10 +335,12 @@ static double elapsed_seconds(void) {
 
 #define MAX_MILESTONES 32
 static unsigned milestone_count;
+static struct { char text[64]; float seconds; int ready; } milestones[MAX_MILESTONES];
 
 void sos_startup_milestone(const char *format, ...) {
     const double process = process_ms(), play = since_play_ms();
-    if (__atomic_add_fetch(&milestone_count, 1, __ATOMIC_RELAXED) > MAX_MILESTONES) return;
+    const unsigned number = __atomic_add_fetch(&milestone_count, 1, __ATOMIC_RELAXED);
+    if (number > MAX_MILESTONES) return;
     char text[120];
     va_list args;
     va_start(args, format);
@@ -340,6 +348,24 @@ void sos_startup_milestone(const char *format, ...) {
     va_end(args);
     if (play >= 0) printf("Startup: %s +%.0f ms (process +%.0f ms)\n", text, play, process);
     else printf("Startup: %s +%.0f ms since the process started (no PLAY)\n", text, process);
+    copy_text(milestones[number - 1].text, sizeof(milestones[0].text), text);
+    milestones[number - 1].seconds = (float)((play >= 0 ? play : process) / 1000.0);
+    __atomic_store_n(&milestones[number - 1].ready, 1, __ATOMIC_RELEASE);
+}
+
+size_t sos_startup_timeline(char *out, size_t size) {
+    size_t used = 0;
+    if (size) out[0] = 0;
+    for (unsigned i = 0; i < MAX_MILESTONES; ++i) {
+        if (!__atomic_load_n(&milestones[i].ready, __ATOMIC_ACQUIRE)) continue;
+        const int n = snprintf(out + used, size - used, "%s%s %.1f", used ? "; " : "", milestones[i].text, milestones[i].seconds);
+        if (n < 0 || (size_t)n >= size - used) {
+            if (size) out[used] = 0;
+            break;
+        }
+        used += (size_t)n;
+    }
+    return used;
 }
 
 void sos_checkpoint_note(const char *text) {

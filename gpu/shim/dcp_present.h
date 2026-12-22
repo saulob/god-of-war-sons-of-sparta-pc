@@ -52,6 +52,18 @@ inline bool GamescopeSession() {
     return session;
 }
 
+/// A Gamescope session, Proton's included, shows only this game and may never report it focused: the window starts
+/// focused there, and only a focus change it does report counts.
+inline bool SessionStartsFocused(const char* gamescope_wayland_display, const char* current_desktop) {
+    return IsGamescope(gamescope_wayland_display, false) || (current_desktop && std::strstr(current_desktop, "gamescope"));
+}
+
+inline bool SessionStartsFocused() {
+    static const bool session =
+        SessionStartsFocused(std::getenv("GAMESCOPE_WAYLAND_DISPLAY"), std::getenv("XDG_CURRENT_DESKTOP"));
+    return session;
+}
+
 /// One image beyond the surface minimum to work on. Gamescope queues frames in its compositor and already reports a
 /// 3-image minimum, so there the extra image only adds a frame of latency; never a single image.
 inline std::uint32_t ImageCount(std::uint32_t surface_min, std::uint32_t surface_max, bool gamescope) {
@@ -618,7 +630,7 @@ struct Progress {
     std::atomic<std::uint64_t> presented{0};       ///< vkQueuePresentKHR calls that returned success or suboptimal
     std::atomic<int> last_acquire{kNoResult};
     std::atomic<int> last_present{kNoResult};
-    std::atomic<std::uint64_t> swapchain_size{0};
+    std::atomic<std::uint64_t> swapchain_size{0}; ///< upright (display) orientation, as the touch area needs it
     std::atomic<std::uint64_t> source_size{0};
     std::atomic<std::uint64_t> destination_size{0};
     std::atomic<bool> window_active{true};
@@ -646,6 +658,107 @@ std::string DescribeSession(bool gamescope, GetEnv get_env) {
         text += std::string(", ") + name + "=" + (hidden ? "(set)" : value);
     }
     return text;
+}
+
+/// Vulkan VkSurfaceTransformFlagBitsKHR values for plain quarter-turn rotations.
+inline constexpr std::uint32_t kTransformIdentity = 0x1;
+inline constexpr std::uint32_t kTransformRotate90 = 0x2;
+inline constexpr std::uint32_t kTransformRotate180 = 0x4;
+inline constexpr std::uint32_t kTransformRotate270 = 0x8;
+
+inline constexpr bool IsPlainRotation(std::uint32_t transform) noexcept {
+    return transform == kTransformIdentity || transform == kTransformRotate90 ||
+           transform == kTransformRotate180 || transform == kTransformRotate270;
+}
+
+inline constexpr bool TransformSwapsAxes(std::uint32_t transform) noexcept {
+    return transform == kTransformRotate90 || transform == kTransformRotate270;
+}
+
+/// On Android, match currentTransform so SurfaceFlinger does not report VK_SUBOPTIMAL_KHR every
+/// frame; on desktop, prefer identity when supported.
+inline constexpr std::uint32_t ChoosePreTransform(std::uint32_t current, std::uint32_t supported,
+                                                  bool prefer_current_rotation) noexcept {
+    if (prefer_current_rotation && IsPlainRotation(current) && (supported & current) != 0) {
+        return current;
+    }
+    return (supported & kTransformIdentity) != 0 ? kTransformIdentity : current;
+}
+
+/// Swapchain image extent for a display-oriented surface extent and chosen preTransform.
+inline constexpr Size SwapchainImageSize(Size display_extent, std::uint32_t pre_transform) noexcept {
+    return TransformSwapsAxes(pre_transform) ? Size{display_extent.height, display_extent.width}
+                                             : display_extent;
+}
+
+/// Maps a display-oriented destination rectangle into a swapchain image pre-rotated by `pre_transform`.
+inline constexpr Region OrientRegion(Region r, Size display_extent,
+                                     std::uint32_t pre_transform) noexcept {
+    switch (pre_transform) {
+    case kTransformRotate90:
+        return {static_cast<std::int32_t>(display_extent.height) - r.y -
+                    static_cast<std::int32_t>(r.height),
+                r.x, r.height, r.width};
+    case kTransformRotate180:
+        return {static_cast<std::int32_t>(display_extent.width) - r.x -
+                    static_cast<std::int32_t>(r.width),
+                static_cast<std::int32_t>(display_extent.height) - r.y -
+                    static_cast<std::int32_t>(r.height),
+                r.width, r.height};
+    case kTransformRotate270:
+        return {r.y,
+                static_cast<std::int32_t>(display_extent.width) - r.x -
+                    static_cast<std::int32_t>(r.width),
+                r.height, r.width};
+    default:
+        return r;
+    }
+}
+
+struct PointF {
+    float x, y;
+};
+
+/// The point of a display-oriented picture in a swapchain image pre-rotated by `pre_transform` (as OrientRegion).
+inline constexpr PointF OrientPoint(PointF p, Size display_extent, std::uint32_t pre_transform) noexcept {
+    const float w = static_cast<float>(display_extent.width), h = static_cast<float>(display_extent.height);
+    switch (pre_transform) {
+    case kTransformRotate90:
+        return {h - p.y, p.x};
+    case kTransformRotate180:
+        return {w - p.x, h - p.y};
+    case kTransformRotate270:
+        return {p.y, w - p.x};
+    default:
+        return p;
+    }
+}
+
+/// Rotation mode index passed to the pre-rotated present shader (0=id, 1=90, 2=180, 3=270).
+inline constexpr std::uint32_t PreRotateMode(std::uint32_t pre_transform) noexcept {
+    switch (pre_transform) {
+    case kTransformRotate90:
+        return 1u;
+    case kTransformRotate180:
+        return 2u;
+    case kTransformRotate270:
+        return 3u;
+    default:
+        return 0u;
+    }
+}
+
+/// On Android, VK_SUBOPTIMAL_KHR only requires recreation when the surface size or orientation changed.
+inline constexpr bool SuboptimalNeedsRecreate(std::uint32_t current_w, std::uint32_t current_h,
+                                              std::uint32_t current_transform,
+                                              Size display_extent,
+                                              std::uint32_t active_transform) noexcept {
+    const bool extent_changed =
+        current_w != UINT32_MAX &&
+        (current_w != display_extent.width || current_h != display_extent.height);
+    const bool transform_changed =
+        IsPlainRotation(current_transform) && current_transform != active_transform;
+    return extent_changed || transform_changed;
 }
 
 } // namespace DcpPresent

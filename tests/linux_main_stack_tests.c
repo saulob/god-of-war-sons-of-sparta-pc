@@ -147,6 +147,66 @@ static int resolve(void) {
     return self_fn && attr_init_fn && attr_destroy_fn && attr_get_fn && attr_addr_fn && attr_size_fn && create_fn && join_fn;
 }
 
+/* AvPlayer-style host workers: attach, run, detach (twice, as a second release must do nothing), one after another and
+ * several at once. Their records are reused, never freed, and a released one is no longer a live thread. */
+enum { HOST_ROUNDS = 100, HOST_PARALLEL = 4, HOST_PARALLEL_ROUNDS = 25 };
+typedef struct {
+    void *handle;
+    int live_while_attached, live_after;
+} HostRun;
+static void *host_worker(void *argument) {
+    HostRun *run = argument;
+    runtime_thread_attach_host("AvPlayer");
+    run->handle = self_fn();
+    run->live_while_attached = runtime_thread_signals(run->handle) != NULL;
+    runtime_thread_detach_host();
+    runtime_thread_detach_host();
+    return NULL;
+}
+static void *host_worker_rounds(void *argument) {
+    HostRun *run = argument;
+    for (int i = 0; i < HOST_PARALLEL_ROUNDS; ++i) host_worker(run);
+    return NULL;
+}
+static void host_lifecycle_checks(void) {
+    size_t live0, released0, records0, live, released, records;
+    runtime_thread_host_counts(&live0, &released0, &records0);
+    void *const main_handle = self_fn();
+    runtime_thread_detach_host();
+    runtime_thread_host_counts(&live, &released, &records);
+    check("detaching the main thread releases nothing and keeps its record",
+          released == released0 && self_fn() == main_handle && runtime_thread_signals(main_handle) != NULL);
+
+    int sequential = 1, same_record = 1, live_ok = 1;
+    void *first = NULL;
+    for (int i = 0; i < HOST_ROUNDS && sequential; ++i) {
+        HostRun run = {0};
+        pthread_t thread;
+        sequential = pthread_create(&thread, NULL, host_worker, &run) == 0 && pthread_join(thread, NULL) == 0;
+        if (!first) first = run.handle;
+        same_record &= run.handle == first;
+        live_ok &= run.live_while_attached && runtime_thread_signals(run.handle) == NULL;
+    }
+    runtime_thread_host_counts(&live, &released, &records);
+    check("100 host workers one after another each attach and release once (none live afterwards)",
+          sequential && live == live0 && released - released0 == HOST_ROUNDS);
+    check("a released host record is no longer a live thread", sequential && live_ok);
+    check("host workers one after another reuse one record: the registry does not grow per worker",
+          sequential && same_record && records - records0 <= 1);
+
+    HostRun runs[HOST_PARALLEL];
+    pthread_t threads[HOST_PARALLEL];
+    int started = 0;
+    memset(runs, 0, sizeof(runs));
+    for (int i = 0; i < HOST_PARALLEL; ++i) started += pthread_create(&threads[i], NULL, host_worker_rounds, &runs[i]) == 0;
+    for (int i = 0; i < started; ++i) pthread_join(threads[i], NULL);
+    size_t records_before = records;
+    runtime_thread_host_counts(&live, &released, &records);
+    check("4 host workers at once, 25 rounds each: every attachment released, the registry bounded by the 4 alive at once",
+          started == HOST_PARALLEL && live == live0 && released - released0 == HOST_ROUNDS + HOST_PARALLEL * HOST_PARALLEL_ROUNDS &&
+          records - records_before <= HOST_PARALLEL);
+}
+
 static void worker_checks(const char *where, Bounds main_bounds) {
     Observed worker;
     char name[160];
@@ -166,6 +226,7 @@ int main(void) {
     check("Windows: the main thread reports its TEB stack (AllocationBase to StackBase)", host.high && same(host, teb));
     check("Windows: that range holds the main thread's rsp", contains(host, current_rsp()));
     worker_checks("on Windows", host);
+    host_lifecycle_checks();
     printf("linux-main-stack Windows tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
@@ -247,6 +308,7 @@ int main(void) {
     check("a guest thread created on the guest main stack does not report the guest main stack",
           g.worker_ran && !same(g.worker.seen, guest) && !contains(guest, g.worker.rsp));
     worker_checks("from the host main stack", host);
+    host_lifecycle_checks();
     printf("linux-main-stack POSIX tests: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

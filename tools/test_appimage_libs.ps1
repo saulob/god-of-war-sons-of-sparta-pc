@@ -13,9 +13,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 $failures = 0
 $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-$probe = if ($wsl) { (& wsl.exe -e sh -c 'command -v bash >/dev/null 2>&1 && echo bash' 2>$null) -join '' } else { '' }
+$probe = if ($wsl) { (& wsl.exe -d UbuntuBuild -e sh -c 'command -v bash >/dev/null 2>&1 && echo bash' 2>$null) -join '' } else { '' }
 if ($probe.Trim() -ne 'bash') {
-    Write-Host '  [n/a]  AppImage library policy: this host has no WSL bash (not applicable, not a failure)'
+    Write-GroupSkipped 'AppImage library policy: this host has no WSL bash'
     exit 0
 }
 
@@ -30,13 +30,10 @@ $cases = [ordered]@{
     'libselinux.so.1' = 'bundle'; 'libpcre2-8.so.0' = 'bundle'; 'libcap.so.2' = 'bundle'; 'libssl.so.3' = 'bundle'
 }
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_appimage_libs_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'appimage_libs'
 
 function Convert-ToWslPath([string]$Path) {
-    return ((& wsl.exe -e wslpath -a ($Path.Replace('\', '/')) 2>$null) | Select-Object -First 1).Trim()
+    return ((& wsl.exe -d UbuntuBuild -e wslpath -a ($Path.Replace('\', '/')) 2>$null) | Select-Object -First 1).Trim()
 }
 
 function Invoke-Policy([string]$Script) {
@@ -50,7 +47,7 @@ for name in $names; do
 done
 "@
     [IO.File]::WriteAllText($runner, $body.Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding($false)))
-    $output = & wsl.exe --exec bash (Convert-ToWslPath $runner) 2>&1
+    $output = & wsl.exe -d UbuntuBuild --exec bash (Convert-ToWslPath $runner) 2>&1
     $answers = @{}
     foreach ($line in $output) {
         $parts = "$line".Trim() -split ' '
@@ -92,6 +89,6 @@ try {
     }
     Write-Host "appimage-libs mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $failures

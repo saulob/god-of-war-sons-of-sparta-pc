@@ -25,7 +25,14 @@ class Scheduler;
 class Runtime {
 public:
     explicit Runtime(const Instance& instance, Scheduler& scheduler);
-    ~Runtime() = default;
+    ~Runtime();
+
+    /// Valid dummy descriptors used when VK_EXT_robustness2 nullDescriptor is unavailable.
+    [[nodiscard]] vk::DescriptorBufferInfo GetNullBufferInfo(bool is_written) const noexcept;
+    [[nodiscard]] vk::Buffer GetNullVertexBuffer() const noexcept;
+    [[nodiscard]] vk::DescriptorImageInfo GetNullImageInfo(AmdGpu::ImageType view_type,
+                                                           vk::Format format,
+                                                           bool is_storage) const noexcept;
 
     Scheduler& GetScheduler() {
         return scheduler;
@@ -91,6 +98,10 @@ public:
 
     void SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool copy_backing = true);
 
+    /// Moves the image to a new backing created for its current view formats and, with
+    /// `add_storage`, for shader writes.
+    void ExtendBacking(VideoCore::Image* image, bool add_storage);
+
     void AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size,
                       vk::PipelineStageFlags2 src_stage, vk::AccessFlags2 src_access);
 
@@ -132,6 +143,30 @@ private:
     };
     std::array<AccessMemo, 512> access_memo{};
     u32 access_epoch = 1;
+
+    struct NullResources {
+        static constexpr u64 BufferSize = 4096;
+        static constexpr size_t FormatCount = 3; // float (R8G8B8A8Unorm), uint (R32x4), sint (R32x4)
+        static constexpr size_t DimCount = 3;    // 1D, 2D (6 layers, cube-compatible), 3D
+        static constexpr size_t ViewCount = 6;   // 1D, 1DArray, 2D, 2DArray, 3D, Cube
+        struct ImageSet {
+            std::array<vk::Image, DimCount> images{};
+            std::array<VmaAllocation, DimCount> allocs{};
+            std::array<vk::ImageView, ViewCount> views{};
+        };
+        vk::Buffer read_buffer{};
+        VmaAllocation read_alloc{};
+        vk::Buffer write_buffer{};
+        VmaAllocation write_alloc{};
+        std::array<ImageSet, FormatCount> sampled{};
+        std::array<ImageSet, FormatCount> storage{};
+        vk::Sampler sampler{};
+        bool initialized = false;
+    };
+    NullResources null_res{};
+
+    void InitNullResources();
+    void DestroyNullResources();
 };
 
 } // namespace Vulkan

@@ -136,6 +136,12 @@
       },
       "choices": [
         {
+          "label": "Automatic (Match Display)",
+          "set": {
+            "aspect_ratio": "auto"
+          }
+        },
+        {
           "label": "16:9 Original",
           "set": {
             "aspect_ratio": "16:9"

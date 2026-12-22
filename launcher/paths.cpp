@@ -34,6 +34,10 @@ struct Defaults {
 };
 
 Defaults DefaultsFor(const fs::path& exe_dir) {
+#ifdef __ANDROID__
+    // exe_dir is the app's game folder: prepared/<build>, image/<build> and user, with the logs beside it.
+    return {{exe_dir / "prepared", exe_dir / "image"}, exe_dir / "user", exe_dir.parent_path() / "logs"};
+#endif
     const fs::path build = exe_dir.parent_path().parent_path().parent_path();
     const bool in_build_tree = exe_dir.filename() == "bin" && exe_dir.parent_path().parent_path().filename() == "cmake" &&
                                build.filename() == "build";
@@ -127,7 +131,7 @@ bool ExecutableDirectory(fs::path& dir) {
 
 namespace {
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__ANDROID__)
 bool Writable(const fs::path& dir) { return access(dir.c_str(), W_OK | X_OK) == 0; }
 
 // The portable folder (game, user, logs): SOS_PORTABLE_DIR, else the folder holding the AppImage (the AppImage's own
@@ -187,13 +191,41 @@ extern "C" int sos_managed_child_log(const char* logs_dir, const char* log_file)
            fs::equivalent(log.parent_path(), sos::PathFromUtf8(logs_dir), ec) && !ec;
 }
 
+#ifdef __ANDROID__
+namespace sos {
+namespace {
+
+// The executable is app_process: the game folder is the one the explicit paths name (game/user, game/image/<build>/boot.bin
+// or game/prepared/<build>).
+bool AndroidGameDirectory(const SosPathRequest& request, fs::path& dir) {
+    if (request.user_dir && *request.user_dir) {
+        dir = PathFromUtf8(request.user_dir).parent_path();
+    } else if (request.boot && *request.boot) {
+        dir = PathFromUtf8(request.boot).parent_path().parent_path().parent_path();
+    } else if (request.app0 && *request.app0) {
+        dir = PathFromUtf8(request.app0).parent_path().parent_path();
+    }
+    return !dir.empty() && dir.is_absolute();
+}
+
+} // namespace
+} // namespace sos
+#endif
+
 extern "C" int sos_resolve_paths(const SosPathRequest* request, SosPaths* out) {
     fs::path exe_dir;
+#ifdef __ANDROID__
+    if (!sos::AndroidGameDirectory(*request, exe_dir)) {
+        std::snprintf(out->error, sizeof(out->error), "%s", "Android needs an absolute --user, boot or --app0 path");
+        return 0;
+    }
+#else
     if (!sos::ExecutableDirectory(exe_dir)) {
         return 0;
     }
 #ifndef _WIN32
     if (!sos::RecompLauncherManaged()) exe_dir = sos::PortableRoot(exe_dir);
+#endif
 #endif
     const auto text = [](const char* value) { return std::string(value ? value : ""); };
     const sos::PathRequest asked{text(request->boot), text(request->content_profile), text(request->app0),

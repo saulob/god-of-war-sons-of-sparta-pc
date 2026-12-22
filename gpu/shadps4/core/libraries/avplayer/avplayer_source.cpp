@@ -6,11 +6,15 @@
 #include "core/libraries/avplayer/avplayer_error.h"
 #include "core/libraries/avplayer/avplayer_file_streamer.h"
 #include "core/libraries/avplayer/avplayer_source.h"
+#include "core/libraries/avplayer/avplayer_tuning.h"
+#include "core/libraries/avplayer/avplayer_video_watch.h"
 #include "dcp_startup_watch.h"
 #include "core/libraries/videodec/video_utils.h"
 #include "core/memory.h"
 
+#include <cstdlib>
 #include <magic_enum/magic_enum.hpp>
+#include <thread>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -24,6 +28,7 @@ extern "C" {
 #include "common/support/avdec.h"
 
 extern "C" int runtime_file_translate(const char* guest, char* out, size_t size);
+extern "C" void runtime_thread_host_counts(size_t* live, size_t* released, size_t* records);
 
 namespace Libraries::AvPlayer {
 
@@ -75,7 +80,7 @@ bool AvPlayerSource::Init(const AvPlayerInitData& init_data, std::string_view pa
     if (init_data.file_replacement.open != nullptr) {
         LOG_INFO(Lib_AvPlayer, "Opening {} through the game-provided file replacement", path);
         m_up_data_streamer =
-            std::make_unique<AvPlayerFileStreamer>(init_data.file_replacement);
+            std::make_unique<AvPlayerFileStreamer>(init_data.file_replacement, &m_stats);
         if (!m_up_data_streamer->Init(path)) {
             avformat_free_context(context);
             return false;
@@ -261,16 +266,33 @@ bool AvPlayerSource::StartLocked() {
                       m_video_stream_index.value());
             return false;
         }
+        // Frame threads delay output by thread_count - 1 frames, inside the decode-ahead queue; timestamps and order
+        // are the codec's either way.
+        m_video_codec_context->thread_count = VideoDecoderThreads(
+            std::thread::hardware_concurrency(),
+            (decoder->capabilities & (AV_CODEC_CAP_FRAME_THREADS | AV_CODEC_CAP_SLICE_THREADS)) != 0);
+        m_video_codec_context->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
         if (avcodec_open2(m_video_codec_context.get(), decoder, nullptr) < 0) {
             LOG_ERROR(Lib_AvPlayer, "Could not open avcodec for video stream {}.",
                       m_video_stream_index.value());
             return false;
         }
+        const int active = m_video_codec_context->active_thread_type;
+        m_stats_facts = {decoder->name, (decoder->capabilities & AV_CODEC_CAP_HARDWARE) ? "hardware" : "software",
+                         m_video_codec_context->width, m_video_codec_context->height,
+                         stream->avg_frame_rate.den > 0 ? av_q2d(stream->avg_frame_rate) : 0.0,
+                         active ? m_video_codec_context->thread_count : 1,
+                         (active & FF_THREAD_FRAME) ? "frame" : (active & FF_THREAD_SLICE) ? "slice" : "single",
+                         kAvioBufferSize / 1024};
         const auto pitch = Common::AlignUp<u32>(m_video_codec_context->width, 64);
         const auto height = Common::AlignUp<u32>(m_video_codec_context->height, 16);
         const auto size = (pitch * height * 3) / 2;
         for (u64 index = 0; index < m_max_num_video_framebuffers; ++index) {
-            m_video_buffers.Push(GuestBuffer(m_memory_replacement, 0x100, size, true));
+            GuestBuffer buffer(m_memory_replacement, 0x100, size, true);
+            const auto address = reinterpret_cast<VAddr>(buffer.GetBuffer());
+            VideoWatch::Register(address, size);
+            m_watched_video_buffers.push_back(address);
+            m_video_buffers.Push(std::move(buffer));
         }
     }
     if (m_audio_stream_index) {
@@ -309,6 +331,13 @@ bool AvPlayerSource::StartLocked() {
         m_audio_decoder_thread.Run([this](std::stop_token stop) { this->AudioDecoderThread(stop); });
     }
     m_start_time = std::chrono::high_resolution_clock::now();
+    {
+        std::scoped_lock stats_lock(m_stats_mutex);
+        m_stats_since = std::chrono::steady_clock::now();
+        m_last_shown.store(0, std::memory_order_relaxed);
+        m_first_empty_poll.store(0, std::memory_order_relaxed);
+        m_sync.Reset(s64(m_duration));
+    }
     return true;
 }
 
@@ -336,6 +365,8 @@ bool AvPlayerSource::Stop() {
 }
 
 void AvPlayerSource::StopWorkers() {
+    ReportStats(true);
+    dcpgpu_startup_video_ended(this);
     m_video_decoder_thread.Stop();
     m_audio_decoder_thread.Stop();
     m_demuxer_thread.Stop();
@@ -347,6 +378,11 @@ void AvPlayerSource::StopWorkers() {
     m_current_audio_frame.reset();
     m_current_video_frame.reset();
 
+    for (const VAddr address : m_watched_video_buffers) {
+        VideoWatch::Unregister(address);
+    }
+    m_watched_video_buffers.clear();
+    m_held_video_buffers.Clear();
     m_video_buffers.Clear();
     m_audio_buffers.Clear();
     m_audio_packets.Clear();
@@ -361,6 +397,9 @@ void AvPlayerSource::Pause() {
 }
 
 void AvPlayerSource::Resume() {
+    if (!m_is_paused) {
+        return;
+    }
     m_pause_duration += std::chrono::high_resolution_clock::now() - m_pause_time;
     m_is_paused = false;
 }
@@ -387,7 +426,13 @@ bool AvPlayerSource::GetVideoData(AvPlayerFrameInfoEx& video_info) {
         return false;
     }
 
+    ReleaseHeldBuffers();
     if (m_video_frames.Size() == 0) {
+        m_stats.empty_polls.fetch_add(1, std::memory_order_relaxed);
+        std::chrono::steady_clock::rep none = 0;
+        m_first_empty_poll.compare_exchange_strong(none, std::chrono::steady_clock::now().time_since_epoch().count(),
+                                                   std::memory_order_relaxed);
+        ReportStats(false);
         return false;
     }
 
@@ -400,17 +445,95 @@ bool AvPlayerSource::GetVideoData(AvPlayerFrameInfoEx& video_info) {
     }
 
     if (m_current_video_frame.has_value()) {
-        m_video_buffers.Push(std::move(m_current_video_frame->buffer));
+        HoldShownBuffer(std::move(m_current_video_frame->buffer));
         m_current_video_frame.reset();
-        m_video_buffers_cv.Notify();
     }
 
     auto frame = m_video_frames.Pop();
     video_info = frame->info;
+    VideoWatch::Set(reinterpret_cast<VAddr>(frame->buffer.GetBuffer()), VideoWatch::State::Shown);
+    CaptureShownFrame(frame->buffer, frame->info);
 
+    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto previous = m_last_shown.exchange(now, std::memory_order_relaxed);
+    const auto first_empty = m_first_empty_poll.exchange(0, std::memory_order_relaxed);
+    if (previous != 0) {
+        const auto since = [now](std::chrono::steady_clock::rep then) {
+            return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::duration(now - then)).count());
+        };
+        m_stats.OnGap(since(previous), first_empty != 0 ? since(first_empty) : 0);
+    }
+    m_stats.shown.fetch_add(1, std::memory_order_relaxed);
+    m_sync.OnVideo(s64(video_info.timestamp));
     m_current_video_frame = std::move(frame);
     dcpgpu_startup_video_frame(this);
+    ReportStats(false);
     return true;
+}
+
+void AvPlayerSource::HoldShownBuffer(GuestBuffer buffer) {
+    VideoWatch::Set(reinterpret_cast<VAddr>(buffer.GetBuffer()), VideoWatch::State::Held);
+    m_held_video_buffers.Push(HeldBuffer{std::move(buffer), dcpgpu_frames_prepared() + kHeldFrames});
+}
+
+void AvPlayerSource::ReleaseHeldBuffers() {
+    const u64 prepared = dcpgpu_frames_prepared();
+    bool released = false;
+    while (m_held_video_buffers.Size() != 0) {
+        // Never starve the decoder: while it waits for a buffer with nothing decoded, the oldest held one goes back.
+        const bool starving = m_video_decoder_waits.load(std::memory_order_acquire) && m_video_frames.Size() == 0 &&
+                              m_video_buffers.Size() == 0;
+        if (m_held_video_buffers.Front().release_at > prepared && !starving) {
+            break;
+        }
+        auto held = m_held_video_buffers.Pop();
+        if (!held.has_value()) {
+            break;
+        }
+        if (held->release_at > prepared) {
+            m_stats.forced_releases.fetch_add(1, std::memory_order_relaxed);
+        }
+        VideoWatch::Set(reinterpret_cast<VAddr>(held->buffer.GetBuffer()), VideoWatch::State::Decoder);
+        m_video_buffers.Push(std::move(held->buffer));
+        released = true;
+    }
+    if (released) {
+        m_video_buffers_cv.Notify();
+    }
+}
+
+// SOS_PIXEL_DIAG=1 (Recovery: capture next start): one line for each of the first frames the game takes, to tell a
+// repeated or out-of-order frame from a torn upload when video flickers.
+void AvPlayerSource::CaptureShownFrame(const GuestBuffer& buffer, const AvPlayerFrameInfoEx& info) {
+    constexpr u64 kCapturedFrames = 120;
+    static const bool enabled = [] {
+        const char* value = std::getenv("SOS_PIXEL_DIAG");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (!enabled || m_captured_frames >= kCapturedFrames) {
+        return;
+    }
+    ++m_captured_frames;
+    const u32 pitch = info.details.video.pitch;
+    const u32 height = info.details.video.height;
+    const u64 luma = u64(pitch) * height;
+    const auto* bytes = buffer.GetBuffer();
+    // A sampled FNV-1a over the luma plane: equal frames give equal values, the cost stays under 64 KiB per frame.
+    u64 hash = 1469598103934665603ull;
+    const u64 step = luma > 65536 ? luma / 65536 : 1;
+    for (u64 offset = 0; offset < luma && offset < buffer.Size(); offset += step) {
+        hash = (hash ^ bytes[offset]) * 1099511628211ull;
+    }
+    std::printf("AvPlayer frame: #%llu pts %llu ms buffer 0x%llx luma %016llx | prepared %llu, held %zu, decoded "
+                "queue %zu, free %zu, gpu uploads %llu held %llu reused %llu\n",
+                static_cast<unsigned long long>(m_captured_frames), static_cast<unsigned long long>(info.timestamp),
+                static_cast<unsigned long long>(reinterpret_cast<VAddr>(bytes)), static_cast<unsigned long long>(hash),
+                static_cast<unsigned long long>(dcpgpu_frames_prepared()), m_held_video_buffers.Size(),
+                m_video_frames.Size(), m_video_buffers.Size(),
+                static_cast<unsigned long long>(VideoWatch::g_counters.uploads.load(std::memory_order_relaxed)),
+                static_cast<unsigned long long>(VideoWatch::g_counters.held_uploads.load(std::memory_order_relaxed)),
+                static_cast<unsigned long long>(VideoWatch::g_counters.reused_uploads.load(std::memory_order_relaxed)));
+    std::fflush(stdout);
 }
 
 bool AvPlayerSource::GetAudioData(AvPlayerFrameInfo& audio_info) {
@@ -419,6 +542,7 @@ bool AvPlayerSource::GetAudioData(AvPlayerFrameInfo& audio_info) {
     }
 
     if (m_audio_frames.Size() == 0) {
+        m_stats.audio_empty_polls.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
 
@@ -430,6 +554,10 @@ bool AvPlayerSource::GetAudioData(AvPlayerFrameInfo& audio_info) {
 
     auto frame = m_audio_frames.Pop();
     m_last_audio_ts = frame->info.timestamp;
+    m_stats.audio_shown.fetch_add(1, std::memory_order_relaxed);
+    m_sync.OnAudio(s64(frame->info.timestamp), std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                   std::chrono::steady_clock::now().time_since_epoch())
+                                                   .count());
     m_last_data_time = std::chrono::high_resolution_clock::now();
     m_pause_duration = std::chrono::high_resolution_clock::duration(0);
 
@@ -568,34 +696,29 @@ void AvPlayerSource::DemuxerThread(std::stop_token stop) {
         m_audio_stream_index ? int(m_streams[m_audio_stream_index.value()].ffmpeg_index) : -1;
 
     bool natural_eof = false;
+    u64 packets_since_start = 0;
     while (!stop.stop_requested()) {
-        if (m_video_packets.Size() > 30 &&
-            (!m_audio_stream_index.has_value() || m_audio_packets.Size() > 8)) {
-            std::this_thread::sleep_for(milliseconds(5));
+        if (DemuxQueuesFull()) {
+            // A decoder taking a packet wakes it; the timeout covers queues emptied any other way.
+            m_demux_space_cv.WaitFor(stop, milliseconds(50), [this] { return !DemuxQueuesFull(); });
             continue;
         }
         AVPacketPtr up_packet(av_packet_alloc(), &ReleaseAVPacket);
         const auto res = av_read_frame(m_avformat_context.get(), up_packet.get());
         if (res < 0) {
             if (res == AVERROR_EOF) {
-                if (m_is_looping) {
+                // A pass that read nothing cannot loop: looping it again would only repeat the warning.
+                if (m_is_looping && packets_since_start != 0 && SeekToStart()) {
                     LOG_INFO(Lib_AvPlayer, "EOF reached in demuxer. Looping the source...");
                     m_state.OnWarning(ORBIS_AVPLAYER_ERROR_WAR_LOOPING_BACK);
-                    avio_seek(m_avformat_context->pb, 0, SEEK_SET);
-                    if (m_video_stream_index.has_value()) {
-                        const auto index = m_streams[m_video_stream_index.value()].ffmpeg_index;
-                        const auto stream = m_avformat_context->streams[index];
-                        avformat_seek_file(m_avformat_context.get(), index, 0, 0, stream->duration,
-                                           0);
-                    }
-                    if (m_audio_stream_index.has_value()) {
-                        const auto index = m_streams[m_audio_stream_index.value()].ffmpeg_index;
-                        const auto stream = m_avformat_context->streams[index];
-                        avformat_seek_file(m_avformat_context.get(), index, 0, 0, stream->duration,
-                                           0);
-                    }
+                    m_stats.loops.fetch_add(1, std::memory_order_relaxed);
+                    packets_since_start = 0;
                     continue;
                 } else {
+                    if (m_is_looping) {
+                        LOG_ERROR(Lib_AvPlayer, "Could not loop the source back to its start ({} packets read).",
+                                  packets_since_start);
+                    }
                     LOG_INFO(Lib_AvPlayer, "EOF reached in demuxer. Exiting.");
                     natural_eof = true;
                     break;
@@ -607,6 +730,7 @@ void AvPlayerSource::DemuxerThread(std::stop_token stop) {
             }
             break;
         }
+        ++packets_since_start;
         if (up_packet->stream_index == video_ffmpeg_index) {
             m_video_packets.Push(std::move(up_packet));
             m_video_packets_cv.Notify();
@@ -637,36 +761,112 @@ void AvPlayerSource::DemuxerThread(std::stop_token stop) {
     m_demuxer_thread.Join();
 }
 
-AvPlayerSource::AVFramePtr AvPlayerSource::ConvertVideoFrame(const AVFrame& frame) {
-    auto nv12_frame = AVFramePtr{av_frame_alloc(), &ReleaseAVFrame};
-    nv12_frame->best_effort_timestamp = frame.best_effort_timestamp;
-    nv12_frame->pts = frame.pts;
-    nv12_frame->pkt_dts = frame.pkt_dts < 0 ? 0 : frame.pkt_dts;
-    nv12_frame->format = AV_PIX_FMT_NV12;
-    nv12_frame->width = frame.width;
-    nv12_frame->height = frame.height;
-    nv12_frame->sample_aspect_ratio = frame.sample_aspect_ratio;
-    nv12_frame->crop_top = frame.crop_top;
-    nv12_frame->crop_bottom = frame.crop_bottom;
-    nv12_frame->crop_left = frame.crop_left;
-    nv12_frame->crop_right = frame.crop_right;
+// The game takes audio frames faster than they play: with only the joint limit the demuxer followed the audio, queued
+// the rest of the video's packets and looped the file seconds before the game had shown its end.
+bool AvPlayerSource::DemuxQueuesFull() {
+    const auto video = m_video_packets.Size();
+    return video >= kMaxVideoPackets ||
+           (video > 30 && (!m_audio_stream_index.has_value() || m_audio_packets.Size() > 8));
+}
 
-    av_frame_get_buffer(nv12_frame.get(), 0);
+void AvPlayerSource::ReportStats(bool final) {
+    constexpr auto kInterval = std::chrono::seconds(5);
+    std::unique_lock lock(m_stats_mutex, std::try_to_lock);
+    if (!lock.owns_lock() || m_stats_since == std::chrono::steady_clock::time_point{}) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!final && now - m_stats_since < kInterval) {
+        return;
+    }
+    PlaybackSample sample = m_stats_totals.Take(m_stats);
+    if (final && sample.shown == 0 && sample.decoded == 0) {
+        m_stats_since = {};
+        return;
+    }
+    sample.sync = m_sync.Take();
+    sample.video_frames = m_video_frames.Size();
+    sample.video_packets = m_video_packets.Size();
+    sample.audio_frames = m_audio_frames.Size();
+    sample.audio_packets = m_audio_packets.Size();
+    sample.held_buffers = m_held_video_buffers.Size();
+    m_stats_totals.TakeUploads(VideoWatch::g_counters.uploads, VideoWatch::g_counters.held_uploads,
+                               VideoWatch::g_counters.reused_uploads, sample);
+    size_t host_records = 0;
+    runtime_thread_host_counts(&sample.guest.host_threads_live, &sample.guest.host_threads_released, &host_records);
+    guest_cpu_stats(&sample.guest.cpu);
+    // A player the game stopped polling is closed later: its last line covers the time up to the last frame.
+    auto until = now;
+    const std::chrono::steady_clock::time_point last_shown{
+        std::chrono::steady_clock::duration(m_last_shown.load(std::memory_order_relaxed))};
+    if (final && sample.shown != 0 && last_shown > m_stats_since) {
+        until = last_shown;
+    }
+    const double seconds = std::chrono::duration<double>(until - m_stats_since).count();
+    const double idle = std::chrono::duration<double>(now - until).count();
+    m_stats_since = final ? std::chrono::steady_clock::time_point{} : now;
+    const std::string line = FormatPlaybackStats(m_stats_facts, sample, seconds);
+    if (final) {
+        std::printf("%s (end, %.1f s after the last frame)\n", line.c_str(), idle);
+    } else {
+        std::printf("%s\n", line.c_str());
+    }
+    std::fflush(stdout);
+}
 
+// Through the demuxer's index only. An avio_seek to byte 0 first makes FFmpeg's mov demuxer restart its root atom parse:
+// it drops the sample index, skips the moov it already read and reports the end of the file on every later read.
+bool AvPlayerSource::SeekToStart() {
+    bool seeked = true;
+    for (const auto& stream_index : {m_video_stream_index, m_audio_stream_index}) {
+        if (!stream_index.has_value()) {
+            continue;
+        }
+        const auto index = m_streams[stream_index.value()].ffmpeg_index;
+        const auto stream = m_avformat_context->streams[index];
+        if (avformat_seek_file(m_avformat_context.get(), int(index), 0, 0, stream->duration, 0) < 0) {
+            seeked = false;
+        }
+    }
+    return seeked;
+}
+
+static void RepeatLastRow(u8* plane, u32 pitch, u32 width, u32 rows, u32 padded_rows) {
+    for (u32 y = rows; y < padded_rows && rows != 0; ++y) {
+        std::memcpy(plane + u64(y) * pitch, plane + u64(rows - 1) * pitch, width);
+    }
+}
+
+// Into the guest buffer in the layout CopyNV12Data writes, so a frame costs no intermediate NV12 picture and copy.
+bool AvPlayerSource::ConvertVideoFrame(const AVFrame& frame, GuestBuffer& buffer) {
+    const auto pitch = Common::AlignUp<u32>(frame.width, 64);
+    const auto height = Common::AlignUp<u32>(frame.height, 16);
+    if ((u64(pitch) * height * 3) / 2 > buffer.Size()) {
+        LOG_ERROR(Lib_AvPlayer, "A {}x{} frame does not fit its video buffer", frame.width, frame.height);
+        return false;
+    }
     if (m_sws_context == nullptr) {
         m_sws_context =
-            SWSContextPtr(sws_getContext(frame.width, frame.height, AVPixelFormat(frame.format),
-                                         nv12_frame->width, nv12_frame->height, AV_PIX_FMT_NV12,
-                                         SWS_FAST_BILINEAR, nullptr, nullptr, nullptr),
+            SWSContextPtr(sws_getContext(frame.width, frame.height, AVPixelFormat(frame.format), frame.width,
+                                         frame.height, AV_PIX_FMT_NV12, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr),
                           &ReleaseSWSContext);
+        if (m_sws_context == nullptr) {
+            LOG_ERROR(Lib_AvPlayer, "No NV12 conversion from pixel format {}", frame.format);
+            return false;
+        }
     }
-    const auto res = sws_scale(m_sws_context.get(), frame.data, frame.linesize, 0, frame.height,
-                               nv12_frame->data, nv12_frame->linesize);
+    u8* const luma = buffer.GetBuffer();
+    u8* const chroma = luma + u64(pitch) * height;
+    u8* const planes[4] = {luma, chroma, nullptr, nullptr};
+    const int strides[4] = {int(pitch), int(pitch), 0, 0};
+    const auto res = sws_scale(m_sws_context.get(), frame.data, frame.linesize, 0, frame.height, planes, strides);
     if (res < 0) {
         LOG_ERROR(Lib_AvPlayer, "Could not convert to NV12: {}", av_err2str(res));
-        return AVFramePtr{nullptr, &ReleaseAVFrame};
+        return false;
     }
-    return nv12_frame;
+    RepeatLastRow(luma, pitch, u32(frame.width), u32(frame.height), height);
+    RepeatLastRow(chroma, pitch, u32(frame.width), u32(frame.height) / 2, height / 2);
+    return true;
 }
 
 static u64 FrameTimestampMillis(const AVFrame& frame, AVRational time_base) {
@@ -687,10 +887,13 @@ static u64 FrameTimestampMillis(const AVFrame& frame, AVRational time_base) {
 
 Frame AvPlayerSource::PrepareVideoFrame(GuestBuffer buffer, const AVFrame& frame) {
     ASSERT(frame.format == AV_PIX_FMT_NV12);
+    Videodec::CopyNV12Data(buffer.GetBuffer(), buffer.Size(), frame);
+    return DescribeVideoFrame(std::move(buffer), frame);
+}
 
+// `frame` is the decoded picture; the guest buffer already holds it as NV12.
+Frame AvPlayerSource::DescribeVideoFrame(GuestBuffer buffer, const AVFrame& frame) {
     auto p_buffer = buffer.GetBuffer();
-    Videodec::CopyNV12Data(p_buffer, buffer.Size(), frame);
-
     const auto stream_index = m_streams[m_video_stream_index.value()].ffmpeg_index;
     const auto stream = m_avformat_context->streams[stream_index];
     const auto timestamp = FrameTimestampMillis(frame, stream->time_base);
@@ -734,15 +937,28 @@ void AvPlayerSource::VideoDecoderThread(std::stop_token stop) {
 
     LOG_INFO(Lib_AvPlayer, "Video Decoder Thread started");
     int res = 0;
+    // Time in the codec since the last frame it gave: the packets sent for it and the polls that found none.
+    u64 decode_ns = 0;
+    // avcodec_receive_frame unreferences it first, so one frame serves the whole stream.
+    const auto up_frame = AVFramePtr(av_frame_alloc(), &ReleaseAVFrame);
+    if (up_frame == nullptr) {
+        m_state.OnError();
+        return;
+    }
     // False when the thread must leave because of a codec error.
     const auto receive_frames = [&]() {
         while (res >= 0) {
-            if (m_video_buffers.Size() == 0 &&
-                !m_video_buffers_cv.Wait(stop, [this] { return m_video_buffers.Size() != 0; })) {
-                break;
+            if (m_video_buffers.Size() == 0) {
+                m_video_decoder_waits.store(true, std::memory_order_release);
+                const bool got_buffer = m_video_buffers_cv.Wait(stop, [this] { return m_video_buffers.Size() != 0; });
+                m_video_decoder_waits.store(false, std::memory_order_release);
+                if (!got_buffer) {
+                    break;
+                }
             }
-            auto up_frame = AVFramePtr(av_frame_alloc(), &ReleaseAVFrame);
+            const auto receive_started = steady_clock::now();
             res = avcodec_receive_frame(m_video_codec_context.get(), up_frame.get());
+            decode_ns += u64(duration_cast<nanoseconds>(steady_clock::now() - receive_started).count());
             if (res < 0) {
                 if (res == AVERROR_EOF) {
                     LOG_INFO(Lib_AvPlayer, "EOF reached in video decoder");
@@ -759,16 +975,28 @@ void AvPlayerSource::VideoDecoderThread(std::stop_token stop) {
                     // Video buffers queue was cleared. This means that player was stopped.
                     break;
                 }
+                m_stats.decoded.fetch_add(1, std::memory_order_relaxed);
+                m_stats.decode_ns.fetch_add(decode_ns, std::memory_order_relaxed);
+                RaiseTo(m_stats.decode_peak_ns, decode_ns);
+                decode_ns = 0;
+                const auto convert_started = steady_clock::now();
+                const auto address = reinterpret_cast<VAddr>(buffer->GetBuffer());
                 if (up_frame->format != AV_PIX_FMT_NV12) {
-                    const auto nv12_frame = ConvertVideoFrame(*up_frame);
-                    if (nv12_frame == nullptr) {
+                    if (!ConvertVideoFrame(*up_frame, buffer.value())) {
                         m_state.OnError();
                         return false;
                     }
-                    m_video_frames.Push(PrepareVideoFrame(std::move(buffer.value()), *nv12_frame));
+                    auto frame = DescribeVideoFrame(std::move(buffer.value()), *up_frame);
+                    VideoWatch::Set(address, VideoWatch::State::Queued);
+                    m_video_frames.Push(std::move(frame));
                 } else {
-                    m_video_frames.Push(PrepareVideoFrame(std::move(buffer.value()), *up_frame));
+                    auto frame = PrepareVideoFrame(std::move(buffer.value()), *up_frame);
+                    VideoWatch::Set(address, VideoWatch::State::Queued);
+                    m_video_frames.Push(std::move(frame));
                 }
+                av_frame_unref(up_frame.get());
+                m_stats.convert_ns.fetch_add(u64(duration_cast<nanoseconds>(steady_clock::now() - convert_started).count()),
+                                             std::memory_order_relaxed);
                 m_video_frames_cv.Notify();
             }
         }
@@ -796,8 +1024,11 @@ void AvPlayerSource::VideoDecoderThread(std::stop_token stop) {
         if (!packet.has_value()) {
             continue;
         }
+        m_demux_space_cv.Notify();
 
+        const auto send_started = steady_clock::now();
         res = avcodec_send_packet(m_video_codec_context.get(), packet->get());
+        decode_ns += u64(duration_cast<nanoseconds>(steady_clock::now() - send_started).count());
         if (res < 0 && res != AVERROR(EAGAIN)) {
             m_state.OnError();
             LOG_ERROR(Lib_AvPlayer, "Could not send packet to the video codec. Error = {}",
@@ -935,6 +1166,7 @@ void AvPlayerSource::AudioDecoderThread(std::stop_token stop) {
         if (!packet.has_value()) {
             continue;
         }
+        m_demux_space_cv.Notify();
         res = avcodec_send_packet(m_audio_codec_context.get(), packet->get());
         if (res < 0 && res != AVERROR(EAGAIN)) {
             m_state.OnError();

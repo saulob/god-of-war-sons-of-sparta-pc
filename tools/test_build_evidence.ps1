@@ -16,10 +16,8 @@ function Check([bool]$Ok, [string]$Name) {
     else { Write-Host "  [fail] $Name" -ForegroundColor Red; $failures.Add($Name) }
 }
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_build_evidence_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'build_evidence'
+try {
 $savedRoot = $env:SOS_EVIDENCE_ROOT
 
 $python = Get-Python
@@ -99,7 +97,6 @@ function Test-Machine([string]$Name, [string]$Machine, [string]$Expect100, [stri
     if ($Content.Count) { Check (($lookups.Content -join ';') -eq (($Content | ForEach-Object { $_ }) -join ';')) "${Name}: game content is $($Content -join ', ')" }
 }
 
-try {
     Write-Step 'The image lookup on machines with different data'
     $none = New-Machine 'none'
     Test-Machine 'nothing installed' $none 'NO DATA' 'NO DATA' @('content|CUSA57767-1.00|NOT INSTALLED', 'content|CUSA57767-1.01|NOT INSTALLED')
@@ -223,7 +220,7 @@ try {
 } finally {
     $env:SOS_EVIDENCE_ROOT = $savedRoot
     if ($null -eq $savedRoot) { Remove-Item Env:\SOS_EVIDENCE_ROOT -ErrorAction SilentlyContinue }
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 
 Write-Host ''

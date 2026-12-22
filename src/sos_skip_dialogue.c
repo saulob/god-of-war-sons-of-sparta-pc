@@ -2,6 +2,7 @@
 #include "sos_skip_dialogue.h"
 #include "dcpgpu.h"
 #include "runtime.h"
+#include "guest_cpu.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -135,17 +136,119 @@ static struct {
     uint64_t generation;
 } game;
 
+#if defined(__x86_64__) || defined(_M_X64)
+#define PLAY(field, ...) game.api.field(__VA_ARGS__)
+#define GAME_CALL(field, ...) game.field(__VA_ARGS__)
+#else
+/* ARM64: the Playables and Director bindings run under FEX; doubles travel in xmm0. */
+#define PLAY(field, ...) play_##field((uintptr_t)game.api.field, __VA_ARGS__)
+#define GAME_CALL(field, ...) game_##field((uintptr_t)game.field, __VA_ARGS__)
+#define ARG(x) ((uint64_t)(uintptr_t)(x))
+static uint64_t ints(uintptr_t fn, const uint64_t *args, unsigned count) { return guest_call(fn, args, count); }
+static double real(uintptr_t fn, const uint64_t *args, unsigned count) {
+    uint64_t xmm[2];
+    guest_call_full(fn, args, count, NULL, 0, xmm);
+    double value;
+    memcpy(&value, &xmm[0], sizeof(value));
+    return value;
+}
+static bool play_handle_valid(uintptr_t fn, const Handle *h) { return (ints(fn, (uint64_t[]){ARG(h)}, 1) & 0xff) != 0; }
+static void play_get_graph(uintptr_t fn, const Handle *h, Handle *out) { ints(fn, (uint64_t[]){ARG(h), ARG(out)}, 2); }
+static bool play_graph_valid(uintptr_t fn, const Handle *h) { return (ints(fn, (uint64_t[]){ARG(h)}, 1) & 0xff) != 0; }
+static bool play_graph_playing(uintptr_t fn, const Handle *h) { return (ints(fn, (uint64_t[]){ARG(h)}, 1) & 0xff) != 0; }
+static int play_root_count(uintptr_t fn, const Handle *h) { return (int)ints(fn, (uint64_t[]){ARG(h)}, 1); }
+static void play_get_root(uintptr_t fn, const Handle *h, int index, Handle *out) {
+    ints(fn, (uint64_t[]){ARG(h), (uint64_t)(int64_t)index, ARG(out)}, 3);
+}
+static uintptr_t play_get_resolver(uintptr_t fn, const Handle *h) { return (uintptr_t)ints(fn, (uint64_t[]){ARG(h)}, 1); }
+static double play_get_speed(uintptr_t fn, const Handle *h) { return real(fn, (uint64_t[]){ARG(h)}, 1); }
+static void play_set_speed(uintptr_t fn, const Handle *h, double speed) {
+    uint64_t xmm;
+    memcpy(&xmm, &speed, sizeof(xmm));
+    guest_call_full(fn, (uint64_t[]){ARG(h)}, 1, &xmm, 1, NULL);
+}
+static double play_get_duration(uintptr_t fn, const Handle *h) { return real(fn, (uint64_t[]){ARG(h)}, 1); }
+static void play_director_graph(uintptr_t fn, uintptr_t director, Handle *out) { ints(fn, (uint64_t[]){director, ARG(out)}, 2); }
+static double play_get_time(uintptr_t fn, const Handle *h) { return real(fn, (uint64_t[]){ARG(h)}, 1); }
+static double play_director_time(uintptr_t fn, uintptr_t director) { return real(fn, (uint64_t[]){director}, 1); }
+static bool game_paused(uintptr_t fn, const void *method) { return (ints(fn, (uint64_t[]){ARG(method)}, 1) & 0xff) != 0; }
+static uintptr_t game_resolve(uintptr_t fn, const char *name) { return (uintptr_t)ints(fn, (uint64_t[]){ARG(name)}, 1); }
+#endif
+
 enum { LineActive = 1, Requested = 2, MailboxStep = 4, TimeoutMs = 3000, RecentMs = 1000 };
 static const double scene_speed = 10.0, minimum_duration = 15.0;
 static atomic_uint skips_used;
 
 unsigned sos_skip_dialogue_uses(void) { return atomic_load(&skips_used); }
+
+static const char *const hook_names[HookCount] = {
+    "ConversationController.Initialize", "ConversationController.Close", "ConversationView.StartSubtitle",
+    "ConversationController.OnFinishedSubtitle", "ConversationView.StartResponses", "ConversationView.Update",
+    "ConversationView.Update return", "FMODWait", "Subsystem tick", "scene change", "scene unload", "save load",
+    "title menu", "DialogueSystemController.OnDestroy", "menu open", "menu close", "ConversationMixer",
+    "ContinueConversationMixer", "mixer graph stop", "before continue", "after continue", "timeline evaluate",
+};
+/* The hooks that carry a skip; the others only end one. */
+static const unsigned logged_hooks = 1u << Initialize | 1u << StartSubtitle | 1u << Update | 1u << UpdateReturn | 1u << Finish |
+                                     1u << ConversationMixer | 1u << ContinueMixer | 1u << BeforeContinue;
+
+enum { OriginCount = 3 };
+static const char *const origin_names[OriginCount] = {"keyboard", "gamepad", "on-screen controller"};
+static struct {
+    atomic_uint_fast64_t runs[HookCount];
+    atomic_uint presses[OriginCount], blocked, no_line, lines, requests, rejected, skipped, scenes;
+} activity;
+
+static bool first(atomic_uint *count) { return atomic_fetch_add_explicit(count, 1, memory_order_relaxed) == 0; }
+
+static void note_run(unsigned hook) {
+    if (atomic_fetch_add_explicit(&activity.runs[hook], 1, memory_order_relaxed) == 0 && (logged_hooks >> hook & 1u))
+        printf("Skip Dialogue: %s hook executed\n", hook_names[hook]);
+}
+
+static void note_presses(int pressed, int blocked, bool line) {
+    if (!pressed) return;
+    for (int i = 0; i < OriginCount; ++i)
+        if ((pressed >> i & 1) && first(&activity.presses[i]))
+            printf("Skip Dialogue: button first pressed on the %s\n", origin_names[i]);
+    if (blocked) {
+        if (first(&activity.blocked)) printf("Skip Dialogue: press ignored (an overlay, the focus or a button held since one)\n");
+    } else if (!line && first(&activity.no_line)) {
+        printf("Skip Dialogue: press ignored (no spoken line active)\n");
+    }
+}
+
+void sos_skip_dialogue_report(void) {
+#define TOTAL(field) atomic_load_explicit(&activity.field, memory_order_relaxed)
+    unsigned hooks = 0;
+    for (unsigned i = 0; i < HookCount; ++i) hooks += TOTAL(runs[i]) != 0;
+    printf("Skip Dialogue: presses keyboard=%u gamepad=%u on-screen=%u (blocked=%u, no spoken line=%u), spoken lines=%u, "
+           "requests=%u, skipped=%u, rejected=%u, fast forwards=%u, hooks run=%u/%d\n",
+           TOTAL(presses[0]), TOTAL(presses[1]), TOTAL(presses[2]), TOTAL(blocked), TOTAL(no_line), TOTAL(lines),
+           TOTAL(requests), TOTAL(skipped), TOTAL(rejected), TOTAL(scenes), hooks, HookCount);
+#undef TOTAL
+}
+
+/* At most one line per scene that had a spoken line; a process killed by Android never reaches the exit report. */
+static void report_scene(void) {
+    static unsigned reported;
+    const unsigned lines = atomic_load_explicit(&activity.lines, memory_order_relaxed);
+    if (lines == reported) return;
+    reported = lines;
+    sos_skip_dialogue_report();
+}
+
+static void reject(const char *reason) {
+    atomic_fetch_add_explicit(&activity.rejected, 1, memory_order_relaxed);
+    printf("Skip Dialogue: request rejected (%s)\n", reason);
+}
 static atomic_uint_fast64_t mailbox;
 static atomic_bool input_blocked;
 static atomic_uint input_focus;
 static _Thread_local bool game_thread;
 static struct {
     bool released, sampled;
+    int down;
     uint64_t source;
 } input;
 
@@ -188,6 +291,9 @@ void sos_skip_dialogue_input(int down, int blocked, uint64_t source) {
     const bool changed = input.sampled && source != input.source;
     input.source = source;
     input.sampled = true;
+    uint_fast64_t state = atomic_load(&mailbox);
+    note_presses(down & ~input.down, blocked, (state & LineActive) != 0);
+    input.down = down;
     atomic_store_explicit(&input_focus, (uint32_t)(source >> 32), memory_order_relaxed);
     atomic_store_explicit(&input_blocked, blocked != 0, memory_order_relaxed);
     if (blocked || changed) {
@@ -201,10 +307,10 @@ void sos_skip_dialogue_input(int down, int blocked, uint64_t source) {
     }
     if (!input.released) return;
     input.released = false;
-    uint_fast64_t state = atomic_load(&mailbox);
     // The same generation must still be active when the input thread publishes.
-    if ((state & (LineActive | Requested)) == LineActive)
-        atomic_compare_exchange_strong(&mailbox, &state, state | Requested);
+    if ((state & (LineActive | Requested)) == LineActive &&
+        atomic_compare_exchange_strong(&mailbox, &state, state | Requested))
+        atomic_fetch_add_explicit(&activity.requests, 1, memory_order_relaxed);
 }
 
 static bool input_available(void) {
@@ -216,6 +322,7 @@ static bool input_available(void) {
 static void set_line(Line line) {
     game.line = line;
     game.generation += MailboxStep;
+    if (line.spoken) atomic_fetch_add_explicit(&activity.lines, 1, memory_order_relaxed);
     atomic_store(&mailbox, game.generation | (line.spoken ? LineActive : 0));
 }
 
@@ -224,10 +331,10 @@ static bool same_handle(Handle a, Handle b) {
 }
 
 static bool get_graph(Handle playable, Handle *graph) {
-    if (!playable.pointer || !game.api.handle_valid(&playable)) return false;
+    if (!playable.pointer || !PLAY(handle_valid, &playable)) return false;
     *graph = (Handle){0};
-    game.api.get_graph(&playable, graph);
-    return graph->pointer && game.api.graph_valid(graph);
+    PLAY(get_graph, &playable, graph);
+    return graph->pointer && PLAY(graph_valid, graph);
 }
 
 static bool ready_playables(void) {
@@ -237,7 +344,7 @@ static bool ready_playables(void) {
 #define HANDLE "UnityEngine.Playables.PlayableHandle"
 #define DIRECTOR "UnityEngine.Playables.PlayableDirector"
 #define RESOLVE(field, name) do {                                                                               \
-    game.api.field = (__typeof__(game.api.field))game.resolve(name);                                              \
+    game.api.field = (__typeof__(game.api.field))GAME_CALL(resolve, name);                                              \
     if (!game.api.field) {                                                                                      \
         game.playables_state = -1;                                                                             \
         printf("Cutscene Fast Forward: unavailable (internal call %s)\n", name);                               \
@@ -256,7 +363,7 @@ static bool ready_playables(void) {
     RESOLVE(get_duration, HANDLE "::GetDuration_Injected(" HANDLE "&)");
     RESOLVE(director_graph, DIRECTOR "::GetGraphHandle_Injected(" GRAPH "&)");
     RESOLVE(get_time, HANDLE "::GetTime_Injected(" HANDLE "&)");
-    game.api.director_time = (__typeof__(game.api.director_time))game.resolve(DIRECTOR "::get_time()");
+    game.api.director_time = (__typeof__(game.api.director_time))GAME_CALL(resolve, DIRECTOR "::get_time()");
 #undef RESOLVE
 #undef DIRECTOR
 #undef HANDLE
@@ -272,10 +379,10 @@ static bool playback_root_valid(const Playback *playback) {
 }
 
 static double director_time(const Playback *playback) {
-    if (!game.api.director_time || !game.api.graph_valid(&playback->graph)) return NAN;
-    const uintptr_t director = game.api.get_resolver(&playback->graph);
+    if (!game.api.director_time || !PLAY(graph_valid, &playback->graph)) return NAN;
+    const uintptr_t director = PLAY(get_resolver, &playback->graph);
     if (director != playback->director || !pointer_field(director, ObjectNative)) return NAN;
-    return game.api.director_time(director);
+    return PLAY(director_time, director);
 }
 
 static void restore_speed(const char *reason) {
@@ -286,14 +393,14 @@ static void restore_speed(const char *reason) {
         printf("Cutscene Fast Forward: ended (%s, invalid root handle)\n", reason);
         return;
     }
-    const double current = game.api.get_speed(&scene.playback.root);
+    const double current = PLAY(get_speed, &scene.playback.root);
     if (current != scene_speed) {
         printf("Cutscene Fast Forward: ended (%s, current speed=%.3gx)\n", reason, current);
         return;
     }
-    const double time = game.api.get_time(&scene.playback.root);
+    const double time = PLAY(get_time, &scene.playback.root);
     game.observed_time = isfinite(time) ? time : scene.last_time;
-    game.api.set_speed(&scene.playback.root, scene.original_speed);
+    PLAY(set_speed, &scene.playback.root, scene.original_speed);
     printf("Cutscene Fast Forward: original speed restored (%.3gx, %s, root %.3fs -> %.3fs, director %.3fs, pending=%u)\n",
            scene.original_speed, reason, scene.initial_time, game.observed_time, director_time(&scene.playback),
            scene.pending);
@@ -315,14 +422,15 @@ static void check_acceleration(uint64_t now) {
     } else if (!playback_root_valid(playback) || !timeline_still_playing(playback) ||
                !get_graph(playback->mixer, &mixer_graph) || !same_handle(mixer_graph, playback->graph))
         restore_speed("graph stopped or invalid");
-    else if (game.api.get_speed(&playback->root) != scene_speed)
+    else if (PLAY(get_speed, &playback->root) != scene_speed)
         restore_speed("speed changed by game");
-    else if (game.menu_open || !input_available() || game.paused(NULL))
+    else if (game.menu_open || !input_available() || GAME_CALL(paused, NULL))
         restore_speed("input paused");
 }
 
 static void reset_context(const char *reason) {
     restore_speed(reason);
+    report_scene();
     game.observed = (Playback){0};
     memset(game.conversations, 0, sizeof(game.conversations));
     memset(game.mixers, 0, sizeof(game.mixers));
@@ -365,11 +473,11 @@ static bool recent(uint64_t now, uint64_t seen) {
 
 static bool timeline_still_playing(const Playback *playback) {
     Handle root = {0}, graph = {0};
-    const uintptr_t director = game.api.get_resolver(&playback->graph);
+    const uintptr_t director = PLAY(get_resolver, &playback->graph);
     if (!director || director != playback->director || !pointer_field(director, ObjectNative) ||
-        !game.api.graph_playing(&playback->graph) || game.api.root_count(&playback->graph) != 1) return false;
-    game.api.director_graph(director, &graph);
-    game.api.get_root(&playback->graph, 0, &root);
+        !PLAY(graph_playing, &playback->graph) || PLAY(root_count, &playback->graph) != 1) return false;
+    PLAY(director_graph, director, &graph);
+    PLAY(get_root, &playback->graph, 0, &root);
     return same_handle(graph, playback->graph) && same_handle(root, playback->root) && playback_root_valid(playback);
 }
 
@@ -377,21 +485,21 @@ static const char *classify_playback(const Conversation *owner, uint64_t now, Pl
     if (!owner) return "conversation owner absent";
     if (!owner->origin.pointer) return "conversation owner has no ConversationMixer";
     if (!ready_playables()) return "internal calls unavailable";
-    if (!game.api.handle_valid(&owner->origin)) return "ConversationMixer handle invalid";
-    game.api.get_graph(&owner->origin, &result->graph);
-    if (!result->graph.pointer || !game.api.graph_valid(&result->graph)) return "graph invalid";
-    if (!game.api.graph_playing(&result->graph)) return "graph stopped";
-    const int roots = game.api.root_count(&result->graph);
+    if (!PLAY(handle_valid, &owner->origin)) return "ConversationMixer handle invalid";
+    PLAY(get_graph, &owner->origin, &result->graph);
+    if (!result->graph.pointer || !PLAY(graph_valid, &result->graph)) return "graph invalid";
+    if (!PLAY(graph_playing, &result->graph)) return "graph stopped";
+    const int roots = PLAY(root_count, &result->graph);
     if (roots != 1) {
         printf("Cutscene Fast Forward: graph playing, root count=%d\n", roots);
         return "expected exactly one root";
     }
-    game.api.get_root(&result->graph, 0, &result->root);
+    PLAY(get_root, &result->graph, 0, &result->root);
     if (!playback_root_valid(result)) return "root handle invalid";
-    result->director = game.api.get_resolver(&result->graph);
+    result->director = PLAY(get_resolver, &result->graph);
     if (!result->director || !pointer_field(result->director, ObjectNative)) return "director absent or destroyed";
     Handle graph = {0};
-    game.api.director_graph(result->director, &graph);
+    PLAY(director_graph, result->director, &graph);
     if (!same_handle(graph, result->graph)) return "director graph differs";
     if (recent(now, game.mixer_overflow)) return "continue mixer registry saturated";
     unsigned candidates = 0;
@@ -407,8 +515,8 @@ static const char *classify_playback(const Conversation *owner, uint64_t now, Pl
         printf("Cutscene Fast Forward: graph playing, roots=1, director present, continue mixers=%u\n", candidates);
         return "expected exactly one recent ContinueConversationMixer";
     }
-    const double speed = game.api.get_speed(&result->root);
-    result->duration = game.api.get_duration(&result->root);
+    const double speed = PLAY(get_speed, &result->root);
+    result->duration = PLAY(get_duration, &result->root);
     if (!isfinite(result->duration) || result->duration < minimum_duration) return "root duration below 15s or invalid";
     if (!isfinite(speed) || speed <= 0) return "invalid root speed";
     return NULL;
@@ -421,7 +529,7 @@ static bool same_playback(Playback a, Playback b) {
 
 static void advance_scene(Playback playback, uintptr_t controller, Line source, bool closed, uint64_t now) {
     Handle graph;
-    if (!game.api.graph_valid(&playback.graph) || !timeline_still_playing(&playback) ||
+    if (!PLAY(graph_valid, &playback.graph) || !timeline_still_playing(&playback) ||
         !get_graph(playback.mixer, &graph) || !same_handle(graph, playback.graph)) {
         printf("Cutscene Fast Forward: rejected (playback changed during continue)\n");
         return;
@@ -438,21 +546,22 @@ static void advance_scene(Playback playback, uintptr_t controller, Line source, 
         printf("Cutscene Fast Forward: queued continue (pending=%u, source closed=%d)\n", scene->pending, closed);
         return;
     }
-    const double original = game.api.get_speed(&playback.root);
-    const double time = game.api.get_time(&playback.root);
+    const double original = PLAY(get_speed, &playback.root);
+    const double time = PLAY(get_time, &playback.root);
     if (!isfinite(original) || original <= 0 || original == scene_speed || !isfinite(time)) {
         printf("Cutscene Fast Forward: rejected (speed=%.3gx, timeline time=%.3fs after continue)\n", original, time);
         return;
     }
-    game.api.set_speed(&playback.root, scene_speed);
-    const double applied = game.api.get_speed(&playback.root);
+    PLAY(set_speed, &playback.root, scene_speed);
+    const double applied = PLAY(get_speed, &playback.root);
     if (applied != scene_speed) {
         if (applied != original && playback_root_valid(&playback))
-            game.api.set_speed(&playback.root, original);
+            PLAY(set_speed, &playback.root, original);
         printf("Cutscene Fast Forward: rejected (requested=10x, readback=%.3gx)\n", applied);
         return;
     }
     atomic_fetch_add(&skips_used, 1u);
+    atomic_fetch_add_explicit(&activity.scenes, 1, memory_order_relaxed);
     *scene = (Acceleration){
         .playback = playback, .controller = controller, .conversation = source.conversation, .entry = source.entry,
         .deadline = now + TimeoutMs, .pending = 1, .original_speed = original,
@@ -654,10 +763,11 @@ static void complete_advance(const SosCheatContext *context, uint64_t now) {
     game.manual = (ManualAdvance){0};
     if (!manual.dispatched) return;
     if (!manual.finished) {
-        if (!manual.invalidated) printf("Skip Dialogue: request rejected (game ignored continue)\n");
+        if (!manual.invalidated) reject("game ignored continue");
         return;
     }
     atomic_fetch_add(&skips_used, 1u);
+    atomic_fetch_add_explicit(&activity.skipped, 1, memory_order_relaxed);
     printf("Skip Dialogue: spoken line skipped (waitForContinue=%d)\n", manual.waited);
     if (manual.invalidated) return;
     if (manual.rejected) {
@@ -674,9 +784,9 @@ HANDLER(on_update) {
         !(atomic_fetch_and(&mailbox, ~(uint_fast64_t)Requested) & Requested)) return 0;
     const Line line = game.line;
     const Conversation *owner = conversation_for(line.view);
-    if (!unique_conversation(owner) || !live_line(owner, &line) || game.menu_open || game.paused(NULL) ||
+    if (!unique_conversation(owner) || !live_line(owner, &line) || game.menu_open || GAME_CALL(paused, NULL) ||
         !input_available()) {
-        printf("Skip Dialogue: request rejected (dialogue context changed or paused)\n");
+        reject("dialogue context changed or paused");
         return 0;
     }
     game.manual = (ManualAdvance){.line = line, .controller = owner->controller,
@@ -830,7 +940,7 @@ HANDLER(on_timeline_evaluate) {
     if (!game_thread || !game.acceleration.active || !same_handle(context_playable(context), playback->root)) return 0;
     check_acceleration(monotonic_ms());
     if (!game.acceleration.active) return 0;
-    const double time = game.api.get_time(&playback->root);
+    const double time = PLAY(get_time, &playback->root);
     if (!isfinite(time) || time < game.acceleration.last_time) {
         restore_speed("timeline rewound or time invalid");
         return 0;
@@ -842,16 +952,25 @@ HANDLER(on_timeline_evaluate) {
 
 #undef HANDLER
 
-static const SosCheatHandler handlers[HookCount] = {
-    [Initialize] = on_initialize, [Close] = on_close, [StartSubtitle] = on_start_subtitle, [Finish] = on_finish,
-    [Responses] = on_responses, [Update] = on_update, [UpdateReturn] = on_update_return, [Voice] = on_voice, [Tick] = on_tick,
-    [SceneChange] = on_scene_change, [SceneUnload] = on_scene_change, [SaveLoad] = on_save_load, [Title] = on_title,
-    [Destroy] = on_scene_change, [MenuOpen] = on_menu_changed, [MenuClose] = on_menu_changed,
-    [ConversationMixer] = on_conversation_mixer, [ContinueMixer] = on_continue_mixer,
-    [GraphStop] = on_graph_stop,
-    [BeforeContinue] = on_before_continue, [AfterBroadcast] = on_after_broadcast,
-    [TimelineEvaluate] = on_timeline_evaluate,
-};
+#define HOOKS(X)                                                                                                         \
+    X(Initialize, on_initialize) X(Close, on_close) X(StartSubtitle, on_start_subtitle) X(Finish, on_finish)            \
+    X(Responses, on_responses) X(Update, on_update) X(UpdateReturn, on_update_return) X(Voice, on_voice)                \
+    X(Tick, on_tick) X(SceneChange, on_scene_change) X(SceneUnload, on_scene_change) X(SaveLoad, on_save_load)          \
+    X(Title, on_title) X(Destroy, on_scene_change) X(MenuOpen, on_menu_changed) X(MenuClose, on_menu_changed)           \
+    X(ConversationMixer, on_conversation_mixer) X(ContinueMixer, on_continue_mixer) X(GraphStop, on_graph_stop)         \
+    X(BeforeContinue, on_before_continue) X(AfterBroadcast, on_after_broadcast)                                         \
+    X(TimelineEvaluate, on_timeline_evaluate)
+#define RUN(hook, handler)                                                                                               \
+    static ABI int run_##hook(SosCheatContext *context, SosCheatVector *vectors) {                                       \
+        note_run(hook);                                                                                                  \
+        return handler(context, vectors);                                                                                \
+    }
+#define ENTRY(hook, handler) [hook] = run_##hook,
+HOOKS(RUN)
+static const SosCheatHandler handlers[HookCount] = {HOOKS(ENTRY)};
+#undef ENTRY
+#undef RUN
+#undef HOOKS
 
 static bool fingerprint(const uint8_t *image, uint64_t size, SosCheatFunction code) {
     if (code.begin >= code.end || code.end > size) return false;

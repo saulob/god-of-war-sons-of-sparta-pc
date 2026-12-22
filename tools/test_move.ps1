@@ -7,10 +7,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_move_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'move'
+try {
 $source = Join-Path $temp 'test_move.c'
 @'
 #include <stdint.h>
@@ -140,6 +138,8 @@ if ($LASTEXITCODE -ne 0) { throw 'could not compile the Move test' }
 $env:PATH = "$($tc.Bin);$env:PATH"
 & $exe
 $result = $LASTEXITCODE
-Remove-Item -LiteralPath $temp -Recurse -Force
+} finally {
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
+}
 exit $result
 

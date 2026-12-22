@@ -74,7 +74,7 @@ $version = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists
 $cxxFlags = @($target, '-std=c++23', '-O1', (Get-StringDefine 'SOS_PORT_VERSION' $version))
 $strict = @('-Wall', '-Wextra', '-Werror')
 $trgInclude = Join-Path $root 'third_party\trg-launcher\include'
-$sources = @('install_fs', 'pkg_extract', 'game_install', 'game_files', 'game_profile', 'boot_image', 'build_diagnostics',
+$sources = @('install_fs', 'install_lock', 'pkg_extract', 'game_install', 'game_files', 'game_profile', 'boot_image', 'build_diagnostics',
              'crypto_win', 'log_scrubber', 'localization\ui_text')
 $libs = @('-L', (Join-Path $prefix 'lib'), '-lz', '-lbcrypt', '-lshell32', '-lole32', '-lcomdlg32')
 $failures = 0
@@ -102,7 +102,50 @@ function Build-Test([string]$Tree, [string[]]$Objects, [string]$Exe, [string[]]$
     $object = Join-Path (Split-Path $Exe -Parent) 'install_tests.o'
     & $clangxx @cxxFlags @Extra @inc '-c' (Join-Path $root 'tests\install_tests.cpp') '-o' $object
     if ($LASTEXITCODE -ne 0) { return }
-    & $clangxx $target @Objects $object @libs '-o' $Exe
+    Link-Test $Objects $object $Exe
+}
+
+# The mutations change installer sources only: the compiled tests are reused, so each mutation costs one object and one link.
+function Link-Test([string[]]$Objects, [string]$TestObject, [string]$Exe) {
+    & $clangxx $target @Objects $TestObject @libs '-o' $Exe
+}
+
+# The #include "..." lines the test takes in the v0.1.0 build (SOS_INSTALL_BASELINE), with its other conditionals evaluated
+# for Windows, so a header the old tree never had is found before anything is compiled.
+function Get-BaselineIncludes([string]$TestFile) {
+    $defined = @{ SOS_INSTALL_BASELINE = $true; _WIN32 = $true; SOS_RECOMPLAUNCHER_TEST = $false }
+    $stack = New-Object System.Collections.Generic.List[object]
+    $includes = New-Object System.Collections.Generic.List[string]
+    # A condition on one of the macros above is evaluated; any other condition keeps its branch.
+    $evaluate = {
+        param([string]$Directive, [string]$Rest)
+        $names = @([regex]::Matches($Rest, '\b(\w+)\b') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -ne 'defined' })
+        if ($names.Count -ne 1 -or -not $defined.ContainsKey($names[0])) { return $true }
+        $value = [bool]$defined[$names[0]]
+        if ($Directive -eq 'ifndef' -or $Rest -match '^!') { return -not $value }
+        return $value
+    }
+    foreach ($line in [IO.File]::ReadAllLines($TestFile)) {
+        if ($line -notmatch '^\s*#\s*(\w+)\s*(.*)$') { continue }
+        $directive, $rest = $Matches[1], $Matches[2].Trim()
+        switch ($directive) {
+            { $_ -in 'if', 'ifdef', 'ifndef' } {
+                $taken = [bool](& $evaluate $directive $rest)
+                $stack.Add([pscustomobject]@{ Taken = $taken; Done = $taken })
+            }
+            'elif' {
+                $top = $stack[$stack.Count - 1]
+                $top.Taken = -not $top.Done -and [bool](& $evaluate $directive $rest)
+                $top.Done = $top.Done -or $top.Taken
+            }
+            'else' { $top = $stack[$stack.Count - 1]; $top.Taken = -not $top.Done; $top.Done = $true }
+            'endif' { $stack.RemoveAt($stack.Count - 1) }
+            'include' {
+                if (-not @($stack | Where-Object { -not $_.Taken }).Count -and $rest -match '^"([^"]+)"') { $includes.Add($Matches[1]) }
+            }
+        }
+    }
+    return $includes.ToArray()
 }
 
 function New-Workspace([string]$Dir) {
@@ -121,6 +164,28 @@ function Invoke-InstallTests([string]$Exe, [string]$Source) {
 function Write-Run($Run) { Write-Host $Run.Text.TrimEnd() }
 
 try {
+    Write-Step 'The v0.1.0 tree and the headers its build of the tests needs (checked before anything is compiled)'
+    $baseline = Join-Path $temp 'v010'
+    New-Item -ItemType Directory -Force -Path $baseline | Out-Null
+    $archive = Join-Path $temp 'v010.tar'
+    & git -C $root -c core.excludesFile=NUL archive --format=tar -o $archive v0.1.0 launcher 2>$null
+    $baselineReady = $LASTEXITCODE -eq 0
+    if ($baselineReady) {
+        # The Windows tar: a POSIX tar first on PATH (Git Bash) reads "E:" in the archive path as a remote host.
+        $windowsTar = Join-Path $env:SystemRoot 'System32\tar.exe'
+        & $(if (Test-Path -LiteralPath $windowsTar) { $windowsTar } else { 'tar' }) -xf $archive -C $baseline
+        $baselineDirs = @((Join-Path $baseline 'launcher'), (Join-Path $root 'src'), (Join-Path $prefix 'include'))
+        $unresolved = @(Get-BaselineIncludes (Join-Path $root 'tests\install_tests.cpp') |
+            Where-Object { $name = $_; -not @($baselineDirs | Where-Object { Test-Path -LiteralPath (Join-Path $_ $name) -PathType Leaf }).Count })
+        if ($unresolved.Count) {
+            $failures++
+            $baselineReady = $false
+            Write-Host "  [fail] tests\install_tests.cpp includes headers the v0.1.0 tree does not have: $($unresolved -join ', '); keep them under #ifndef SOS_INSTALL_BASELINE"
+        } else {
+            Write-Host '  [ok]   every header the baseline build of the tests includes exists in v0.1.0'
+        }
+    }
+
     Write-Step 'Current installer (Windows, real file system, no long paths in this process)'
     $base = Join-Path $temp 'base'
     New-Workspace $base
@@ -184,18 +249,15 @@ try {
     if ($withManifest.Code -ne 0) { $failures++; Write-Host "  [fail] install tests with the manifest exited with $($withManifest.Code)" }
 
     Write-Step 'The v0.1.0 installer against the same scenario (the release of SOS-6Y8NVY)'
-    $baseline = Join-Path $temp 'v010'
-    New-Item -ItemType Directory -Force -Path $baseline | Out-Null
-    $archive = Join-Path $temp 'v010.tar'
-    & git -C $root -c core.excludesFile=NUL archive --format=tar -o $archive v0.1.0 launcher 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        $failures++
-        Write-Host '  [fail] the v0.1.0 tag is not in this clone: the legacy reproduction cannot run'
+    if (-not $baselineReady) {
+        if (-not (Test-Path -LiteralPath (Join-Path $baseline 'launcher'))) {
+            $failures++
+            Write-Host '  [fail] the v0.1.0 tag is not in this clone: the legacy reproduction cannot run'
+        } else {
+            Write-Host '  [fail] the legacy reproduction was not run: the tests do not build against the v0.1.0 headers (see above)'
+        }
     } else {
-        # The Windows tar: a POSIX tar first on PATH (Git Bash) reads "E:" in the archive path as a remote host.
-        $windowsTar = Join-Path $env:SystemRoot 'System32\tar.exe'
-        & $(if (Test-Path -LiteralPath $windowsTar) { $windowsTar } else { 'tar' }) -xf $archive -C $baseline
-        $oldSources = @($sources | Where-Object { $_ -notin 'install_fs', 'log_scrubber' })
+        $oldSources = @($sources | Where-Object { $_ -notin 'install_fs', 'install_lock', 'log_scrubber' })
         $oldObjects = Build-Objects $baseline (Join-Path $baseline 'obj') $oldSources @('-w')
         $oldExe = Join-Path $baseline 'install_tests_v010.exe'
         if ($oldObjects) { Build-Test $baseline $oldObjects $oldExe @('-w', '-DSOS_INSTALL_BASELINE') }
@@ -247,7 +309,7 @@ try {
         $mutObject = Build-Objects $work (Join-Path $work 'obj') @($mutated) @('-w')
         if ($mutObject) {
             $linked = @($objects | Where-Object { (Split-Path $_ -Leaf) -ne ($mutated + '.o') }) + @($mutObject)
-            Build-Test $work $linked $mutExe @('-w')
+            Link-Test $linked (Join-Path $base 'install_tests.o') $mutExe
         }
         if (-not $mutObject -or $LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $mutExe)) {
             Write-Host "  [fail] mutation '$($mutation.Name)' did not compile"
@@ -270,36 +332,31 @@ try {
     Write-Host "install mutations: $detected of $($mutations.Count) detected"
 
     Write-Step 'Linux (WSL): the same tests on a Linux file system'
-    $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-    $ready = $false
-    if ($wsl) {
-        $probe = & wsl.exe -e sh -c 'command -v clang++ >/dev/null 2>&1 && test -f /usr/include/openssl/evp.h && test -f /usr/include/zlib.h && echo ready' 2>$null
-        $ready = ($probe -join '').Trim() -eq 'ready'
-    }
-    if (-not $ready) {
-        Write-Host '  [n/a] no WSL with clang++, OpenSSL and zlib headers: the Linux run is skipped'
+    if (-not (Test-WslCompiler openssl, zlib)) {
+        Write-Host '  [n/a] no WSL with a C++ compiler, OpenSSL and zlib: the Linux run is skipped'
     } else {
-        $wslBase = (& wsl.exe -e wslpath -a ($base.Replace('\', '/')) | Select-Object -First 1).Trim()
-        $wslRoot = (& wsl.exe -e wslpath -a ($root.Replace('\', '/')) | Select-Object -First 1).Trim()
-        $linuxSources = @('install_fs', 'pkg_extract', 'game_install', 'game_files', 'game_profile', 'boot_image',
+        $wslBase = (& wsl.exe -d UbuntuBuild -e wslpath -a ($base.Replace('\', '/')) | Select-Object -First 1).Trim()
+        $wslRoot = (& wsl.exe -d UbuntuBuild -e wslpath -a ($root.Replace('\', '/')) | Select-Object -First 1).Trim()
+        $linuxSources = @('install_fs', 'install_lock', 'pkg_extract', 'game_install', 'game_files', 'game_profile', 'boot_image',
                           'build_diagnostics', 'crypto_openssl', 'log_scrubber', 'localization/ui_text') |
             ForEach-Object { "'$wslBase/launcher/$_.cpp'" }
         $script = @"
+$($script:WslCompilers)
 set -e
 out=`$(mktemp -d /tmp/sos_install_build.XXXXXX)
 case "`$out" in /tmp/sos_install_build.??????) ;; *) echo "unexpected build folder '`$out'"; exit 70 ;; esac
 trap 'case "`$out" in /tmp/sos_install_build.??????) if [ "`$(realpath -e -- "`$out")" = "`$out" ]; then rm -rf -- "`$out"; fi ;; esac' EXIT
-clang++ -std=c++17 -O1 -I '$wslRoot/third_party/trg-launcher/include' -c '$wslRoot/third_party/trg-launcher/src/platform.cpp' -o "`$out/trg_platform.o"
-clang++ -std=c++23 -O1 -Wall -Wextra -Werror -DSOS_PORT_VERSION='"$version"' -I '$wslBase/launcher' \
+`$GXX -std=c++17 -O1 -I '$wslRoot/third_party/trg-launcher/include' -c '$wslRoot/third_party/trg-launcher/src/platform.cpp' -o "`$out/trg_platform.o"
+`$GXX `$(pkg-config --cflags openssl zlib) -std=c++23 -O1 -Wall -Wextra -Werror -DSOS_PORT_VERSION='"$version"' -I '$wslBase/launcher' \
   -I '$wslRoot/third_party/trg-launcher/include' '$wslRoot/tests/install_tests.cpp' $($linuxSources -join ' ') \
-  "`$out/trg_platform.o" -pthread -lssl -lcrypto -lz -o "`$out/install_tests"
+  "`$out/trg_platform.o" -pthread `$(pkg-config --libs openssl zlib) -o "`$out/install_tests"
 "`$out/install_tests" "`$out/run" '$wslBase/launcher/pkg_extract.cpp' '$wslRoot'
 "@
         # A script file: Windows PowerShell 5.1 breaks the double quotes of a native argument.
         [IO.File]::WriteAllText((Join-Path $base 'linux_build.sh'), $script.Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding($false)))
         $previous = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        try { $linux = & wsl.exe -e bash "$wslBase/linux_build.sh" 2>&1 }
+        try { $linux = & wsl.exe -d UbuntuBuild -e bash "$wslBase/linux_build.sh" 2>&1 }
         finally { $ErrorActionPreference = $previous }
         $linuxCode = $LASTEXITCODE
         Write-Host (($linux | ForEach-Object { "$_" }) -join "`n")

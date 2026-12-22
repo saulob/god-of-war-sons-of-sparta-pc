@@ -14,7 +14,7 @@ function Check([bool]$Ok, [string]$Name) {
     if ($Ok) { Write-Host "  ok    $Name" } else { Write-Host "  [fail] $Name"; $script:failures++ }
 }
 
-$temp = Join-Path ([IO.Path]::GetTempPath()) ('sos_build_run_test_' + [guid]::NewGuid().ToString('N'))
+$temp = New-SosTestDirectory 'build_run'
 
 function New-MockBuild([string]$Dir) {
     $files = 'gpu\CMakeFiles\dcpgpu.dir\shim\window.cpp.obj', 'gpu\CMakeFiles\dcpgpu.dir\shadps4\video_core\a\b.cpp.obj',
@@ -190,7 +190,8 @@ try {
     Check (-not [regex]::IsMatch($text, 'Remove-Item[^\r\n]*(libdcpgpu|dcpgpu\.dir|sons_of_sparta\.exe)')) 'build.ps1 does not delete GPU objects, the archive or the executable'
     Check ([regex]::IsMatch($text, '(?s)if \(\$Clean[^\r\n]*\) \{[^}]*Remove-Item -LiteralPath \$buildDir -Recurse -Force')) '-Clean keeps the explicit clean'
     Check ($failedPos -gt $unlockPos -and $launchPos -gt $failedPos) 'a failed build stops before the launch'
-    Check ([regex]::IsMatch($text, 'if \(-not \$Run\) \{ return \}') -and $launchPos -gt (Position 'Close-BuildLog 0')) 'the game launches only with -Run, after the build'
+    $runGatePos = Position 'if \(-not \$Run\) \{ (exit 0|return) \}'
+    Check ($runGatePos -gt (Position 'Close-BuildLog 0') -and $launchPos -gt $runGatePos) 'the game launches only with -Run, after the build'
     Check ([regex]::Matches($text, 'finally \{ Exit-BuildLock \$buildLock \}').Count -eq 1) 'the build mutex is released in a finally block'
     Check ([regex]::IsMatch($text, "\`$config = 'RelWithDebInfo'")) 'the build configuration remains RelWithDebInfo'
     Check ([regex]::IsMatch($text, '\$compiler = Join-Path \$tc\.Bin ''clang\+\+\.exe''') -and
@@ -204,7 +205,7 @@ try {
     $cmake = [IO.File]::ReadAllText((Join-Path $root 'gpu\CMakeLists.txt'))
     Check ([regex]::IsMatch($cmake, '(?s)\$\{GLSLANG_COMPILER\}\s*\n\s*\$\{SHADER_SRC\}/AddShaderHeaderInclude\.cmake VERBATIM')) 'generated shader headers depend on the shader compiler and header script'
 }
-finally { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }
+finally { Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly }
 
 if ($failures) { exit 1 }
 Write-Host '  -Run and plain builds stay incremental; the runtime stamp resets GPU artifacts only for changed inputs'

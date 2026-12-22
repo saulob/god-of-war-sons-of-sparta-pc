@@ -8,10 +8,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_title_patches_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'title_patches'
+try {
 
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
@@ -32,7 +30,9 @@ $rootText = $root.Replace('\', '/')
 if ($LASTEXITCODE -ne 0) { throw 'could not compile the title patch matrix test' }
 & $exe
 $result = $LASTEXITCODE
-Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+} finally {
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
+}
 
 $python = Get-Command python3, python -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($python) {

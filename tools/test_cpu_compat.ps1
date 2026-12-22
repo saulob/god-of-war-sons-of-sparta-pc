@@ -14,11 +14,8 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_evidence.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$parent = [IO.Path]::GetFullPath($parent)
+$parent = Get-SosTestTempBase
 $sandboxPrefix = 'sos_cpu_compat_test_'
-$temp = Join-Path $parent ($sandboxPrefix + [guid]::NewGuid().ToString('N').Substring(0, 12))
 
 # Every path this script creates or removes lies in its own new folder under $parent: never empty, relative, the
 # repository, one of its ancestors, .git or .claude.
@@ -35,9 +32,6 @@ function Assert-Sandbox([string]$Path) {
         $full.StartsWith($repo + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "sandbox: '$full' touches the repository" }
     if ($full -match '\\\.(git|claude)(\\|$)') { throw "sandbox: '$full' names .git or .claude" }
 }
-Assert-Sandbox $temp
-if (Test-Path -LiteralPath $temp) { throw "sandbox: $temp already exists" }
-New-Item -ItemType Directory -Path $temp | Out-Null
 
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
@@ -53,10 +47,10 @@ $sources = @('src/cpu_compat.c', 'src/cpu_compat.h', 'src/cpu_compat_sites.inc',
 
 # The module loader's own code (runtime_module.c, included by the test) around the production compatibility API.
 function Build-ModuleTests([string]$Base, [string]$Exe, [string[]]$Extra = @()) {
-    & $clang '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-O2' '-D_WIN32_WINNT=0x0A00' '-DNTDDI_VERSION=0x0A000007' @Extra `
-        '-I' (Join-Path $Base 'src') '-I' (Join-Path $root 'src') '-I' (Join-Path $root 'launcher') '-I' (Join-Path $root 'gpu\shim') `
-        (Join-Path $Base 'tools\cpu_compat_module_tests.c') (Join-Path $root 'tools\startup_profile_stubs.c') `
-        (Join-Path $root 'src\runtime_stop.c') (Join-Path $Base 'src\cpu_compat.c') (Join-Path $Base 'src\isa_emulate.c') '-pthread' '-o' $Exe
+    $null = Invoke-ClangBuild $clang (@('--target=x86_64-w64-mingw32', '-std=gnu11', '-Wall', '-Wextra', '-O2', '-D_WIN32_WINNT=0x0A00', '-DNTDDI_VERSION=0x0A000007') + @($Extra) + @(
+        '-I', (Join-Path $Base 'src'), '-I', (Join-Path $root 'src'), '-I', (Join-Path $root 'launcher'), '-I', (Join-Path $root 'gpu\shim'),
+        (Join-Path $Base 'tools\cpu_compat_module_tests.c'), (Join-Path $root 'tools\startup_profile_stubs.c'),
+        (Join-Path $root 'src\runtime_stop.c'), (Join-Path $Base 'src\cpu_compat.c'), (Join-Path $Base 'src\isa_emulate.c'), '-pthread', '-o', $Exe)) @($Base)
 }
 
 # The loader and the module loader call the production API where the game needs it: plan before the memory is reserved,
@@ -100,19 +94,20 @@ function Test-CompatWiring([string]$Loader, [string]$Module) {
     if ($modulePlan -lt 0 -or $moduleAllocate -lt $modulePlan) { $problems.Add('module loader: the plan does not size the stubs before the module is allocated') }
     if ($moduleInstall -lt 0 -or $moduleInstall -lt $relocate -or $finalize -lt $moduleInstall) { $problems.Add('module loader: a module is not adapted after relocation and before it is mapped executable') }
     if ($protect -lt $finalize) { $problems.Add('module loader: the stubs are not made executable') }
-    if ((At $Module '(size_t)(((m->size+host_page_size()-1)&~(uint64_t)(host_page_size()-1))+m->compat_bytes)') -lt 0) { $problems.Add('module loader: the stubs are not released with the module') }
+    if ((At $Module 'return ((m->size+host_page_size()-1)&~(uint64_t)(host_page_size()-1))+m->compat_bytes;') -lt 0 -or
+        (At $Module 'munmap((void *)(uintptr_t)m->base,(size_t)mapped_bytes(m));') -lt 0) { $problems.Add('module loader: the stubs are not released with the module') }
     return ,$problems
 }
 
 function Build-Tests([string]$Src, [string]$Exe, [string[]]$Extra = @()) {
-    & $clang '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-O1' '-D_WIN32_WINNT=0x0A00' @Extra '-I' $Src `
-        (Join-Path $PSScriptRoot 'cpu_compat_tests.c') (Join-Path $Src 'cpu_compat.c') (Join-Path $Src 'isa_emulate.c') `
-        (Join-Path $Src 'redzone_analysis.c') '-L' $lib '-lZydis' '-lZycore' '-o' $Exe
+    $null = Invoke-ClangBuild $clang (@('--target=x86_64-w64-mingw32', '-std=gnu11', '-Wall', '-Wextra', '-O1', '-D_WIN32_WINNT=0x0A00') + @($Extra) + @('-I', $Src,
+        (Join-Path $PSScriptRoot 'cpu_compat_tests.c'), (Join-Path $Src 'cpu_compat.c'), (Join-Path $Src 'isa_emulate.c'),
+        (Join-Path $Src 'redzone_analysis.c'), '-L', $lib, '-lZydis', '-lZycore', '-o', $Exe)) @($Src)
 }
 function Build-Generator([string]$Src, [string]$Exe, [string[]]$Extra = @(), [string]$Generator = (Join-Path $PSScriptRoot 'cpu_compat_gen.c')) {
-    & $clang '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-O2' '-D_WIN32_WINNT=0x0A00' @Extra '-I' $Src `
-        $Generator (Join-Path $Src 'cpu_compat.c') (Join-Path $Src 'isa_emulate.c') (Join-Path $Src 'redzone_analysis.c') `
-        '-L' $lib '-lZydis' '-lZycore' '-o' $Exe
+    $null = Invoke-ClangBuild $clang (@('--target=x86_64-w64-mingw32', '-std=gnu11', '-Wall', '-Wextra', '-O2', '-D_WIN32_WINNT=0x0A00') + @($Extra) + @('-I', $Src,
+        $Generator, (Join-Path $Src 'cpu_compat.c'), (Join-Path $Src 'isa_emulate.c'), (Join-Path $Src 'redzone_analysis.c'),
+        '-L', $lib, '-lZydis', '-lZycore', '-o', $Exe)) @($Src)
 }
 function New-Workspace([string]$Name) {
     $work = Join-Path $temp $Name
@@ -139,7 +134,9 @@ function Find-CpuFlags([string[]]$Files) {
 }
 
 $result = 0
+$temp = New-SosTestDirectory 'cpu_compat'
 try {
+    Assert-Sandbox $temp
     $exe = Join-Path $temp 'cpu_compat_tests.exe'
     Build-Tests (Join-Path $root 'src') $exe @('-Werror')
     if ($LASTEXITCODE -ne 0) { throw 'could not compile tools\cpu_compat_tests.c' }
@@ -147,8 +144,8 @@ try {
     Build-Generator (Join-Path $root 'src') $generator @('-Werror')
     if ($LASTEXITCODE -ne 0) { throw 'could not compile tools\cpu_compat_gen.c' }
     $hostCheck = Join-Path $temp 'host_isa_check.exe'
-    & $clang '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-Werror' '-O2' (Join-Path $PSScriptRoot 'host_isa_check.c') `
-        '-L' $lib '-lZydis' '-lZycore' '-o' $hostCheck
+    $null = Invoke-ClangBuild $clang @('--target=x86_64-w64-mingw32', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', (Join-Path $PSScriptRoot 'host_isa_check.c'),
+        '-L', $lib, '-lZydis', '-lZycore', '-o', $hostCheck)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile tools\host_isa_check.c' }
 
     $run = Invoke-TimedProgram $exe 300
@@ -157,13 +154,13 @@ try {
 
     # The same tests built by gcc for Linux, where the emulation helper is called with the host's own convention.
     $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-    $linuxRoot = if ($wsl) { (& wsl.exe -e wslpath -a ($root.Replace('\', '/')) 2>$null | Select-Object -First 1) } else { $null }
-    $ready = if ($linuxRoot) { & wsl.exe -e sh -c 'command -v gcc >/dev/null && test -f /usr/include/Zydis/Zydis.h && echo yes' 2>$null } else { $null }
+    $linuxRoot = if ($wsl) { (& wsl.exe -d UbuntuBuild -e wslpath -a ($root.Replace('\', '/')) 2>$null | Select-Object -First 1) } else { $null }
+    $ready = if ($linuxRoot) { & wsl.exe -d UbuntuBuild -e sh -c 'command -v gcc >/dev/null && test -f /usr/include/Zydis/Zydis.h && echo yes' 2>$null } else { $null }
     if ($ready -eq 'yes') {
         Write-Host 'Linux (WSL, gcc)'
         $script = 'd=$(mktemp -d /tmp/sos_cpu_compat_XXXXXX) || exit 3; case "$d" in /tmp/sos_cpu_compat_?*) ;; *) exit 3 ;; esac; ' +
                   "cd '$linuxRoot' && gcc -std=gnu11 -Wall -Wextra -Werror -O1 -no-pie -Isrc tools/cpu_compat_tests.c src/cpu_compat.c src/isa_emulate.c -lZydis -o " + '"$d/t" && "$d/t"; r=$?; rm -rf -- "$d"; exit $r'
-        $output = & wsl.exe -e sh -c $script 2>&1
+        $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
         $output | Select-Object -Last 4 | ForEach-Object { Write-Host "  $_" }
         if ($LASTEXITCODE -ne 0) { $output | ForEach-Object { Write-Host "  $_" }; $result = 1 }
     } else {
@@ -453,7 +450,8 @@ try {
     $flagFiles = @((Join-Path $root 'CMakeLists.txt'), (Join-Path $root 'tools\build.ps1'), (Join-Path $root 'tools\build.sh'),
                    (Join-Path $root 'tools\_gpu_build.ps1'), (Join-Path $root 'tools\build_game.ps1'))
     foreach ($folder in @('gpu', 'launcher')) {
-        $flagFiles += Get-ChildItem -LiteralPath (Join-Path $root $folder) -Recurse -File -Include 'CMakeLists.txt', '*.cmake' -ErrorAction SilentlyContinue | ForEach-Object FullName
+        $flagFiles += Get-ChildItem -LiteralPath (Join-Path $root $folder) -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq 'CMakeLists.txt' -or $_.Extension -eq '.cmake' } | ForEach-Object FullName
     }
     $flagFiles += Get-ChildItem -LiteralPath (Join-Path $root 'build\cmake') -Recurse -File -Filter 'CMakeCache.txt' -Depth 1 -ErrorAction SilentlyContinue | ForEach-Object FullName
     $flags = @(Find-CpuFlags $flagFiles)
@@ -479,7 +477,6 @@ try {
     Write-Host "  wiring of the loader and the module loader: $(if ($wiring.Count) { 'FAIL' } else { 'PASS' })"
     Write-Host "CPU compatibility mutations: $detected of $total detected"
 } finally {
-    Assert-Sandbox $temp
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

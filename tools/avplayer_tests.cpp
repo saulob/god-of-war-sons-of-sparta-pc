@@ -1,5 +1,6 @@
 // libSceAvPlayer through its import table, as the game calls it: handles, callbacks, the /app0 path mapping, worker
 // shutdown and, when AVPLAYER_TEST_MEDIA names a small generated clip, demux, decode, seek and end of file.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -15,21 +16,39 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
 #include <malloc.h>
 #include <windows.h>
 #include <tlhelp32.h>
+#define SEPARATOR "\\"
+#else
+#include <filesystem>
+#include <fstream>
+#define SEPARATOR "/"
+#endif
 
 #include "core/libraries/avplayer/avplayer.h"
 #include "core/libraries/avplayer/avplayer_error.h"
+#include "core/libraries/avplayer/avplayer_file_streamer.h"
+#include "core/libraries/avplayer/avplayer_stats.h"
+#include "core/libraries/avplayer/avplayer_tuning.h"
+#include "core/libraries/videodec/video_utils.h"
 #include "core/libraries/libs.h"
 #include "core/memory.h"
+
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavformat/avio.h>
+#include <libswscale/swscale.h>
+}
 
 using namespace Libraries::AvPlayer;
 using namespace std::chrono_literals;
 
 static std::map<std::string, u64> g_symbols;
 static int g_symbol_count;
-static std::atomic<int> g_attached_workers;
+static std::atomic<int> g_attached_workers, g_detached_workers;
 static std::string g_media_dir;
 static std::mutex g_paths_mutex;
 static std::vector<std::string> g_translated;
@@ -73,13 +92,35 @@ static void gate_from(int decoded) {
 }
 
 extern "C" FILE* sos_stderr_stream(void) {
+#ifdef _WIN32
     return __acrt_iob_func(2);
+#else
+    return stderr;
+#endif
 }
 
+static thread_local bool t_attached;
+
 extern "C" void runtime_thread_attach_host(const char* name) {
+    t_attached = true;
     if (name && std::strcmp(name, "AvPlayer") == 0) {
         ++g_attached_workers;
     }
+}
+
+extern "C" void runtime_thread_detach_host(void) {
+    t_attached = false;
+    ++g_detached_workers;
+}
+
+extern "C" void runtime_thread_host_counts(size_t* live, size_t* released, size_t* records) {
+    *live = size_t(g_attached_workers.load() - g_detached_workers.load());
+    *released = size_t(g_detached_workers.load());
+    *records = 0;
+}
+
+extern "C" void guest_cpu_stats(GuestCpuStats* out) {
+    *out = GuestCpuStats{7, 5, 0, 1, 0, 0, 0};
 }
 
 extern "C" void sos_thread_label_set(const char*) {}
@@ -95,6 +136,15 @@ extern "C" void dcpgpu_startup_video_frame(const void* source) {
     const void* none = nullptr;
     g_startup_frame_source.compare_exchange_strong(none, source);
 }
+static std::atomic<int> g_videos_ended{0};
+extern "C" void dcpgpu_startup_video_ended(const void*) { ++g_videos_ended; }
+
+// Each call stands for one more guest frame the GPU thread prepared, unless a test freezes the count.
+static std::atomic<bool> g_frames_frozen{false};
+static std::atomic<std::uint64_t> g_frames_prepared{0};
+extern "C" std::uint64_t dcpgpu_frames_prepared() {
+    return g_frames_frozen ? g_frames_prepared.load() : ++g_frames_prepared;
+}
 
 extern "C" int runtime_file_translate(const char* guest, char* out, size_t size) {
     {
@@ -105,7 +155,7 @@ extern "C" int runtime_file_translate(const char* guest, char* out, size_t size)
     if (std::strncmp(guest, prefix, sizeof(prefix) - 1) != 0 || g_media_dir.empty()) {
         return -1;
     }
-    std::snprintf(out, size, "%s\\%s", g_media_dir.c_str(), guest + sizeof(prefix) - 1);
+    std::snprintf(out, size, "%s" SEPARATOR "%s", g_media_dir.c_str(), guest + sizeof(prefix) - 1);
     return 0;
 }
 
@@ -117,8 +167,43 @@ static void check(bool ok, const char* what) {
     }
 }
 
+template <class... Args>
+static void checkf(bool ok, const char* format, Args... args) {
+    char what[256];
+    std::snprintf(what, sizeof(what), format, args...);
+    check(ok, what);
+}
+
+// Built with SOS_GUEST_TEST_TRANSLATED, the player must reach every game callback the way ARM64 hosts do, through
+// guest_call_full (defined below): a callback entered any other way was called directly as host code.
+#ifdef SOS_GUEST_TEST_TRANSLATED
+static thread_local int t_guest_depth;
+static thread_local int t_thread_guest_entries;
+static std::atomic<int> g_guest_calls{0}, g_worker_guest_calls{0}, g_bad_guest_calls{0}, g_max_thread_guest_entries{0};
+static const std::thread::id g_main_thread = std::this_thread::get_id();
+static constexpr int kDirectGameCallExit = 3;
+[[noreturn]] static void direct_game_call() {
+    std::puts("  [fail] DIRECT GAME CALL: a game callback ran as host code, not through guest_call_full");
+    std::fflush(stdout);
+    std::_Exit(kDirectGameCallExit);
+}
+#define GAME_CALLBACK() (t_guest_depth > 0 ? void() : direct_game_call())
+#else
+#define GAME_CALLBACK() void()
+#endif
+
 // AvPlayer's workers name themselves "shadPS4:Av*"; the OS adds unrelated pool threads of its own.
 static int thread_count() {
+#ifndef _WIN32
+    int count = 0;
+    std::error_code ignored;
+    for (const auto& task : std::filesystem::directory_iterator("/proc/self/task", ignored)) {
+        std::string name;
+        std::getline(std::ifstream(task.path() / "comm"), name);
+        count += name.starts_with("shadPS4:Av");
+    }
+    return count;
+#else
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     THREADENTRY32 entry{sizeof(entry)};
     int count = 0;
@@ -142,6 +227,7 @@ static int thread_count() {
     }
     CloseHandle(snapshot);
     return count;
+#endif
 }
 
 static bool wait_until(const std::function<bool()>& condition, std::chrono::milliseconds limit = 10s) {
@@ -215,19 +301,32 @@ struct Api {
 // The game's allocator and file callbacks run guest code; here they are plain host functions.
 static std::atomic<int> g_allocations;
 static void* PS4_SYSV_ABI Alloc(void*, u32 align, u32 size) {
+    GAME_CALLBACK();
     ++g_allocations;
+#ifdef _WIN32
     return _aligned_malloc(size, align);
+#else
+    void* memory = nullptr;
+    return posix_memalign(&memory, std::max<size_t>(align, sizeof(void*)), size) ? nullptr : memory;
+#endif
 }
 static void PS4_SYSV_ABI Free(void*, void* memory) {
+    GAME_CALLBACK();
+#ifdef _WIN32
     _aligned_free(memory);
+#else
+    std::free(memory);
+#endif
 }
 static std::atomic<int> g_textures, g_live_textures;
 static void* PS4_SYSV_ABI AllocTexture(void* opaque, u32 align, u32 size) {
+    GAME_CALLBACK();
     ++g_textures;
     ++g_live_textures;
     return Alloc(opaque, align, size);
 }
 static void PS4_SYSV_ABI FreeTexture(void* opaque, void* memory) {
+    GAME_CALLBACK();
     --g_live_textures;
     Free(opaque, memory);
 }
@@ -272,8 +371,13 @@ struct GameWait {
 struct Player {
     Api* api = nullptr;
     AvPlayerHandle handle = nullptr;
-    std::atomic<int> ready{0}, play{0}, stop{0}, pause{0}, warnings{0}, events{0};
+    std::atomic<int> ready{0}, play{0}, stop{0}, pause{0}, warnings{0}, loop_warnings{0}, events{0};
     std::atomic<int> reentrant_errors{0};
+    std::atomic<int> buffering{0};
+    std::atomic<s32> last_state{0};
+    // One-shot calls made from inside the next matching event, as a game handler would.
+    std::atomic<bool> pause_resume_in_buffering{false}, stop_in_pause{false}, pause_in_stop{false};
+    std::atomic<s32> nested_pause{1}, nested_resume{1}, nested_stop{1};
     std::atomic<bool> close_in_ready{false}, close_in_stop{false}, start_in_ready{true}, touch_every_event{false};
     std::atomic<s32> close_result{-1};
     std::atomic<s32> jump_warning{0};
@@ -285,6 +389,7 @@ struct Player {
 };
 
 static void PS4_SYSV_ABI OnEvent(void* opaque, AvPlayerEvents event, s32, void* data) {
+    GAME_CALLBACK();
     auto* p = static_cast<Player*>(opaque);
     ++p->events;
     p->wait.signal(event == AvPlayerEvents::WarningId && data ? *static_cast<s32*>(data) : s32(event));
@@ -293,6 +398,9 @@ static void PS4_SYSV_ABI OnEvent(void* opaque, AvPlayerEvents event, s32, void* 
         if (p->api->stream_info(p->handle, 0, &info) != ORBIS_OK) {
             ++p->reentrant_errors;
         }
+    }
+    if (event != AvPlayerEvents::WarningId) {
+        p->last_state = s32(event);
     }
     switch (event) {
     case AvPlayerEvents::StateReady: {
@@ -325,13 +433,29 @@ static void PS4_SYSV_ABI OnEvent(void* opaque, AvPlayerEvents event, s32, void* 
         if (p->close_in_stop) {
             p->close_result = p->api->close(p->handle);
         }
+        if (p->pause_in_stop.exchange(false)) {
+            p->nested_pause = p->api->pause(p->handle);
+        }
         ++p->stop;
         break;
     case AvPlayerEvents::StatePause:
         ++p->pause;
+        if (p->stop_in_pause.exchange(false)) {
+            p->nested_stop = p->api->stop(p->handle);
+        }
+        break;
+    case AvPlayerEvents::StateBuffering:
+        ++p->buffering;
+        if (p->pause_resume_in_buffering.exchange(false)) {
+            p->nested_pause = p->api->pause(p->handle);
+            p->nested_resume = p->api->resume(p->handle);
+        }
         break;
     case AvPlayerEvents::WarningId:
         ++p->warnings;
+        if (data && *static_cast<s32*>(data) == ORBIS_AVPLAYER_ERROR_WAR_LOOPING_BACK) {
+            ++p->loop_warnings;
+        }
         if (data && *static_cast<s32*>(data) == ORBIS_AVPLAYER_ERROR_WAR_JUMP_COMPLETE) {
             p->jump_warning = ORBIS_AVPLAYER_ERROR_WAR_JUMP_COMPLETE;
             ++p->jump_count;
@@ -803,20 +927,23 @@ static void test_stop_is_not_eof(Api& a, int baseline) {
 struct GameFile {
     FILE* file = nullptr;
     std::atomic<int> opens{0}, reads{0}, closes{0};
+    std::atomic<int> worker_reads{0}, unattached_reads{0};
+    const std::thread::id owner = std::this_thread::get_id();
     std::string name;
-    std::atomic<DWORD> reader_thread{0};
 };
 
 static s32 PS4_SYSV_ABI GameOpen(void* opaque, const char* name) {
+    GAME_CALLBACK();
     auto* f = static_cast<GameFile*>(opaque);
     f->name = name;
     ++f->opens;
     static const char prefix[] = "/app0/";
-    const std::string path = g_media_dir + "\\" + (name + sizeof(prefix) - 1);
+    const std::string path = g_media_dir + SEPARATOR + (name + sizeof(prefix) - 1);
     f->file = std::fopen(path.c_str(), "rb");
     return f->file ? 1 : -1;
 }
 static s32 PS4_SYSV_ABI GameClose(void* opaque) {
+    GAME_CALLBACK();
     auto* f = static_cast<GameFile*>(opaque);
     ++f->closes;
     if (f->file) {
@@ -826,13 +953,18 @@ static s32 PS4_SYSV_ABI GameClose(void* opaque) {
     return 0;
 }
 static s32 PS4_SYSV_ABI GameRead(void* opaque, u8* buffer, u64 position, u32 length) {
+    GAME_CALLBACK();
     auto* f = static_cast<GameFile*>(opaque);
     ++f->reads;
-    f->reader_thread = GetCurrentThreadId();
+    if (std::this_thread::get_id() != f->owner) {
+        ++f->worker_reads;
+        if (!t_attached) ++f->unattached_reads;
+    }
     std::fseek(f->file, long(position), SEEK_SET);
     return s32(std::fread(buffer, 1, length, f->file));
 }
 static u64 PS4_SYSV_ABI GameSize(void* opaque) {
+    GAME_CALLBACK();
     auto* f = static_cast<GameFile*>(opaque);
     std::fseek(f->file, 0, SEEK_END);
     return u64(std::ftell(f->file));
@@ -851,8 +983,9 @@ static void test_file_replacement(Api& a, int baseline) {
         std::lock_guard lock(g_paths_mutex);
         translated = g_translated.size();
     }
-    check(add_clip(a, p), "AddSourceEx opens through the game's open callback");
-    check(file.opens == 1 && file.name == "/app0/tiny.mp4", "the callback gets the guest path");
+    // long.mp4 does not fit the AVIO buffer, so the workers have to call the read callback too.
+    check(add_clip(a, p, "/app0/long.mp4"), "AddSourceEx opens through the game's open callback");
+    check(file.opens == 1 && file.name == "/app0/long.mp4", "the callback gets the guest path");
     {
         std::lock_guard lock(g_paths_mutex);
         check(g_translated.size() == translated, "the runtime mapper is not used");
@@ -860,10 +993,201 @@ static void test_file_replacement(Api& a, int baseline) {
     check(wait_until([&] { return p.play > 0; }), "playback starts");
     u64 first = 0;
     check(pump(a, p, 5, &first) == 5, "frames arrive through the read callback");
-    check(file.reads > 0 && file.reader_thread != GetCurrentThreadId(), "the clip is read on a worker thread");
+    check(wait_until([&] { return file.worker_reads > 0; }), "the clip is read on a worker thread");
+    check(file.unattached_reads == 0, "every worker read runs on a thread with a guest thread record");
     check(a.close(p.handle) == ORBIS_OK, "Close succeeds");
     check(file.closes == 1, "the game's close callback runs once");
     check(threads_settle(baseline), "no worker thread survives Close");
+}
+
+// The streamer is driven directly here, without the player's guest-call wrappers, so its callbacks are host code.
+static s32 PS4_SYSV_ABI HostOpen(void* opaque, const char* name) {
+    auto* f = static_cast<GameFile*>(opaque);
+    ++f->opens;
+    f->file = std::fopen((g_media_dir + SEPARATOR + (name + 6)).c_str(), "rb");
+    return f->file ? 1 : -1;
+}
+static s32 PS4_SYSV_ABI HostClose(void* opaque) {
+    auto* f = static_cast<GameFile*>(opaque);
+    ++f->closes;
+    if (f->file) {
+        std::fclose(f->file);
+        f->file = nullptr;
+    }
+    return 0;
+}
+static s32 PS4_SYSV_ABI HostRead(void* opaque, u8* buffer, u64 position, u32 length) {
+    auto* f = static_cast<GameFile*>(opaque);
+    ++f->reads;
+    std::fseek(f->file, long(position), SEEK_SET);
+    return s32(std::fread(buffer, 1, length, f->file));
+}
+static u64 PS4_SYSV_ABI HostSize(void* opaque) {
+    auto* f = static_cast<GameFile*>(opaque);
+    std::fseek(f->file, 0, SEEK_END);
+    return u64(std::ftell(f->file));
+}
+
+// Each AVIO refill is one guest call of the game's read callback: the whole clip must take few callbacks, and the
+// bytes read through the buffer, also after a seek, must be the file's bytes.
+static void test_avio_reads() {
+    std::puts("media: AVIO buffer and the game's read callback");
+    GameFile file;
+    std::vector<u8> expected;
+    {
+        FILE* f = std::fopen((g_media_dir + SEPARATOR "long.mp4").c_str(), "rb");
+        if (f) {
+            std::fseek(f, 0, SEEK_END);
+            expected.resize(size_t(std::ftell(f)));
+            std::fseek(f, 0, SEEK_SET);
+            expected.resize(std::fread(expected.data(), 1, expected.size(), f));
+            std::fclose(f);
+        }
+    }
+    check(expected.size() > 2u * 1024 * 1024, "long.mp4 is read for the comparison");
+    PlaybackCounters counters;
+    AvPlayerFileStreamer streamer({&file, &HostOpen, &HostClose, &HostRead, &HostSize}, &counters);
+    check(streamer.Init("/app0/long.mp4") && streamer.GetContext() != nullptr, "the streamer opens the clip");
+    AVIOContext* io = streamer.GetContext();
+    if (!io || expected.empty()) {
+        return;
+    }
+    std::vector<u8> got(expected.size());
+    size_t at = 0;
+    while (at < got.size()) {
+        const int n = avio_read(io, got.data() + at, int(std::min<size_t>(4096, got.size() - at)));
+        if (n <= 0) {
+            break;
+        }
+        at += size_t(n);
+    }
+    check(at == expected.size() && got == expected, "4 KiB demuxer reads return the file byte for byte");
+    const size_t limit = expected.size() / kAvioBufferSize + 3;
+    checkf(size_t(file.reads.load()) <= limit, "the whole clip takes %d read callbacks, at most %zu",
+           file.reads.load(), limit);
+    checkf(counters.read_bytes >= expected.size() && counters.reads == u64(file.reads.load()),
+           "the stats count every callback and byte (%llu callbacks)", (unsigned long long)counters.reads);
+    const s64 middle = s64(expected.size() / 2 + 12345);
+    std::vector<u8> tail(100000);
+    const bool seeked = avio_seek(io, middle, SEEK_SET) == middle;
+    const int n = seeked ? avio_read(io, tail.data(), int(tail.size())) : -1;
+    check(n == int(tail.size()) && std::memcmp(tail.data(), expected.data() + middle, tail.size()) == 0,
+          "a read after a seek returns the bytes at the new position");
+}
+
+// The player converts straight into the guest buffer; the result must equal the old path, an NV12 picture copied
+// with CopyNV12Data, also for a clip whose pitch and height are padded (136x90 -> 192 pitch, 96 rows).
+static bool reference_frame(const char* name, u64 timestamp, std::vector<u8>& out, int& width, int& height) {
+    AVFormatContext* format = nullptr;
+    const std::string path = g_media_dir + SEPARATOR + name;
+    if (avformat_open_input(&format, path.c_str(), nullptr, nullptr) < 0) {
+        return false;
+    }
+    bool found = false;
+    const AVCodec* codec = nullptr;
+    const int index = avformat_find_stream_info(format, nullptr) >= 0
+                          ? av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, &codec, 0)
+                          : -1;
+    AVCodecContext* context = index >= 0 ? avcodec_alloc_context3(codec) : nullptr;
+    if (context && avcodec_parameters_to_context(context, format->streams[index]->codecpar) >= 0 &&
+        avcodec_open2(context, codec, nullptr) >= 0) {
+        const AVRational base = format->streams[index]->time_base;
+        AVPacket* packet = av_packet_alloc();
+        AVFrame* frame = av_frame_alloc();
+        AVFrame* nv12 = av_frame_alloc();
+        bool flushing = false;
+        while (!found) {
+            if (!flushing) {
+                const int r = av_read_frame(format, packet);
+                if (r < 0) {
+                    flushing = true;
+                    avcodec_send_packet(context, nullptr);
+                } else {
+                    if (packet->stream_index == index) {
+                        avcodec_send_packet(context, packet);
+                    }
+                    av_packet_unref(packet);
+                }
+            }
+            while (!found && avcodec_receive_frame(context, frame) == 0) {
+                if (u64(av_rescale_q(frame->best_effort_timestamp, base, AVRational{1, 1000})) == timestamp) {
+                    SwsContext* sws = sws_getContext(frame->width, frame->height, AVPixelFormat(frame->format),
+                                                     frame->width, frame->height, AV_PIX_FMT_NV12, SWS_FAST_BILINEAR,
+                                                     nullptr, nullptr, nullptr);
+                    nv12->format = AV_PIX_FMT_NV12;
+                    nv12->width = frame->width;
+                    nv12->height = frame->height;
+                    if (sws && av_frame_get_buffer(nv12, 0) >= 0 &&
+                        sws_scale(sws, frame->data, frame->linesize, 0, frame->height, nv12->data, nv12->linesize) >= 0) {
+                        width = frame->width;
+                        height = frame->height;
+                        const u32 pitch = (u32(width) + 63) & ~63u, rows = (u32(height) + 15) & ~15u;
+                        out.assign(size_t(pitch) * rows * 3 / 2, 0);
+                        Libraries::Videodec::CopyNV12Data(out.data(), out.size(), *nv12);
+                        found = true;
+                    }
+                    sws_freeContext(sws);
+                }
+                av_frame_unref(frame);
+            }
+            if (flushing && !found) {
+                break;
+            }
+        }
+        av_frame_free(&nv12);
+        av_frame_free(&frame);
+        av_packet_free(&packet);
+    }
+    avcodec_free_context(&context);
+    avformat_close_input(&format);
+    return found;
+}
+
+static void test_direct_conversion(Api& a, int baseline) {
+    std::puts("media: frames converted into the guest buffer");
+    for (const char* name : {"tiny.mp4", "odd.mp4"}) {
+        Player p;
+        open_player(a, p);
+        const std::string path = std::string("/app0/") + name;
+        add_clip(a, p, path.c_str());
+        check(wait_until([&] { return p.play > 0; }), "playback starts");
+        int compared = 0, equal = 0;
+        for (int i = 0; i < 6000 && compared < 3; ++i) {
+            AvPlayerFrameInfo audio{};
+            a.audio(p.handle, &audio);
+            AvPlayerFrameInfoEx frame{};
+            if (!a.video_ex(p.handle, &frame)) {
+                std::this_thread::sleep_for(2ms);
+                continue;
+            }
+            std::vector<u8> reference;
+            int width = 0, height = 0;
+            if (!reference_frame(name, frame.timestamp, reference, width, height)) {
+                continue;
+            }
+            ++compared;
+            const u32 pitch = (u32(width) + 63) & ~63u, rows = (u32(height) + 15) & ~15u;
+            const auto* got = static_cast<const u8*>(frame.p_data);
+            bool same = frame.details.video.pitch == pitch;
+            for (u32 y = 0; same && y < rows * 3 / 2; ++y) {
+                same = std::memcmp(got + size_t(y) * pitch, reference.data() + size_t(y) * pitch, size_t(width)) == 0;
+            }
+            equal += same;
+        }
+        checkf(compared == 3 && equal == 3, "%s: %d of %d frames equal the NV12 copy, padding rows included", name,
+               equal, compared);
+        check(a.close(p.handle) == ORBIS_OK, "Close succeeds");
+        check(threads_settle(baseline), "no worker thread survives Close");
+    }
+}
+
+static void test_tuning() {
+    std::puts("decoder threads and read buffer");
+    check(VideoDecoderThreads(32, true) == 4 && VideoDecoderThreads(8, true) == 4 && VideoDecoderThreads(6, true) == 3 &&
+              VideoDecoderThreads(2, true) == 1 && VideoDecoderThreads(1, true) == 1 && VideoDecoderThreads(0, true) == 1,
+          "half the cores, one to four threads; an unknown core count decodes on one");
+    check(VideoDecoderThreads(32, false) == 1, "a codec without frame or slice threads keeps one");
+    check(kAvioBufferSize >= 32 * 1024, "the read buffer is at least FFmpeg's default");
 }
 
 static void test_looping(Api& a, int baseline) {
@@ -876,6 +1200,51 @@ static void test_looping(Api& a, int baseline) {
     check(a.looping(p.handle, true) == ORBIS_OK, "SetLooping succeeds");
     check(a.start(p.handle) == ORBIS_OK, "Start follows");
     check(pump(a, p, 40, nullptr, 30s) == 40 && a.is_active(p.handle), "a looping clip keeps delivering past its end");
+    check(a.close(p.handle) == ORBIS_OK, "Close succeeds");
+    check(threads_settle(baseline), "no worker thread survives Close");
+}
+
+// long.mp4 is larger than FFmpeg's probe buffer, like the game's videos: its loop must seek through the demuxer's
+// index. A seek of the byte stream to 0 made the mp4 demuxer drop that index, so every later read was the end of the
+// file and each one sent the game another loop warning; on ARM64 that storm of callbacks overran FEX's call-return stack.
+static void test_looping_large_clip(Api& a, int baseline) {
+    std::puts("media: looping a clip larger than the demuxer's buffer");
+    Player p;
+    p.start_in_ready = false;
+    p.api = &a;
+    auto init = make_init(&p);
+    check(a.init_ex(&init, &p.handle) == ORBIS_OK && a.sync_mode(p.handle, AvPlayerAvSyncMode::None) == ORBIS_OK,
+          "InitEx and SetAvSyncMode(None)");
+    check(add_clip(a, p, "/app0/long.mp4") && wait_ready(p), "the large clip opens");
+    check(a.looping(p.handle, true) == ORBIS_OK && a.start(p.handle) == ORBIS_OK, "SetLooping and Start");
+    int loops = 0, after_first_loop = 0;
+    u64 previous = 0;
+    bool first = true;
+    const auto end = std::chrono::steady_clock::now() + 25s;
+    while (std::chrono::steady_clock::now() < end && (loops < 2 || after_first_loop < 10)) {
+        AvPlayerFrameInfo audio{};
+        a.audio(p.handle, &audio);
+        AvPlayerFrameInfoEx frame{};
+        if (!a.video_ex(p.handle, &frame)) {
+            std::this_thread::sleep_for(1ms);
+            continue;
+        }
+        if (!first && frame.timestamp < previous) {
+            ++loops;
+        } else if (loops) {
+            ++after_first_loop;
+        }
+        first = false;
+        previous = frame.timestamp;
+    }
+    char what[160];
+    std::snprintf(what, sizeof(what), "the clip loops twice and keeps delivering frames (%d loops, %d frames after the first)", loops,
+                  after_first_loop);
+    check(loops >= 2 && after_first_loop >= 10, what);
+    std::this_thread::sleep_for(300ms);
+    const int warnings = p.loop_warnings;
+    std::snprintf(what, sizeof(what), "one loop warning per loop, no warning storm (%d warnings, %d loops)", warnings, loops);
+    check(warnings >= loops && warnings <= loops + 2, what);
     check(a.close(p.handle) == ORBIS_OK, "Close succeeds");
     check(threads_settle(baseline), "no worker thread survives Close");
 }
@@ -947,14 +1316,14 @@ static void test_close_variants(Api& a, int baseline) {
 static constexpr s32 GameVideoBuffers = 6;
 static constexpr size_t ClipFrames = 30;
 
-static bool open_video(Api& a, Player& p, s32 buffers) {
+static bool open_video(Api& a, Player& p, s32 buffers, const char* path = "/app0/video.mp4") {
     p.api = &a;
     auto init = make_init(&p);
     init.num_output_video_framebuffers = buffers;
     if (a.init_ex(&init, &p.handle) != ORBIS_OK || a.sync_mode(p.handle, AvPlayerAvSyncMode::None) != ORBIS_OK) {
         return false;
     }
-    return add_clip(a, p, "/app0/video.mp4") && wait_until([&] { return p.play > 0; });
+    return add_clip(a, p, path) && wait_until([&] { return p.play > 0; });
 }
 
 static bool next_frame(Api& a, Player& p, AvPlayerFrameInfoEx& frame) {
@@ -1004,13 +1373,6 @@ static bool follows(const AvPlayerFrameInfoEx& next, u64 previous) {
     return next.timestamp > previous && next.timestamp - previous < 100;
 }
 
-template <class... Args>
-static void checkf(bool ok, const char* format, Args... args) {
-    char what[256];
-    std::snprintf(what, sizeof(what), format, args...);
-    check(ok, what);
-}
-
 static void test_decode_ahead(Api& a, int baseline) {
     std::puts("decode-ahead: output buffers, frames decoded while the game holds one");
     for (const s32 buffers : {2, 3, 4, GameVideoBuffers}) {
@@ -1035,6 +1397,97 @@ static void test_decode_ahead(Api& a, int baseline) {
         checkf(wait_until([&] { return p.stop == 1; }, 5s), "%d requested: one Stop event after the last frame", buffers);
         checkf(a.close(p.handle) == ORBIS_OK && g_live_textures == live, "%d requested: Close returns every video buffer", buffers);
     }
+    check(threads_settle(baseline), "no worker thread survives");
+}
+
+// The game's render thread and the GPU thread may still read the previous frame from guest memory after the game takes
+// the next one: that buffer must not be decoded into before the GPU has prepared two more frames.
+static void test_shown_buffer_hold(Api& a, int baseline) {
+    std::puts("decode-ahead: the buffer the game moved past waits for two prepared frames before the decoder refills it");
+    Player p;
+    const int live = g_live_textures;
+    AvPlayerFrameInfoEx first{}, second{}, third{};
+    const bool got = open_video(a, p, GameVideoBuffers) && next_frame(a, p, first);
+    settle_decoded();
+    g_frames_frozen = true;
+    g_held_buffer = reinterpret_cast<VAddr>(first.p_data);
+    g_held_buffer_writes = 0;
+    const bool next = got && a.video_ex(p.handle, &second) && follows(second, first.timestamp);
+    std::this_thread::sleep_for(200ms);
+    checkf(next && g_held_buffer_writes == 0,
+           "the previous frame's buffer is not decoded into while no frame is prepared (%d writes)",
+           g_held_buffer_writes.load());
+    g_frames_prepared += 2;
+    const bool more = a.video_ex(p.handle, &third) && follows(third, second.timestamp);
+    check(more && wait_until([] { return g_held_buffer_writes.load() >= 1; }, 3s),
+          "two prepared frames later the decoder refills it");
+    g_held_buffer = 0;
+    g_frames_frozen = false;
+    std::vector<u64> timestamps{first.timestamp, second.timestamp, third.timestamp};
+    drain_video(a, p, timestamps);
+    check(whole_clip(timestamps), "all 30 frames delivered once, in order");
+    check(a.close(p.handle) == ORBIS_OK && g_live_textures == live, "Close returns every video buffer, held ones included");
+    check(threads_settle(baseline), "no worker thread survives");
+}
+
+static void test_held_buffers_never_starve(Api& a, int baseline) {
+    std::puts("decode-ahead: with no frame prepared, a held buffer goes back once the decoder has nothing else");
+    for (const s32 buffers : {2, GameVideoBuffers}) {
+        Player p;
+        AvPlayerFrameInfoEx first{};
+        const bool got = open_video(a, p, buffers) && next_frame(a, p, first);
+        g_frames_frozen = true;
+        std::vector<u64> timestamps{first.timestamp};
+        drain_video(a, p, timestamps);
+        g_frames_frozen = false;
+        checkf(got && whole_clip(timestamps), "%d requested: with nothing prepared all 30 frames still arrive in order (got %zu)",
+               buffers, timestamps.size());
+        a.close(p.handle);
+    }
+    check(threads_settle(baseline), "no worker thread survives");
+}
+
+// queue.mp4: 8 s at 60 fps with AAC, as the intro. The game takes audio frames faster than they play and its video one
+// frame at a time: the demuxer must stay a bounded distance ahead of the video instead of reading the file to its end.
+static constexpr size_t QueueClipFrames = 480;
+
+static void test_demux_queue_bound(Api& a, int baseline) {
+    std::puts("demux: audio drained faster than it plays, video held; the demuxer stays about two seconds ahead");
+    Player p;
+    AvPlayerFrameInfoEx held{};
+    const bool got = open_video(a, p, GameVideoBuffers, "/app0/queue.mp4") && next_frame(a, p, held);
+    u64 last_audio = 0;
+    const auto hold_end = std::chrono::steady_clock::now() + 1500ms;
+    while (std::chrono::steady_clock::now() < hold_end) {
+        AvPlayerFrameInfo audio{};
+        if (a.audio(p.handle, &audio)) {
+            last_audio = std::max<u64>(last_audio, audio.timestamp);
+        } else {
+            std::this_thread::sleep_for(2ms);
+        }
+    }
+    checkf(got && last_audio > 0 && last_audio < 4000,
+           "with video held at its first frame audio stops %llu ms in, under 4 s of the 8 s clip",
+           static_cast<unsigned long long>(last_audio));
+    std::vector<u64> timestamps{held.timestamp};
+    const auto end = std::chrono::steady_clock::now() + 20s;
+    while (a.is_active(p.handle) && std::chrono::steady_clock::now() < end) {
+        AvPlayerFrameInfo audio{};
+        a.audio(p.handle, &audio);
+        AvPlayerFrameInfoEx frame{};
+        if (a.video_ex(p.handle, &frame)) {
+            timestamps.push_back(frame.timestamp);
+        } else {
+            std::this_thread::sleep_for(1ms);
+        }
+    }
+    bool ordered = true;
+    for (size_t i = 1; i < timestamps.size(); ++i) {
+        ordered = ordered && timestamps[i] > timestamps[i - 1];
+    }
+    checkf(ordered && timestamps.size() == QueueClipFrames, "then all %zu frames arrive once, in order (got %zu)",
+           QueueClipFrames, timestamps.size());
+    a.close(p.handle);
     check(threads_settle(baseline), "no worker thread survives");
 }
 
@@ -1162,6 +1615,156 @@ static void test_stop_close_with_queue(Api& a, int baseline) {
     check(threads_settle(baseline), "no worker thread survives");
 }
 
+// The game's read callback with a gate: while it is closed the demuxer waits inside the callback, the decoder drains
+// the packets it has and the controller switches Play to Buffering, until the test opens it again.
+struct GatedFile : GameFile {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool closed = false;
+    std::atomic<int> blocked{0};
+
+    void close_gate() {
+        std::lock_guard lock(mutex);
+        closed = true;
+    }
+    void open_gate() {
+        {
+            std::lock_guard lock(mutex);
+            closed = false;
+        }
+        cv.notify_all();
+    }
+};
+
+static s32 PS4_SYSV_ABI GatedRead(void* opaque, u8* buffer, u64 position, u32 length) {
+    GAME_CALLBACK();
+    auto* f = static_cast<GatedFile*>(static_cast<GameFile*>(opaque));
+    {
+        std::unique_lock lock(f->mutex);
+        if (f->closed) {
+            ++f->blocked;
+            f->cv.wait_for(lock, 15s, [f] { return !f->closed; });
+            --f->blocked;
+        }
+    }
+    std::fseek(f->file, long(position), SEEK_SET);
+    return s32(std::fread(buffer, 1, length, f->file));
+}
+
+static void take_frames(Api& a, Player& p) {
+    AvPlayerFrameInfo audio{};
+    AvPlayerFrameInfoEx video{};
+    a.audio(p.handle, &audio);
+    a.video_ex(p.handle, &video);
+}
+
+// The controller moves Play to Buffering on its own; Pause and Resume must hold against it, also from its event.
+static void test_pause_against_buffering(Api& a, int baseline) {
+    std::puts("state races: Pause and Resume against the controller's Buffering");
+    Player p;
+    GatedFile file;
+    p.api = &a;
+    auto init = make_init(&p);
+    init.file_replacement = {static_cast<GameFile*>(&file), &GameOpen, &GameClose, &GatedRead, &GameSize};
+    check(a.init_ex(&init, &p.handle) == ORBIS_OK && a.sync_mode(p.handle, AvPlayerAvSyncMode::None) == ORBIS_OK &&
+              add_clip(a, p, "/app0/long.mp4") && wait_until([&] { return p.play > 0; }),
+          "the long clip plays through a read callback the test can hold");
+    settle_decoded();
+    check(a.pause(p.handle) == ORBIS_OK && a.resume(p.handle) == ORBIS_OK,
+          "Pause and Resume with the decoder waiting for a buffer and the demuxer for queue space");
+    check(pump(a, p, 3, nullptr, 5s) == 3, "frames follow that Resume");
+
+    file.close_gate();
+    check(wait_until([&] {
+              take_frames(a, p);
+              return file.blocked > 0 && p.last_state == s32(AvPlayerEvents::StateBuffering);
+          }),
+          "with the demuxer held in the read callback the controller reports Buffering");
+    check(a.pause(p.handle) == ORBIS_OK, "Pause while the controller holds Buffering succeeds");
+    const int buffering = p.buffering;
+    p.pause_resume_in_buffering = true;
+    check(a.resume(p.handle) == ORBIS_OK, "Resume after a Pause taken from Buffering succeeds");
+    check(wait_until([&] { return p.nested_resume != 1; }, 5s) && p.buffering > buffering,
+          "the controller enters Buffering again by itself while the demuxer is still held");
+    check(p.nested_pause == ORBIS_OK && p.nested_resume == ORBIS_OK,
+          "Pause and Resume from the game's Buffering handler, on the controller thread, both succeed");
+    check(wait_until([&] { return p.buffering > buffering + 1; }, 5s), "and Buffering follows that Resume too");
+
+    file.open_gate();
+    check(wait_until([&] { return p.last_state == s32(AvPlayerEvents::StatePlay); }, 5s),
+          "the controller leaves Buffering once the demuxer reads again: no wakeup is lost");
+    check(pump(a, p, 3, nullptr, 5s) == 3, "frames follow");
+    check(a.close(p.handle) == ORBIS_OK, "Close succeeds");
+    check(threads_settle(baseline), "no worker thread survives");
+}
+
+// The decoders end the file while the player is paused: Resume must still let the queued frame out.
+static void test_eof_while_paused(Api& a, int baseline) {
+    std::puts("state races: the end of the file reached while paused");
+    Player p;
+    const int decoded = g_decoded;
+    AvPlayerFrameInfoEx held{};
+    check(open_video(a, p, GameVideoBuffers) && next_frame(a, p, held), "the first frame is delivered");
+    gate_from(decoded + int(ClipFrames));
+    std::vector<u64> timestamps{held.timestamp};
+    wait_until([&] {
+        AvPlayerFrameInfoEx frame{};
+        if (a.video_ex(p.handle, &frame)) {
+            timestamps.push_back(frame.timestamp);
+            return false;
+        }
+        return g_gate_blocked == 1;
+    });
+    check(timestamps.size() == ClipFrames - 1, "29 frames delivered while the decoder holds the last one");
+    check(a.pause(p.handle) == ORBIS_OK, "Pause with the last frame still in the decoder");
+    gate_from(INT32_MAX);
+    check(wait_until([&] { return thread_count() <= baseline + 1; }, 5s),
+          "the decoders and the demuxer end the file while the player is paused");
+    check(a.resume(p.handle) == ORBIS_OK, "Resume after the end of the file succeeds");
+    const auto end = std::chrono::steady_clock::now() + 5s;
+    while (a.is_active(p.handle) && std::chrono::steady_clock::now() < end) {
+        AvPlayerFrameInfoEx frame{};
+        if (a.video_ex(p.handle, &frame)) {
+            timestamps.push_back(frame.timestamp);
+        } else {
+            std::this_thread::sleep_for(1ms);
+        }
+    }
+    check(whole_clip(timestamps), "the frame queued during the pause is delivered: all 30, once, in order");
+    check(wait_until([&] { return p.stop == 1; }, 3s), "one Stop event follows the last frame");
+    a.close(p.handle);
+    check(threads_settle(baseline), "no worker thread survives");
+}
+
+static void test_stop_against_pause(Api& a, int baseline) {
+    std::puts("state races: Stop and Pause from each other's handlers, Close while every worker waits");
+    {
+        Player p;
+        AvPlayerFrameInfoEx frame{};
+        check(open_video(a, p, GameVideoBuffers) && next_frame(a, p, frame), "the player delivers frames");
+        p.stop_in_pause = true;
+        check(a.pause(p.handle) == ORBIS_OK && p.nested_stop == ORBIS_OK, "Stop from the game's Pause handler succeeds");
+        check(a.resume(p.handle) == ORBIS_AVPLAYER_ERROR_OPERATION_FAILED, "Resume after that Stop is refused");
+        check(a.start(p.handle) == ORBIS_OK && next_frame(a, p, frame), "Start plays again: the Stop released the pause");
+        p.pause_in_stop = true;
+        check(a.stop(p.handle) == ORBIS_OK && p.nested_pause == ORBIS_AVPLAYER_ERROR_OPERATION_FAILED,
+              "Pause from the game's Stop handler is refused without blocking");
+        check(a.start(p.handle) == ORBIS_OK && next_frame(a, p, frame), "and Start plays again");
+        a.close(p.handle);
+    }
+    {
+        Player p;
+        open_player(a, p);
+        check(add_clip(a, p, "/app0/long.mp4") && wait_until([&] { return p.play > 0; }), "the long clip plays");
+        settle_decoded();
+        check(a.pause(p.handle) == ORBIS_OK, "Pause with every queue full");
+        const auto start = std::chrono::steady_clock::now();
+        check(a.close(p.handle) == ORBIS_OK && std::chrono::steady_clock::now() - start < 2s,
+              "Close while paused, the demuxer and the decoder waiting on their queues, returns at once");
+    }
+    check(threads_settle(baseline), "no worker thread survives");
+}
+
 struct Drained {
     int frames = 0;
     bool audio_silent = true;
@@ -1187,6 +1790,184 @@ static Drained drain(Api& a, Player& p) {
     return result;
 }
 
+#ifdef SOS_GUEST_TEST_TRANSLATED
+// The guest CPU of this test: the "guest" entries are the SysV callbacks above, run with the six integer registers.
+extern "C" uint64_t guest_call_full(uintptr_t entry, const uint64_t* args, unsigned count, const uint64_t*,
+                                    unsigned xmm_count, uint64_t xmm_out[2]) {
+    using Entry = uint64_t PS4_SYSV_ABI (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+    ++g_guest_calls;
+    if (std::this_thread::get_id() != g_main_thread) {
+        ++g_worker_guest_calls;
+        const int entries = ++t_thread_guest_entries;
+        int max = g_max_thread_guest_entries;
+        while (entries > max && !g_max_thread_guest_entries.compare_exchange_weak(max, entries)) {
+        }
+    }
+    if (entry == 0 || count > 6 || xmm_count != 0) {
+        ++g_bad_guest_calls;
+        return 0;
+    }
+    uint64_t a[6] = {};
+    std::memcpy(a, args, count * sizeof(*args));
+    ++t_guest_depth;
+    uint64_t rax = reinterpret_cast<Entry>(entry)(a[0], a[1], a[2], a[3], a[4], a[5]);
+    --t_guest_depth;
+    if (xmm_out) {
+        xmm_out[0] = xmm_out[1] = 0;
+    }
+    // A 32-bit guest result leaves the upper half of rax undefined.
+    const auto* fn = reinterpret_cast<const void*>(entry);
+    if (fn == reinterpret_cast<const void*>(&GameOpen) || fn == reinterpret_cast<const void*>(&GameClose) ||
+        fn == reinterpret_cast<const void*>(&GameRead)) {
+        rax = (rax & 0xffffffffull) | 0xdeadbeef00000000ull;
+    }
+    return rax;
+}
+
+static void test_guest_call_adapter() {
+    std::puts("game callbacks through the guest CPU adapter (the ARM64 path)");
+    check(g_bad_guest_calls == 0, "every guest call has an entry and integer arguments only");
+    if (!g_media_dir.empty()) {
+        check(g_guest_calls > 0 && g_worker_guest_calls > 0,
+              "allocator, file and event callbacks reach guest_call_full, also from the player's worker threads");
+        const int settled = g_guest_calls;
+        std::this_thread::sleep_for(100ms);
+        check(g_guest_calls == settled, "no game callback runs after every player closed");
+        // Every entry is a guest call; a storm means a read or poll loop calls the game far more often than needed.
+        char what[160];
+        std::snprintf(what, sizeof(what), "no player thread calls the game in a storm (busiest thread: %d calls)",
+                      g_max_thread_guest_entries.load());
+        check(g_max_thread_guest_entries < 20000, what);
+    }
+}
+#endif
+
+// The periodic "AvPlayer stats" line: deltas between lines, peaks per line, rates per second.
+static void test_playback_stats() {
+    using namespace Libraries::AvPlayer;
+    PlaybackCounters counters;
+    PlaybackTotals totals;
+    counters.decoded = 150;
+    counters.decode_ns = 150ull * 10'000'000;
+    counters.shown = 148;
+    counters.empty_polls = 152;
+    counters.reads = 1400;
+    counters.read_bytes = 5ull * 1024 * 1024;
+    counters.read_ns = 500'000'000;
+    RaiseTo(counters.decode_peak_ns, 30'000'000);
+    RaiseTo(counters.decode_peak_ns, 12'000'000);
+    counters.OnGap(40'000'000, 40'000'000);
+    counters.OnGap(70'000'000, 20'000'000);
+    counters.OnGap(50'000'000, 50'000'000);
+    counters.forced_releases = 3;
+    PlaybackSample first = totals.Take(counters);
+    const std::atomic<uint64_t> uploads{200}, held_uploads{40}, reused_uploads{0};
+    totals.TakeUploads(uploads, held_uploads, reused_uploads, first);
+    first.held_buffers = 2;
+    first.sync = {true, true, 1984, 7, -31};
+    first.video_frames = 5;
+    first.guest.host_threads_live = 4;
+    first.guest.host_threads_released = 12;
+    first.guest.cpu = GuestCpuStats{20, 15, 0, 2, 0, 0, 0};
+    const std::string line =
+        FormatPlaybackStats({"h264", "software", 1920, 1080, 30.0, 4, "frame", 64}, first, 5.0);
+    check(line.find("AvPlayer stats: h264 software 1920x1080 30.00 fps, 4 frame threads, avio 64 KiB |") == 0,
+          "stats: codec, decoder, size, nominal rate, decoder threads and read buffer");
+    check(line.find("guest host threads 4 live 12 released, contexts 5 live 15 released, call-return unbalanced 0 "
+                    "re-centred 2") != std::string::npos,
+          "stats: guest attachments and translator contexts");
+    check(FormatPlaybackStats({"h264", "software", 1920, 1080, 30.0}, first, 5.0).find("1 single thread, avio 0 KiB") !=
+              std::string::npos,
+          "stats: a single-threaded decoder");
+    check(line.find("decoded 30.0/s, shown 29.6/s, empty polls 30.4/s, longest gap 70 ms (decoder late 20 ms)") != std::string::npos,
+          "stats: decoded and shown rates, repeats, and the longest gap with the decoder's part of it");
+    check(line.find("decode avg 10.0 ms peak 30.0 ms") != std::string::npos, "stats: decode average and peak");
+    check(line.find("reads 280/s 1.00 MiB/s, callback avg 0.36 ms") != std::string::npos &&
+              line.find("busy 10%") != std::string::npos,
+          "stats: read callbacks, bytes and blocked share");
+    check(line.find("a/v drift +7 ms worst -31 ms, game buffers 1984 ms of audio") != std::string::npos &&
+              line.find("queues video 5 frames") != std::string::npos,
+          "stats: audio/video drift apart from the audio the game buffers, and queue depths");
+    PlaybackSample filling;
+    filling.sync = {true, false, 640, 0, 0};
+    check(FormatPlaybackStats({}, filling, 5.0).find("a/v game filling its audio buffer, 640 ms ahead") != std::string::npos,
+          "stats: no drift is claimed while the game fills its audio buffer");
+    check(line.find("gpu uploads 200, of held buffers 40, of reused buffers 0, held 2, forced 3") != std::string::npos,
+          "stats: GPU uploads of the video buffers by owner, held and forced buffers");
+    counters.decoded = 180;
+    const PlaybackSample second = totals.Take(counters);
+    check(second.decoded == 30 && second.shown == 0 && second.decode_peak_ns == 0 && second.shown_gap_peak_ns == 0 &&
+              second.shown_gap_late_ns == 0,
+          "stats: the next line counts only what is new and starts its peaks again");
+    check(FormatPlaybackStats({}, PlaybackSample{}, 0.0).find("a/v n/a") != std::string::npos,
+          "stats: no audio or video clock yet");
+}
+
+// A game that shows 30 fps video and takes 1024-sample 48 kHz audio frames until its own 2 s buffer is full, then as they
+// play. `video_late_ms` delays every video frame from `late_from_ms` on.
+struct SyncRun {
+    Libraries::AvPlayer::SyncMeter meter;
+    int64_t clip_ms, now_ms = 0, audio_frame = 0, video_frame = 0;
+
+    explicit SyncRun(int64_t clip) : clip_ms(clip) { meter.Reset(clip); }
+
+    void Play(int64_t for_ms, int64_t late_from_ms = -1, int64_t video_late_ms = 0) {
+        for (const int64_t end = now_ms + for_ms; now_ms < end; ++now_ms) {
+            const int64_t late = late_from_ms >= 0 && now_ms >= late_from_ms ? video_late_ms : 0;
+            while (video_frame * 100 / 3 + late <= now_ms) {
+                meter.OnVideo(video_frame * 100 / 3 % clip_ms);
+                ++video_frame;
+            }
+            // Six times real time while the buffer fills.
+            const int64_t wanted = std::min(now_ms * 6, now_ms + 2000);
+            while (audio_frame * 1024 / 48 <= wanted) {
+                meter.OnAudio(audio_frame * 1024 / 48 % clip_ms, now_ms);
+                ++audio_frame;
+            }
+        }
+    }
+};
+
+static void test_sync_meter() {
+    using Reading = Libraries::AvPlayer::SyncMeter::Reading;
+    {
+        SyncRun run(60'000);
+        check(!run.meter.Take().known, "sync: nothing is known before the first frames");
+        run.Play(300);
+        const Reading filling = run.meter.Take();
+        check(filling.known && !filling.primed, "sync: a filling audio buffer gives no drift");
+        run.Play(4'700);
+        const Reading full = run.meter.Take();
+        check(full.primed && std::llabs(full.drift_ms) <= 5 && std::llabs(full.worst_ms) <= 60,
+              "sync: two seconds of audio the game buffers are no drift");
+        check(full.ahead_ms > 1'900 && full.ahead_ms < 2'100, "sync: the game's audio buffer is measured, not assumed");
+        run.Play(5'000);
+        const Reading steady = run.meter.Take();
+        check(steady.primed && std::llabs(steady.drift_ms) <= 5, "sync: steady playback keeps its drift at zero");
+        check(!run.meter.Take().known, "sync: a line without new audio claims nothing");
+    }
+    {
+        SyncRun run(60'000);
+        run.Play(5'000);
+        run.meter.Take();
+        run.Play(5'000, 5'000, 250);
+        const Reading late = run.meter.Take();
+        check(late.primed && late.drift_ms <= -230 && late.drift_ms >= -270 && late.worst_ms <= -250,
+              "sync: video that falls 250 ms behind the sound is reported as such");
+    }
+    {
+        SyncRun run(6'000);
+        run.Play(5'000);
+        run.meter.Take();
+        run.Play(5'000);
+        const Reading looped = run.meter.Take();
+        check(looped.primed && std::llabs(looped.drift_ms) <= 40 && std::llabs(looped.worst_ms) <= 100,
+              "sync: a clip that loops, audio two seconds before video, is no drift");
+        run.meter.Reset(6'000);
+        check(!run.meter.Take().known, "sync: a new playback starts without the previous one's baseline");
+    }
+}
+
 int main() {
     std::thread([] {
         std::this_thread::sleep_for(180s);
@@ -1203,6 +1984,9 @@ int main() {
     Api a;
 
     test_abi();
+    test_tuning();
+    test_playback_stats();
+    test_sync_meter();
     test_registry();
     test_log_callback(a);
     test_invalid_handles(a);
@@ -1215,16 +1999,30 @@ int main() {
         test_jump_complete(a, baseline);
         test_stop_is_not_eof(a, baseline);
         test_looping(a, baseline);
+        test_looping_large_clip(a, baseline);
         test_file_replacement(a, baseline);
+        test_avio_reads();
+        test_direct_conversion(a, baseline);
         test_close_variants(a, baseline);
         test_decode_ahead(a, baseline);
         test_late_frame_drop(a, baseline);
+        test_shown_buffer_hold(a, baseline);
+        test_held_buffers_never_starve(a, baseline);
+        test_demux_queue_bound(a, baseline);
         test_eof_with_held_frame(a, baseline);
         test_pause_jump_with_queue(a, baseline);
         test_stop_close_with_queue(a, baseline);
+        test_pause_against_buffering(a, baseline);
+        test_eof_while_paused(a, baseline);
+        test_stop_against_pause(a, baseline);
+        check(wait_until([] { return g_detached_workers.load() == g_attached_workers.load(); }),
+              "every worker of every closed player released its guest attachment");
     } else {
         std::puts("media tests skipped: AVPLAYER_TEST_MEDIA is not set");
     }
+#ifdef SOS_GUEST_TEST_TRANSLATED
+    test_guest_call_adapter();
+#endif
     std::printf(failures ? "%d failure(s)\n" : "all AvPlayer tests passed\n", failures);
     std::fflush(stdout);
     std::_Exit(failures ? 1 : 0);

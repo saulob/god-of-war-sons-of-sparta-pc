@@ -5,6 +5,7 @@
 // through exact path aliases.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -58,11 +59,19 @@ bool ReadXboxPrompts(const IconFiles& files, XboxPrompts& prompts);
 // True when the files are the analysed game data with the complete set, with the glyph pixels in place.
 bool HasControllerIcons(const IconFiles& files);
 
-enum class IconPatchResult { kPrepared, kComplete, kUnsupported, kFailed };
+enum class IconPatchResult { kPrepared, kComplete, kUnsupported, kFailed, kCancelled };
+
+// The bytes a preparation has read, written and compared, out of the bytes it will; another thread reads them for a progress
+// bar (total 0: not known yet). Setting `cancel` stops the preparation at its next block, and nothing is left behind.
+struct IconProgress {
+    std::atomic<std::uint64_t> done{0};
+    std::atomic<std::uint64_t> total{0};
+    std::atomic<bool> cancel{false};
+};
 
 // Writes a complete corrected pair to `out` when the source lacks the directions. Nothing is written for any other result.
 // `report` receives one line per step, for the log.
-IconPatchResult PatchControllerIcons(const IconFiles& source, const IconFiles& out, std::string& report);
+IconPatchResult PatchControllerIcons(const IconFiles& source, const IconFiles& out, std::string& report, IconProgress* progress = nullptr);
 
 enum class IconPlanKind { kUseOriginal, kUsePrepared, kPrepare };
 
@@ -77,6 +86,7 @@ struct IconPlan {
 IconPlan PlanControllerIcons(const std::filesystem::path& media, const std::filesystem::path& cache);
 
 // Runs the preparation a kPrepare plan asked for, then plans again. `report` receives the log lines.
-IconPlan PrepareControllerIcons(const std::filesystem::path& media, const std::filesystem::path& cache, std::string& report);
+IconPlan PrepareControllerIcons(const std::filesystem::path& media, const std::filesystem::path& cache, std::string& report,
+                                IconProgress* progress = nullptr);
 
 }  // namespace sos

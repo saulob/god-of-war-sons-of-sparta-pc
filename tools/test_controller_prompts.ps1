@@ -8,10 +8,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_prompts_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'prompts'
+try {
 
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
@@ -30,8 +28,7 @@ $rootText = $root.Replace('\', '/')
     (Join-Path $root 'tests\controller_prompts_tests.cpp') @objects '-L' (Join-Path (Split-Path $tc.Bin) 'lib') '-lZydis' '-lZycore' '-o' $exe
 if ($LASTEXITCODE -ne 0) { throw 'could not compile the controller prompts test' }
 
-& $exe
-$result = $LASTEXITCODE
+$result = Invoke-SosScratchTemp $temp { & $exe | Out-Host; $LASTEXITCODE }
 
 $python = Get-Command python3, python -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($python) {
@@ -41,5 +38,7 @@ if ($python) {
     if ($LASTEXITCODE -ne 0) { $result = 1 }
 }
 else { Write-Host '  [skip] no Python: the prompt assets and the game code were not read' }
-Remove-Item -LiteralPath $temp -Recurse -Force
+} finally {
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
+}
 exit $result

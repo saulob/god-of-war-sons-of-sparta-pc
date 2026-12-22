@@ -57,3 +57,18 @@ eboot.bin
 /.github/copilot-instructions.md
 /.agents/rules/general.md
 /.ai-instructions/
+
+# Android package (android/): Gradle state, local SDK paths and the OpenSSL sources it builds
+/android/.gradle/
+/android/.idea/
+/android/local.properties
+/android/app/.cxx/
+/android/app/build/
+/third_party/openssl-android/
+*.iml
+
+# Android signing material is never tracked
+*.jks
+*.keystore
+keystore.properties
+signing.properties

@@ -78,6 +78,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.rcas_strength = DcpGraphics::ParseRcasStrength(ParseInt(value, -1));
     } else if (key == "smaa") {
         v.smaa = ParseBool(value, v.smaa);
+    } else if (key == "launcher_language") {
+        v.ui_language = value;
     } else if (key == "graphics_card") {
         v.graphics_card = value == "automatic" ? std::string() : value;
     } else if (key == "renderer") {
@@ -85,7 +87,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
     } else if (key == "render_resolution") {
         v.render_resolution = DcpGraphics::ParseRenderResolution(value);
     } else if (key == "aspect_ratio") {
-        v.aspect_ratio = DcpGraphics::ParseAspectRatio(value).key;
+        v.aspect_ratio = value == DcpGraphics::AutoAspectRatioKey ? value : DcpGraphics::ParseAspectRatio(value).key;
     } else if (key == "true_ultrawide") {
         v.true_ultrawide = ParseBool(value, v.true_ultrawide);
     } else if (key == "dcp_japanese_npc_voices") {

@@ -44,16 +44,20 @@ set(SHADER_HEADERS "")
 file(GLOB SHADER_INCLUDES CONFIGURE_DEPENDS ${SHADER_SRC}/*.glsl ${SHADER_SRC}/fsr/*.h ${SHADER_SRC}/smaa/*.hlsl)
 function(add_host_shader FILENAME SHADER_NAME)
     set(OUT ${SHADER_DIR}/${SHADER_NAME}.h)
+    set(OUT_COMPAT ${SHADER_DIR}/${SHADER_NAME}_compat.h)
     string(TOUPPER ${SHADER_NAME} SYMBOL)
     set(DEFINES ${ARGN})
     list(TRANSFORM DEFINES PREPEND "-D")
-    add_custom_command(OUTPUT ${OUT}
+    # Each header also holds <SYMBOL>_COMPAT, the Vulkan 1.1 (SPIR-V 1.3) build the compatibility profiles load.
+    add_custom_command(OUTPUT ${OUT} ${OUT_COMPAT}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
+        COMMAND ${GLSLANG_COMPILER} --target-env vulkan1.1 -o ${OUT_COMPAT} --vn ${SYMBOL}_COMPAT ${DEFINES} ${SHADER_SRC}/${FILENAME}
+        COMMAND ${CMAKE_COMMAND} "-DHEADER_FILE=${OUT_COMPAT}" -P ${SHADER_SRC}/AddShaderHeaderInclude.cmake
         COMMAND ${GLSLANG_COMPILER} --target-env vulkan1.3 -o ${OUT} --vn ${SYMBOL} ${DEFINES} ${SHADER_SRC}/${FILENAME}
-        COMMAND ${CMAKE_COMMAND} "-DHEADER_FILE=${OUT}" -P ${SHADER_SRC}/AddShaderHeaderInclude.cmake
+        COMMAND ${CMAKE_COMMAND} "-DHEADER_FILE=${OUT}" "-DCOMPAT_HEADER=${SHADER_NAME}_compat.h" -P ${SHADER_SRC}/AddShaderHeaderInclude.cmake
         DEPENDS ${SHADER_SRC}/${FILENAME} ${SHADER_INCLUDES} ${GLSLANG_COMPILER}
             ${SHADER_SRC}/AddShaderHeaderInclude.cmake VERBATIM)
-    set(SHADER_HEADERS ${SHADER_HEADERS} ${OUT} PARENT_SCOPE)
+    set(SHADER_HEADERS ${SHADER_HEADERS} ${OUT} ${OUT_COMPAT} PARENT_SCOPE)
 endfunction()
 add_host_shader(color_to_ms_depth.frag color_to_ms_depth_frag)
 add_host_shader(ms_image_blit.frag ms_image_blit_frag)
@@ -77,6 +81,10 @@ foreach(BPP IN ITEMS 8 16 32 64 96 128)
     add_host_shader(tiling.comp tiling_micro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=0)
     add_host_shader(tiling.comp tiling_macro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=1)
 endforeach()
+foreach(BPP IN ITEMS 8 16)
+    add_host_shader(tiling.comp tiling_micro_${BPP}_words_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=0 WORD_ACCESS=1)
+    add_host_shader(tiling.comp tiling_macro_${BPP}_words_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=1 WORD_ACCESS=1)
+endforeach()
 add_custom_target(host_shaders DEPENDS ${SHADER_HEADERS})
 
 file(GLOB_RECURSE VIDEO_CORE CONFIGURE_DEPENDS shadps4/video_core/*.cpp)
@@ -96,6 +104,7 @@ set(SHIM_SOURCES
     shim/dcp_copy_pool.cpp
     shim/dcp_gpu_list.cpp
     shim/dcp_overlay_generic.cpp
+    shim/dcp_performance.cpp
     shim/dcp_png.cpp
     shim/dcp_trophy_overlay.cpp
     shim/dcp_settings.cpp

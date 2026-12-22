@@ -4,6 +4,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstring>
+#include <thread>
 #include <utility>
 
 #include "imgui.h"
@@ -19,6 +20,8 @@ constexpr float kDescriptionHeight = 112.0f;
 constexpr float kPreviewHeight = 280.0f;
 constexpr float kAlertTint = 0.16f, kAlertFlashTint = 0.5f;
 constexpr float kAlertFlashSeconds = 0.9f;
+// A session's end, or the outcome Android adds to its log a moment later, shows within this while the page is open.
+constexpr double kLogWatchSeconds = 2.0;
 constexpr char kDot[] = " \xC2\xB7 ";
 
 const char* kCrashDumpHelp =
@@ -46,13 +49,16 @@ void AccentText(trg::Ui& ui, const char* text) {
 
 void LogStatusLine(trg::Ui& ui, const GameLog& log) {
     const char* role = LogRoleText(log.role);
-    if (!role && !log.Crashed()) return;
+    if (!role && !log.Crashed() && !log.failed) return;
     ImGui::PushFont(nullptr, trg::layout::kTextHelp);
     if (role) AccentText(ui, role);
-    if (log.Crashed()) {
+    if (log.Crashed() || log.failed) {
         if (role) ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 2.0f);
         ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().warn_dot);
-        ImGui::TextUnformatted(Tr("Crash detected"));
+        // An Android session says how it ended: crash, ANR, ended by the system, closed by the user.
+        const std::string text = log.failed && !log.outcome.empty() ? Tr("Session ended:") + std::string(" ") + TrValue(log.outcome)
+                                                                      : std::string(Tr("Crash detected"));
+        ImGui::TextUnformatted(text.c_str());
         ImGui::PopStyleColor();
     }
     ImGui::PopFont();
@@ -79,6 +85,7 @@ BugReportPage::BugReportPage(Places places)
 void BugReportPage::Draw(trg::Ui& ui, const ReportFacts& facts) {
     if (!logs_found_) FindLogs();
     Collect();
+    WatchLogs();
     const bool sending = session_.busy();
     if (CheckDraft(description_, !logs_.empty()) != problem_) problem_ = DraftProblem::kNone;
     AccentText(ui, kPrivacyHeadline);
@@ -108,9 +115,50 @@ void BugReportPage::Draw(trg::Ui& ui, const ReportFacts& facts) {
 }
 
 void BugReportPage::FindLogs() {
+    stamp_ = StampLogFolder(places_.logs_dir, places_.running_log);
     logs_ = FindGameLogs(places_.logs_dir, places_.running_log);
     logs_found_ = true;
+    chosen_by_player_ = false;
     SelectLog(DefaultGameLog(logs_));
+}
+
+// Entering the page, then every kLogWatchSeconds while it is drawn, lists the folder off the UI thread; the logs are read
+// again only when a name, size or time changed. A preview or a report in flight keeps the list it was made from.
+void BugReportPage::WatchLogs() {
+    const int frame = ImGui::GetFrameCount();
+    const bool entered = frame != last_frame_ + 1;
+    last_frame_ = frame;
+    if (scan_ && scan_->done) {
+        std::shared_ptr<LogScan> scan = std::move(scan_);
+        if (scan->changed && !previewed_ && !session_.busy()) {
+            stamp_ = std::move(scan->stamp);
+            ApplyLogs(std::move(scan->logs));
+        }
+    }
+    const double now = ImGui::GetTime();
+    if (scan_ || previewed_ || session_.busy() || (!entered && now < next_watch_)) return;
+    next_watch_ = now + kLogWatchSeconds;
+    scan_ = std::make_shared<LogScan>();
+    std::thread([scan = scan_, known = stamp_, folder = places_.logs_dir, running_log = places_.running_log] {
+        scan->stamp = StampLogFolder(folder, running_log);
+        scan->changed = scan->stamp != known;
+        if (scan->changed) scan->logs = FindGameLogs(folder, running_log);
+        scan->done = true;
+    }).detach();
+}
+
+void BugReportPage::ApplyLogs(std::vector<GameLog> logs) {
+    new_failure_ = HasNewFailedSession(logs_, logs) || new_failure_;
+    const size_t selected = ReselectGameLog(logs_, selected_, chosen_by_player_, logs);
+    const bool keep = chosen_by_player_ && selected < logs.size() && selected_ < logs_.size() &&
+                      logs[selected].path == logs_[selected_].path;
+    logs_ = std::move(logs);
+    if (keep) {
+        selected_ = selected;
+    } else {
+        chosen_by_player_ = false;
+        SelectLog(selected);
+    }
 }
 
 void BugReportPage::Collect() {
@@ -127,6 +175,8 @@ void BugReportPage::Collect() {
     if (collected == Collected::kDelivery && (phase == ReportPhase::kSent || phase == ReportPhase::kSentDumpFailed)) {
         description_[0] = '\0';
         ForgetPreview();
+        chosen_by_player_ = false;
+        new_failure_ = false;
     }
 }
 
@@ -145,7 +195,7 @@ bool BugReportPage::AcceptDraft() {
 
 std::shared_ptr<const BugReportPackage> BugReportPage::BuildPackage(const ReportFacts& facts) {
     log_failed_ = false;
-    const PrivateFacts private_facts = GatherPrivateFacts(places_.install_folders);
+    const PrivateFacts private_facts = GatherPrivateFacts(places_.install_folders, places_.user_dir);
     std::optional<BugReportPackage> package = BuildBugReportPackage(
         description_, logs_[selected_], facts, private_facts, attach_crash_report_ && logs_[selected_].CanAttachCrash());
     if (!package) {
@@ -226,6 +276,10 @@ void BugReportPage::DrawLogs(trg::Ui& ui, bool sending) {
         return;
     }
     ui.Help("The newest logs of the game, most recent first. Only the one you choose is sent.");
+    if (new_failure_) {
+        WarningText(ui, chosen_by_player_ ? "A game session that just ended with a problem was added to the list."
+                                          : "A game session that just ended with a problem was added and selected.");
+    }
     for (size_t i = 0; i < logs_.size(); ++i) {
         const std::string details = LogDetails(logs_[i]);
         ui.RowLeft(logs_[i].name.c_str(), details.c_str());
@@ -236,6 +290,8 @@ void BugReportPage::DrawLogs(trg::Ui& ui, bool sending) {
         ImGui::AlignTextToFramePadding();
         if (ImGui::RadioButton(Tr("Send this log"), selected_ == i) && selected_ != i) {
             SelectLog(i);
+            chosen_by_player_ = true;
+            new_failure_ = false;
             ForgetPreview();
         }
         ImGui::EndDisabled();

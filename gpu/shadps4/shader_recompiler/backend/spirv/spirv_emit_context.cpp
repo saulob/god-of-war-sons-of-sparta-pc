@@ -3,6 +3,7 @@
 
 #include "common/assert.h"
 #include "common/div_ceil.h"
+#include "shader_recompiler/backend/spirv/emit_spirv_bda.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/ir/attribute.h"
@@ -116,12 +117,20 @@ Id EmitContext::Def(const IR::Value& value) {
 }
 
 void EmitContext::DefineArithmeticTypes() {
+    const bool need_int8 = info.uses_int8 || info.uses_storage_buffer_8bit;
+    const bool need_int16 = info.uses_int16 || info.uses_storage_buffer_16bit;
+    const bool need_int64 = info.uses_int64 || info.uses_dma || VertexMotion();
+
     void_id = Name(TypeVoid(), "void_id");
     U1[1] = Name(TypeBool(), "bool_id");
-    U8 = Name(TypeUInt(8), "u8_id");
-    S8 = Name(TypeSInt(8), "i8_id");
-    U16 = Name(TypeUInt(16), "u16_id");
-    S16 = Name(TypeSInt(16), "i16_id");
+    if (need_int8) {
+        U8 = Name(TypeUInt(8), "u8_id");
+        S8 = Name(TypeSInt(8), "i8_id");
+    }
+    if (need_int16) {
+        U16 = Name(TypeUInt(16), "u16_id");
+        S16 = Name(TypeSInt(16), "i16_id");
+    }
     if (info.uses_fp16) {
         F16[1] = Name(TypeFloat(16), "f16_id");
     }
@@ -131,7 +140,9 @@ void EmitContext::DefineArithmeticTypes() {
     F32[1] = Name(TypeFloat(32), "f32_id");
     S32[1] = Name(TypeSInt(32), "i32_id");
     U32[1] = Name(TypeUInt(32), "u32_id");
-    U64 = Name(TypeUInt(64), "u64_id");
+    if (need_int64) {
+        U64 = Name(TypeUInt(64), "u64_id");
+    }
 
     for (u32 i = 2; i <= 4; i++) {
         if (info.uses_fp16) {
@@ -148,15 +159,21 @@ void EmitContext::DefineArithmeticTypes() {
 
     true_value = ConstantTrue(U1[1]);
     false_value = ConstantFalse(U1[1]);
-    u8_one_value = Constant(U8, 1U);
-    u8_zero_value = Constant(U8, 0U);
-    u16_zero_value = Constant(U16, 0U);
+    if (need_int8) {
+        u8_one_value = Constant(U8, 1U);
+        u8_zero_value = Constant(U8, 0U);
+    }
+    if (need_int16) {
+        u16_zero_value = Constant(U16, 0U);
+    }
     u32_one_value = ConstU32(1U);
     u32_zero_value = ConstU32(0U);
     f32_one_value = ConstF32(1.f);
     f32_zero_value = ConstF32(0.f);
-    u64_one_value = Constant(U64, 1ULL);
-    u64_zero_value = Constant(U64, 0ULL);
+    if (need_int64) {
+        u64_one_value = Constant(U64, 1ULL);
+        u64_zero_value = Constant(U64, 0ULL);
+    }
 
     pi_x2 = ConstF32(2.0f * float{std::numbers::pi});
 
@@ -1225,62 +1242,20 @@ Id EmitContext::DefineUfloatM5ToFloat32(u32 mantissa_bits, const std::string_vie
 }
 
 Id EmitContext::DefineGetBdaPointer() {
-    const auto caching_pagebits{Constant(U64, static_cast<u64>(profile.sparse_page_shift))};
-    const auto caching_pagemask{
-        Constant(U64, static_cast<u64>((1u << profile.sparse_page_shift) - 1))};
-
-    const auto func_type{TypeFunction(U64, U64)};
-    const auto func{OpFunction(U64, spv::FunctionControlMask::MaskNone, func_type)};
-    const auto address{OpFunctionParameter(U64)};
-    Name(func, "get_bda_pointer");
-    AddLabel();
-
-    const auto fault_label{OpLabel()};
-    const auto available_label{OpLabel()};
-    const auto merge_label{OpLabel()};
-
-    // Get page BDA
-    const auto page{OpShiftRightLogical(U64, address, caching_pagebits)};
-    const auto page32{OpUConvert(U32[1], page)};
-    const auto& bda_buffer{buffers[bda_pagetable_index]};
-    const auto [bda_buffer_id, bda_pointer_type] = bda_buffer.Alias(PointerType::U64);
-    const auto bda_ptr{OpAccessChain(bda_pointer_type, bda_buffer_id, u32_zero_value, page32)};
-    const auto bda{OpLoad(U64, bda_ptr)};
-
-    // Check if page is GPU cached
-    const auto is_fault{OpIEqual(U1[1], bda, u64_zero_value)};
-    OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
-    OpBranchConditional(is_fault, fault_label, available_label);
-
-    // First time acces, mark as fault
-    AddLabel(fault_label);
-    const auto& fault_buffer{buffers[fault_buffer_index]};
-    const auto [fault_buffer_id, fault_pointer_type] = fault_buffer.Alias(PointerType::U32);
-    const auto page_div32{OpShiftRightLogical(U32[1], page32, ConstU32(5U))};
-    const auto page_mod32{OpBitwiseAnd(U32[1], page32, ConstU32(31U))};
-    const auto page_mask{OpShiftLeftLogical(U32[1], u32_one_value, page_mod32)};
-    const auto fault_ptr{
-        OpAccessChain(fault_pointer_type, fault_buffer_id, u32_zero_value, page_div32)};
-    const auto fault_value{OpLoad(U32[1], fault_ptr)};
-    const auto fault_value_masked{OpBitwiseOr(U32[1], fault_value, page_mask)};
-    OpStore(fault_ptr, fault_value_masked);
-
-    // Return null pointer
-    const auto fallback_result{u64_zero_value};
-    OpBranch(merge_label);
-
-    // Value is available, compute address
-    AddLabel(available_label);
-    const auto offset_in_bda{OpBitwiseAnd(U64, address, caching_pagemask)};
-    const auto addr{OpIAdd(U64, bda, offset_in_bda)};
-    OpBranch(merge_label);
-
-    // Merge
-    AddLabel(merge_label);
-    const auto result{OpPhi(U64, addr, available_label, fallback_result, fault_label)};
-    OpReturnValue(result);
-    OpFunctionEnd();
-    return func;
+    const auto [page_table, page_table_element] =
+        buffers[bda_pagetable_index].Alias(PointerType::U64);
+    const auto [fault_bits, fault_bits_element] =
+        buffers[fault_buffer_index].Alias(PointerType::U32);
+    return DefineBdaPointerFunction(*this, {
+                                               .u1 = U1[1],
+                                               .u32_type = U32[1],
+                                               .u64_type = U64,
+                                               .page_table = page_table,
+                                               .page_table_element = page_table_element,
+                                               .fault_bits = fault_bits,
+                                               .fault_bits_element = fault_bits_element,
+                                               .page_shift = profile.sparse_page_shift,
+                                           });
 }
 
 Id EmitContext::DefineReadConst(bool dynamic) {

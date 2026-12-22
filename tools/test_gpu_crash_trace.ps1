@@ -17,7 +17,7 @@ $assert = 'gpu/shim/common/assert.cpp'
 $report = 'launcher/bug_report.cpp'
 $sources = @($trace, $monitor, $assert, 'gpu/shim/common/logging/log.cpp', $report, 'launcher/log_scrubber.cpp',
     'launcher/game_profile.cpp', 'launcher/localization/ui_text.cpp', 'src/net/json.cpp')
-$copy = $sources + @('gpu/shim/common/gpu_trace.h', 'gpu/shim/common/device_lost.h', 'launcher/bug_report.h')
+$copy = $sources + @('gpu/shim/common/gpu_trace.h', 'gpu/shim/common/device_lost.h', 'launcher/bug_report.h', 'launcher/localization/pt_br_ui_text.inc')
 $dirs = @('gpu/shim', 'gpu/shadps4', 'launcher', 'src')
 
 $mutations = @(
@@ -41,15 +41,15 @@ $code = Invoke-HostMutationTest -Name 'gpu_crash_trace' -Root $root -Test 'tests
 # The same test on Linux (WSL): the production trace writes to the real stderr there (the game's log pipe), and the
 # device-lost and assertion children end through the Linux paths. Not applicable without WSL clang++ and libfmt.
 $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-$probe = if ($wsl) { (& wsl.exe -e sh -c 'command -v clang++ >/dev/null 2>&1 && test -d /usr/include/fmt && echo ready' 2>$null) -join '' } else { '' }
+$probe = if ($wsl) { (& wsl.exe -d UbuntuBuild -e sh -c 'command -v clang++ >/dev/null 2>&1 && echo "#include <fmt/format.h>" | clang++ -E -x c++ - >/dev/null 2>&1 && echo ready' 2>$null) -join '' } else { '' }
 if ($probe.Trim() -ne 'ready') {
     Write-Host '  [n/a]  Linux run: no WSL clang++ with libfmt (not applicable, not a failure)'
 } else {
-    $repo = ((& wsl.exe -e wslpath -a ($root.Replace('\', '/'))) | Select-Object -First 1).Trim()
+    $repo = ((& wsl.exe -d UbuntuBuild -e wslpath -a ($root.Replace('\', '/'))) | Select-Object -First 1).Trim()
     $exe = '/tmp/sos_gpu_trace_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
     $linuxSources = (@('tests/gpu_crash_trace_tests.cpp') + $sources) -join ' '
     $script = "cd '$repo' && clang++ -std=gnu++23 -Wall -Wextra -O1 -Wno-missing-field-initializers -DSOS_SOURCE_DIR='`"$repo`"' -Igpu/shim -Igpu/shadps4 -Ilauncher -Isrc $linuxSources -lfmt -pthread -o '$exe' || exit 97; cd /tmp && '$exe' > '$exe.out' 2>&1; code=`$?; grep -E 'checks, [0-9]+ failures|\[fail\]' '$exe.out'; rm -f '$exe' '$exe.out'; exit `$code"
-    $output = & wsl.exe -e sh -c $script 2>&1
+    $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
     $output | ForEach-Object { Write-Host "  linux: $_" }
     if ($LASTEXITCODE -ne 0) {
         Write-Host "  [fail] the Linux run exited with $LASTEXITCODE"

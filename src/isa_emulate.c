@@ -1,5 +1,10 @@
 #include "isa_emulate.h"
+#if defined(__x86_64__) || defined(_M_X64)
 #include <cpuid.h>
+#else
+#include <sys/mman.h>
+#include "guest_cpu.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -364,6 +369,52 @@ size_t isa_insertq_rewrite(const uint8_t *code, uint8_t *out) {
     return n;
 }
 
+#if !defined(__x86_64__) && !defined(_M_X64)
+/* The translated guest sees the CPUID of the guest CPU, not the ARM host: ask it by running CPUID as guest code. */
+static int guest_cpuid(unsigned leaf, unsigned sub, unsigned *a, unsigned *b, unsigned *c, unsigned *d) {
+    static uint8_t *code;
+    static const uint8_t kCpuid[] = {0x53,             /* push rbx */
+                                     0x89, 0xf0,       /* mov eax, esi */
+                                     0x89, 0xd1,       /* mov ecx, edx */
+                                     0x0f, 0xa2,       /* cpuid */
+                                     0x89, 0x07,       /* mov [rdi], eax */
+                                     0x89, 0x5f, 0x04, /* mov [rdi+4], ebx */
+                                     0x89, 0x4f, 0x08, /* mov [rdi+8], ecx */
+                                     0x89, 0x57, 0x0c, /* mov [rdi+12], edx */
+                                     0x5b,             /* pop rbx */
+                                     0xc3};            /* ret */
+    if (!code) {
+        void *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (page == MAP_FAILED) return 0;
+        memcpy(page, kCpuid, sizeof(kCpuid));
+        if (mprotect(page, 4096, PROT_READ | PROT_EXEC)) {
+            munmap(page, 4096);
+            return 0;
+        }
+        code = page;
+    }
+    unsigned regs[4] = {0};
+    const uint64_t args[3] = {(uint64_t)(uintptr_t)regs, leaf, sub};
+    guest_call((uintptr_t)code, args, 3);
+    *a = regs[0];
+    *b = regs[1];
+    *c = regs[2];
+    *d = regs[3];
+    return 1;
+}
+static int __get_cpuid(unsigned leaf, unsigned *a, unsigned *b, unsigned *c, unsigned *d) {
+    return guest_cpuid(leaf, 0, a, b, c, d);
+}
+static int __get_cpuid_count(unsigned leaf, unsigned sub, unsigned *a, unsigned *b, unsigned *c, unsigned *d) {
+    return guest_cpuid(leaf, sub, a, b, c, d);
+}
+static unsigned __get_cpuid_max(unsigned leaf, unsigned *signature) {
+    unsigned a = 0, b, c, d;
+    if (signature) *signature = 0;
+    return guest_cpuid(leaf, 0, &a, &b, &c, &d) ? a : 0;
+}
+#endif
+
 IsaHostFeatures isa_host_features(void) {
     IsaHostFeatures host = {0, 0, 0};
     unsigned a, b, c, d;
@@ -371,7 +422,12 @@ IsaHostFeatures isa_host_features(void) {
         host.leaf1_ecx = c;
         /* AVX and F16C count only when the OS saves the YMM state (OSXSAVE and XCR0 bits 1-2). */
         unsigned xcr0 = 0, high = 0;
+#if defined(__x86_64__) || defined(_M_X64)
         if (c & bit_OSXSAVE) __asm__ volatile("xgetbv" : "=a"(xcr0), "=d"(high) : "c"(0));
+#else
+        if (c & bit_OSXSAVE) xcr0 = 6;
+        (void)high;
+#endif
         if ((xcr0 & 6) != 6) host.leaf1_ecx &= ~(uint32_t)(bit_AVX | bit_F16C);
     }
     if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) host.leaf7_ebx = b;

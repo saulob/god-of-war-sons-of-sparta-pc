@@ -95,46 +95,6 @@ void Log(const UpdateConfig& config, std::string_view text) {
   }
 }
 
-struct SweepResult {
-  size_t scanned = 0;
-  size_t removed = 0;
-};
-
-SweepResult SweepStaleWorkspaces(const UpdateConfig& config, const std::function<bool()>& cancelled) {
-  SweepResult result;
-  std::error_code ec;
-  const std::filesystem::path root =
-      config.stale_workspace_root ? *config.stale_workspace_root : std::filesystem::temp_directory_path(ec);
-  if (ec || root.empty()) {
-    return result;
-  }
-  const auto cutoff = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24);
-  for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end && !cancelled(); it.increment(ec)) {
-    ++result.scanned;
-    const std::string name = Utf8Path(it->path().filename());
-    if (name.rfind("trg-update-", 0) != 0) {
-      continue;
-    }
-    const std::filesystem::file_status status = it->symlink_status(ec);
-    if (ec || !std::filesystem::is_directory(status)) {
-      ec.clear();
-      continue;
-    }
-    const std::filesystem::file_time_type modified = it->last_write_time(ec);
-    if (ec) {
-      ec.clear();
-      continue;
-    }
-    if (modified < cutoff) {
-      std::filesystem::remove_all(it->path(), ec);
-      ++result.removed;
-      ec.clear();
-    }
-  }
-  return result;
-}
-
-// Housekeeping runs after the check so that neither the window nor the answer waits for the temporary folder.
 class StaleWorkspaceSweep {
 public:
   StaleWorkspaceSweep(const UpdateConfig& config, trg::Task& task) : config_(config), task_(task) {}
@@ -142,10 +102,11 @@ public:
   StaleWorkspaceSweep& operator=(const StaleWorkspaceSweep&) = delete;
   ~StaleWorkspaceSweep() {
     const auto begin = std::chrono::steady_clock::now();
-    const SweepResult result = SweepStaleWorkspaces(config_, [this] { return task_.cancelled(); });
+    const size_t removed = RemoveStaleUpdateWorkspaces(
+        std::filesystem::file_time_type::clock::now() - std::chrono::hours(24), [this] { return task_.cancelled(); });
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin);
-    Log(config_, "temporary folder swept: entries=" + std::to_string(result.scanned) +
-                     " removed=" + std::to_string(result.removed) + " duration_ms=" + std::to_string(elapsed.count()));
+    Log(config_, "temporary folder swept: removed=" + std::to_string(removed) +
+                     " duration_ms=" + std::to_string(elapsed.count()));
   }
 
 private:
@@ -171,8 +132,7 @@ std::string DownloadExtension(const std::string& asset_name) {
 
 UpdateController::WorkspaceCleanup::~WorkspaceCleanup() {
   if (enabled && !path.empty()) {
-    std::error_code ec;
-    std::filesystem::remove_all(path, ec);
+    RemoveUpdateFolder(path);
   }
 }
 
@@ -610,7 +570,6 @@ bool UpdateController::BeginInstall() {
     job.restart_arguments = config_.restart_arguments;
     job.log_file = workspace_ / "trg-updater.log";
     const std::filesystem::path job_file = workspace_ / "job.txt";
-    cleanup_.enabled = false;
     if (!WriteUpdateJob(job_file, job, error)) {
       Fail(error, RetryKind::kInstall, false);
       return false;
@@ -619,6 +578,8 @@ bool UpdateController::BeginInstall() {
       Fail(error, RetryKind::kInstall, false);
       return false;
     }
+    // From here on the workspace belongs to the helper, which runs from it.
+    cleanup_.enabled = false;
     install_started_ = true;
     Log(config_, "Update helper started");
     return true;
@@ -695,7 +656,7 @@ bool UpdateController::MakeWorkspace(std::string& error) {
   std::filesystem::path workspace;
   bool found = false;
   for (int attempt = 0; attempt < 1000; ++attempt) {
-    workspace = root / ("trg-update-" + std::to_string(CurrentProcessId()) + "-" + std::to_string(now) +
+    workspace = root / (std::string(kWorkspacePrefix) + std::to_string(CurrentProcessId()) + "-" + std::to_string(now) +
                         (attempt == 0 ? std::string() : "-" + std::to_string(attempt)));
     if (!std::filesystem::exists(workspace, ec) && !ec) {
       found = true;
@@ -711,15 +672,16 @@ bool UpdateController::MakeWorkspace(std::string& error) {
     error = "The update workspace cannot be inside the installation.";
     return false;
   }
-  std::filesystem::create_directories(workspace / "staging", ec);
-  if (ec) {
-    std::filesystem::remove_all(workspace, ec);
+  if (!CreateUpdateWorkspace(workspace)) {
     error = "Cannot create the update workspace.";
     return false;
   }
-  std::filesystem::create_directories(workspace / "backup", ec);
+  std::filesystem::create_directories(workspace / "staging", ec);
+  if (!ec) {
+    std::filesystem::create_directories(workspace / "backup", ec);
+  }
   if (ec) {
-    std::filesystem::remove_all(workspace, ec);
+    RemoveUpdateFolder(workspace);
     error = "Cannot create the update workspace.";
     return false;
   }
@@ -733,9 +695,8 @@ void UpdateController::CleanupWorkspace() {
   if (install_started_) {
     return;
   }
-  if (!workspace_.empty()) {
-    std::error_code ec;
-    std::filesystem::remove_all(workspace_, ec);
+  if (!workspace_.empty() && !RemoveUpdateFolder(workspace_)) {
+    Log(config_, "Update workspace kept for a later cleanup: " + Utf8Path(workspace_.filename()));
   }
   workspace_.clear();
   download_path_.clear();

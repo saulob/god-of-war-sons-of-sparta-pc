@@ -110,6 +110,13 @@ int runtime_cheats_gameplay_active(void);
 /* 1 when the settings file this session started from turns any gameplay cheat On. */
 int runtime_cheats_configured(void);
 
+/* Process totals of a cheat's hook runs and of the runs that changed the game. */
+typedef struct {
+    uint64_t runs, effects;
+} SosCheatActivity;
+SosCheatActivity runtime_cheat_toggle_activity(int toggle);
+SosCheatActivity runtime_cheat_multiplier_activity(int multiplier);
+
 #ifdef __cplusplus
 }
 #endif

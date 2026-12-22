@@ -120,7 +120,7 @@ void TestIntelArlProfile() {
     Check(Contains(instance, "    if (!fragment_shader_barycentric) {\n        device_chain.unlink<vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR>();"),
           "no barycentric feature struct in pNext when the extension is absent");
     Check(Contains(instance, "    if (!pipeline_binaries) {\n        device_chain.unlink<vk::PhysicalDevicePipelineBinaryFeaturesKHR>();") &&
-              Contains(instance, "feature_chain.get<vk::PhysicalDevicePipelineBinaryFeaturesKHR>().pipelineBinaries) &&\n"
+              Contains(instance, "reported.pipeline_binary.pipelineBinaries) &&\n"
                                  "        add_extension(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);"),
           "VK_KHR_pipeline_binary only with its feature, its struct unlinked otherwise");
 }
@@ -285,6 +285,22 @@ void TestHeapDiagnostics() {
 }
 
 void TestSourceContracts() {
+    // GCN float min/max/med3 and the DX10 clamp return the operand that is not NaN (shadPS4 #5257).
+    const std::string fp = Source("gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_floating_point.cpp");
+    Check(Contains(fp, "return NanSafe::Max(ctx, ctx.F32[1], a, b);") && Contains(fp, "return NanSafe::Min(ctx, ctx.F64[1], a, b);") &&
+              Contains(fp, "return NanSafe::Med3(ctx, ctx.F32[1], ctx.U1[1], a, b, c);") &&
+              Contains(fp, "return NanSafe::Saturate(ctx, ctx.F32[1], ctx.f32_zero_value, ctx.f32_one_value, value);") &&
+              !Contains(fp, "OpFMax(") && !Contains(fp, "OpFMin("),
+          "SPIR-V float min, max, med3 and saturate are NaN-safe");
+    const std::string nan_safe = Source("gpu/shadps4/shader_recompiler/backend/spirv/emit_spirv_nan_safe.h");
+    Check(Contains(nan_safe, "OpNMin(") && Contains(nan_safe, "OpNMax(") && Contains(nan_safe, "return m.OpNClamp(type, value, zero, one);"),
+          "the NaN-safe helpers use OpNMin, OpNMax and OpNClamp");
+    const std::string glsl = Source("gpu/shadps4/shader_recompiler/backend/glsl/emit_glsl.cpp");
+    Check(Contains(glsl, "float nmin(float a,float b){return isnan(a)?b:(isnan(b)?a:min(a,b));}") &&
+              Contains(glsl, "float nsat(float x){return isnan(x)?0.0:clamp(x,0.0,1.0);}") &&
+              Contains(glsl, "float med3(float a,float b,float c){return (isnan(a)||isnan(b)||isnan(c))?"),
+          "the GLSL backend keeps the same NaN rules");
+
     const std::string pipeline = Source("gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp");
     Check(Contains(pipeline, "GpuCompat::NeedsMixedSamplesInfo("), "graphics pipeline asks NeedsMixedSamplesInfo");
     Check(Contains(pipeline, ".pNext = attach_mixed_samples ? &mixed_samples : nullptr,"),
@@ -301,7 +317,13 @@ void TestSourceContracts() {
               instance.substr(features, features_end - features).find("vk::PhysicalDeviceProvokingVertexFeaturesEXT") !=
                   std::string::npos,
           "the device feature query includes VkPhysicalDeviceProvokingVertexFeaturesEXT");
-    Check(Contains(instance, "feature_chain.get<vk::PhysicalDeviceProvokingVertexFeaturesEXT>().provokingVertexLast &&\n"
+    const size_t chain = instance.find("using ModernFeatureChain = vk::StructureChain<");
+    const size_t chain_end = instance.find(">;", chain);
+    Check(chain != std::string::npos && chain_end != std::string::npos &&
+              instance.substr(chain, chain_end - chain).find("vk::PhysicalDeviceProvokingVertexFeaturesEXT") !=
+                  std::string::npos,
+          "the feature chain type includes VkPhysicalDeviceProvokingVertexFeaturesEXT");
+    Check(Contains(instance, "reported.provoking_vertex.provokingVertexLast &&\n"
                              "        add_extension(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);"),
           "VK_EXT_provoking_vertex is enabled only with provokingVertexLast");
     Check(Contains(instance, "if (!provoking_vertex) {\n        device_chain.unlink<vk::PhysicalDeviceProvokingVertexFeaturesEXT>();"),

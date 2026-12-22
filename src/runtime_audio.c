@@ -1,4 +1,4 @@
-/* libSceAudioOut on SDL3 audio streams. sceAudioOutOutput returns once per
+/* libSceAudioOut on SDL3 audio streams (AAudio on Android). sceAudioOutOutput returns once per
  * buffer period on a steady clock, like PS4 hardware: FMOD's output thread
  * reads 256-frame slots out of its mixer's 512-frame ring, and returning in
  * bursts (whenever the device pulls a quantum) lets it overtake the mixer and
@@ -7,6 +7,7 @@
  * cadence corrections), which also absorbs device clock drift. Without an audio device (headless runs, SOS_AUDIO=none)
  * ports only follow the clock. */
 #define _GNU_SOURCE
+#include "audio_frames.h"
 #include "runtime.h"
 #include "runtime_stream.h"
 #include "startup_phase.h"
@@ -15,7 +16,13 @@
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
+#if defined(SOS_AUDIO_AAUDIO)
+#include "aaudio_sink.h"
+typedef DcpAudioSink AudioStream;
+#else
 #include <SDL3/SDL.h>
+typedef SDL_AudioStream AudioStream;
+#endif
 
 #define PORTS 25
 #define ERR_NOT_OPENED ((int32_t)0x80260001)
@@ -29,12 +36,12 @@
 #define ERR_INVALID_TYPE ((int32_t)0x8026000A)
 #define ERR_ALREADY_INIT ((int32_t)0x8026000E)
 #define ERR_NOT_INIT ((int32_t)0x8026000F)
-#define VOLUME_0DB 32768
+#define VOLUME_0DB AUDIO_VOLUME_0DB
 
 typedef struct {
     int used, type, channels, is_float, frames, sample_bytes, std_layout, downmix;
     int32_t volume[8];
-    SDL_AudioStream *stream;
+    AudioStream *stream;
     uint64_t next_deadline_ns; /* next return of sceAudioOutOutput */
     int64_t adjust_ns; int window_min, window_count; /* queue level control */
     uint64_t last_output_us;
@@ -66,13 +73,60 @@ static void sleep_until(uint64_t deadline) {
 static int sdl_audio(void) {
     if (sdl_ready<0) {
         const char *mode=getenv("SOS_AUDIO");
+#if defined(SOS_AUDIO_AAUDIO)
+        sdl_ready = !mode || strcmp(mode,"none");
+        const char *backend = sdl_ready ? "aaudio" : "timer (silent)";
+#else
         sdl_ready = (!mode || strcmp(mode,"none")) && SDL_InitSubSystem(SDL_INIT_AUDIO);
         const char *backend = sdl_ready ? SDL_GetCurrentAudioDriver() : "timer (silent)";
+#endif
         printf("Runtime: audio backend %s\n", backend);
         sos_startup_milestone("audio backend %s", backend);
         sos_checkpoint("audio backend %s", backend);
     }
     return sdl_ready;
+}
+/* channels: 1, 2 or 8 (SDL 7.1 order). NULL with the reason in `error`. */
+static AudioStream *stream_open(int channels, int is_float, char *error, size_t size) {
+#if defined(SOS_AUDIO_AAUDIO)
+    return dcp_aaudio_open(channels,is_float,error,size);
+#else
+    SDL_AudioSpec spec={is_float ? SDL_AUDIO_F32 : SDL_AUDIO_S16, channels, 48000};
+    AudioStream *stream=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,NULL,NULL);
+    if (stream) SDL_ResumeAudioStreamDevice(stream);
+    else snprintf(error,size,"%s",SDL_GetError());
+    return stream;
+#endif
+}
+static void stream_close(AudioStream *stream) {
+#if defined(SOS_AUDIO_AAUDIO)
+    dcp_aaudio_close(stream);
+#else
+    SDL_DestroyAudioStream(stream);
+#endif
+}
+static int stream_queued(AudioStream *stream) {
+#if defined(SOS_AUDIO_AAUDIO)
+    return (int)dcp_aaudio_queued(stream);
+#else
+    return SDL_GetAudioStreamQueued(stream);
+#endif
+}
+static void stream_put(AudioStream *stream, const void *data, int bytes) {
+#if defined(SOS_AUDIO_AAUDIO)
+    dcp_aaudio_put(stream,data,(size_t)bytes);
+#else
+    SDL_PutAudioStreamData(stream,data,bytes);
+#endif
+}
+/* The AAudio sink plays mono or stereo; SDL converts 7.1 itself unless the device is stereo. */
+static int device_is_stereo(void) {
+#if defined(SOS_AUDIO_AAUDIO)
+    return 1;
+#else
+    SDL_AudioSpec device; int device_frames;
+    return SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&device,&device_frames) && device.channels==2;
+#endif
 }
 static int port_range(int type, int *first, int *last) {
     switch (type) {
@@ -85,27 +139,6 @@ static int port_range(int type, int *first, int *last) {
     case 127: *first=23; *last=24; return 1;  /* aux */
     default: return 0;
     }
-}
-/* SDL's 7.1-to-stereo matrix keeps only ~0.21 of the front channels (-13.5 dB), so the game
-   was far too quiet on stereo outputs. Folds SDL-ordered FL FR C LFE BL BR SL SR frames to
-   stereo in place: fronts at full level, center and surrounds at -3 dB, LFE dropped, clamped.
-   Returns the stereo byte count. */
-static size_t downmix_stereo(unsigned char *buf, size_t frames, int is_float) {
-    const float k=0.70710678f;
-    for (size_t f=0;f<frames;++f) {
-        float s[8], lr[2];
-        for (int c=0;c<8;++c) {
-            if (is_float) memcpy(&s[c],buf+(f*8+(size_t)c)*4,4);
-            else { int16_t v; memcpy(&v,buf+(f*8+(size_t)c)*2,2); s[c]=(float)v/32768.0f; }
-        }
-        lr[0]=s[0]+k*(s[2]+s[4]+s[6]); lr[1]=s[1]+k*(s[2]+s[5]+s[7]);
-        for (int c=0;c<2;++c) {
-            float v=lr[c]<-1.0f ? -1.0f : lr[c]>1.0f ? 1.0f : lr[c];
-            if (is_float) memcpy(buf+(f*2+(size_t)c)*4,&v,4);
-            else { int16_t o=(int16_t)(v*32767.0f); memcpy(buf+(f*2+(size_t)c)*2,&o,2); }
-        }
-    }
-    return frames*2*(is_float ? 4u : 2u);
 }
 /* The stream hears what the game sends to its main and music ports, after their volume, as stereo s16. */
 static void tap_stereo(const unsigned char *buf, size_t frames, int channels, int is_float, int16_t *out) {
@@ -124,22 +157,21 @@ static void tap_stereo(const unsigned char *buf, size_t frames, int channels, in
     }
 }
 static pthread_mutex_t viewer_lock=PTHREAD_MUTEX_INITIALIZER;
-static SDL_AudioStream *viewer_stream;
+static AudioStream *viewer_stream;
 static volatile int viewer_muted;
 void runtime_audio_viewer_open(void) {
     pthread_mutex_lock(&viewer_lock);
     viewer_muted=1;
     if (!viewer_stream && sdl_audio()) {
-        SDL_AudioSpec spec={SDL_AUDIO_S16,2,48000};
-        viewer_stream=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,NULL,NULL);
-        if (viewer_stream) SDL_ResumeAudioStreamDevice(viewer_stream);
-        else fprintf(stderr,"Runtime: SDL viewer audio stream failed (%s)\n",SDL_GetError());
+        char error[256]="";
+        viewer_stream=stream_open(2,0,error,sizeof(error));
+        if (!viewer_stream) fprintf(stderr,"Runtime: viewer audio stream failed (%s)\n",error);
     }
     pthread_mutex_unlock(&viewer_lock);
 }
 void runtime_audio_viewer_close(void) {
     pthread_mutex_lock(&viewer_lock);
-    if (viewer_stream) SDL_DestroyAudioStream(viewer_stream);
+    if (viewer_stream) stream_close(viewer_stream);
     viewer_stream=NULL;
     viewer_muted=0;
     pthread_mutex_unlock(&viewer_lock);
@@ -147,8 +179,8 @@ void runtime_audio_viewer_close(void) {
 /* A chunk is dropped rather than queued when the device already holds 150 ms: the stream never falls behind. */
 void runtime_audio_viewer_put(const int16_t *stereo, uint32_t frames) {
     pthread_mutex_lock(&viewer_lock);
-    if (viewer_stream && stereo && frames && SDL_GetAudioStreamQueued(viewer_stream)<48000/1000*150*4) {
-        SDL_PutAudioStreamData(viewer_stream,stereo,(int)(frames*4));
+    if (viewer_stream && stereo && frames && stream_queued(viewer_stream)<48000/1000*150*4) {
+        stream_put(viewer_stream,stereo,(int)(frames*4));
     }
     pthread_mutex_unlock(&viewer_lock);
 }
@@ -200,13 +232,10 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
     p->sample_bytes=p->is_float ? 4 : 2; p->frames=(int)length; p->std_layout=format>=6;
     for (int c=0;c<8;++c) p->volume[c]=VOLUME_0DB;
     if (sdl_audio()) {
-        SDL_AudioSpec device; int device_frames;
-        p->downmix=p->channels==8 && SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&device,&device_frames)
-                   && device.channels==2;
-        SDL_AudioSpec spec={p->is_float ? SDL_AUDIO_F32 : SDL_AUDIO_S16, p->downmix ? 2 : p->channels, 48000};
-        p->stream=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,NULL,NULL);
-        if (p->stream) SDL_ResumeAudioStreamDevice(p->stream);
-        else fprintf(stderr,"Runtime: SDL audio stream failed (%s); port %d uses the timer sink\n",SDL_GetError(),id);
+        char error[256]="";
+        p->downmix=p->channels==8 && device_is_stereo();
+        p->stream=stream_open(p->downmix ? 2 : p->channels,p->is_float,error,sizeof(error));
+        if (!p->stream) fprintf(stderr,"Runtime: audio stream failed (%s); port %d uses the timer sink\n",error,id);
     }
     p->stats=getenv("SOS_AUDIO_STATS")!=NULL;
     const char *dump=getenv("SOS_AUDIO_DUMP");
@@ -229,7 +258,7 @@ static ABI int32_t audio_close(int32_t handle) {
     if (p) {
         int id=(int)(p-ports);
         pthread_mutex_lock(&port_locks[id]);
-        if (p->stream) SDL_DestroyAudioStream(p->stream);
+        if (p->stream) stream_close(p->stream);
         if (p->dump) fclose(p->dump);
         p->dump=NULL;
         p->stream=NULL; p->used=0;
@@ -251,17 +280,9 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
     size_t samples=(size_t)p->frames*(size_t)p->channels, bytes=samples*(size_t)p->sample_bytes;
     uint64_t period=(uint64_t)p->frames*1000000000u/48000u;
     if (data) {
-        /* Apply per-channel volume and map PS4 8ch (L R C LFE SL SR BL BR) to SDL 7.1 order. */
         unsigned char converted[2048*8*4];
-        static const int remap[8]={0,1,2,3,6,7,4,5};
-        for (size_t f=0;f<(size_t)p->frames;++f) for (int c=0;c<p->channels;++c) {
-            int target=p->channels==8 && !p->std_layout ? remap[c] : c;
-            size_t from=f*(size_t)p->channels+(size_t)c, to=f*(size_t)p->channels+(size_t)target;
-            float gain=(float)p->volume[c]/VOLUME_0DB;
-            if (p->is_float) { float v; memcpy(&v,(const char *)data+from*4,4); v*=gain; memcpy(converted+to*4,&v,4); }
-            else { int16_t v; memcpy(&v,(const char *)data+from*2,2); v=(int16_t)((float)v*gain); memcpy(converted+to*2,&v,2); }
-        }
-        if (p->downmix) bytes=downmix_stereo(converted,(size_t)p->frames,p->is_float);
+        audio_convert_frames(data,converted,(size_t)p->frames,p->channels,p->is_float,p->std_layout,p->volume);
+        if (p->downmix) bytes=audio_downmix_stereo(converted,(size_t)p->frames,p->is_float);
         if (p->dump) fwrite(converted,1,bytes,p->dump);
         if ((p->type==0 || p->type==1) && runtime_stream_audio_wanted()) {
             int16_t stereo[2048*2];
@@ -274,7 +295,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             else if (now-p->stat_last_ns>p->stat_max_gap_ns) p->stat_max_gap_ns=now-p->stat_last_ns;
             p->stat_last_ns=now; ++p->stat_buffers;
             if (p->stream) {
-                int queued=SDL_GetAudioStreamQueued(p->stream);
+                int queued=stream_queued(p->stream);
                 if (queued<p->stat_min_queued) p->stat_min_queued=queued;
                 if (queued==0) ++p->stat_starved;
             }
@@ -294,10 +315,10 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
         if (p->stream && !viewer_muted) {
             /* The device drains the queue in quanta (21 ms on PipeWire), so the level
                is a sawtooth: its minimum over ~32 buffers is what gets controlled. */
-            int low=2*(int)bytes, queued=SDL_GetAudioStreamQueued(p->stream);
+            int low=2*(int)bytes, queued=stream_queued(p->stream);
             if (queued<(int)bytes) {
                 static const unsigned char silence[2048*8*4];
-                SDL_PutAudioStreamData(p->stream,silence,low-queued<(int)bytes ? low-queued : (int)bytes);
+                stream_put(p->stream,silence,low-queued<(int)bytes ? low-queued : (int)bytes);
                 queued=low;
             }
             if (!p->window_count || queued<p->window_min) p->window_min=queued;
@@ -306,7 +327,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
                 p->window_count=0;
             }
             p->next_deadline_ns+=(uint64_t)p->adjust_ns;
-            SDL_PutAudioStreamData(p->stream,converted,(int)bytes);
+            stream_put(p->stream,converted,(int)bytes);
         }
         ++buffers_out;
     }

@@ -69,7 +69,35 @@ struct GraphicsPipelineKey {
         AmdGpu::ClipSpace clip_space : 1;
         AmdGpu::ProvokingVtxLast provoking_vtx_last : 1;
         u32 depth_clip_enable : 1;
+        u32 quad_list_geometry : 1;
+        u32 quad_list_triangles : 1;
     };
+    struct StaticStencilOps {
+        u8 fail_op;
+        u8 pass_op;
+        u8 depth_fail_op;
+        u8 compare_op;
+    };
+    struct StaticDynamicState {
+        u8 viewport_count;
+        u8 cull_mode;
+        u8 front_face;
+        u8 depth_compare_op;
+        u16 eds1_static : 1;
+        u16 eds2_static : 1;
+        u16 depth_test_enable : 1;
+        u16 depth_write_enable : 1;
+        u16 depth_bounds_test_enable : 1;
+        u16 stencil_test_enable : 1;
+        u16 rasterizer_discard_enable : 1;
+        u16 depth_bias_enable : 1;
+        u16 primitive_restart_enable : 1;
+        u16 reserved : 7;
+        StaticStencilOps front_stencil;
+        StaticStencilOps back_stencil;
+        std::array<u16, MaxVertexBufferCount> vertex_buffer_strides;
+    };
+    StaticDynamicState static_state;
 
     GraphicsPipelineKey() {
         std::memset(this, 0, sizeof(*this));
@@ -93,6 +121,7 @@ public:
         std::vector<u32> tcs{};
         std::vector<u32> tes{};
         std::vector<u32> fragment{};
+        std::vector<u32> geometry{};
 
         void Serialize(Serialization::Archive& ar) const;
         bool Deserialize(Serialization::Archive& ar);
@@ -126,10 +155,9 @@ public:
         return *square_pipeline;
     }
 
-    /// Gets the attributes and bindings for vertex inputs.
-    template <typename Attribute, typename Binding>
-    void GetVertexInputs(VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
-                         VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
+    /// Reads the draw's attributes, bindings and streams from guest memory.
+    void GetVertexInputs(VertexInputs<vk::VertexInputAttributeDescription2EXT>& attributes,
+                         VertexInputs<vk::VertexInputBindingDescription2EXT>& bindings,
                          VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0,
                          u32 step_rate_1) const;
 

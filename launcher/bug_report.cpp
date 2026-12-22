@@ -7,6 +7,9 @@
 #include <fstream>
 #include <iterator>
 #include <system_error>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 
 #include "game_profile.h"
 #include "localization/ui_text.h"
@@ -25,6 +28,37 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr std::string_view kLogPrefix = "sons_of_sparta_";
+// android/app/src/main/java/io/github/sonsofspartapc/DiagnosticLog.java and SessionOutcome.java write these.
+constexpr std::string_view kAndroidLogPrefix = "sos_android_";
+constexpr std::string_view kAndroidLauncherSession = "[session] launcher session ";
+constexpr std::string_view kAndroidGameSession = "[session] game session ";
+constexpr std::string_view kOutcomeFailed = " [outcome] failed: ";
+constexpr std::string_view kOutcomeResult = " [outcome] result: ";
+// The Android fault handler's first line (android/native/jni_bridge.cpp) and the crash results SessionOutcome writes.
+constexpr std::string_view kAndroidFatalSignal = "FATAL signal ";
+constexpr std::string_view kAndroidCrashResults[] = {"native crash", "Java crash"};
+constexpr std::string_view kSessionFactMarks[] = {
+    "[session] ", "[device] ", "] native library: ", "] guest CPU backend", "] Vulkan driver: ", "] build ", "GPU: ",
+    "Swapchain: ", "VideoOut", "game boot memory", "BufferCache: ", "patches", "Renderer: ", "audio: ", "Audio: ",
+    "game surface", "Port language: ", "performance hints: automatic",
+};
+// Desktop logs: whole-line prefixes (src/loader.c, vk_instance.cpp, the presenter), so that the GPU's own messages
+// never match. The extension list is left out: it is long and names no hardware.
+constexpr std::string_view kDesktopFactPrefixes[] = {
+    "Build: ", "Eboot SHA-256: ", "Settings: God of War", "CPU: ", "Renderer: ", "Display: ", "GPU: selected ",
+    "GPU: Vulkan device ", "GPU: driver ", "GPU: Vulkan compatibility: ", "GPU: compatibility vendor=", "GPU: vertex input ",
+    "Issue84 diag: active ", "Issue84 summary f=300 ", "Pipeline creation: failure ", "Swapchain: images requested ",
+};
+constexpr std::string_view kDesktopFactExclusion = "GPU: Vulkan device extensions: ";
+constexpr size_t kMostSessionFactsBytes = 8 * 1024;
+// The newest of these lines go with a clipped log: video playback (avplayer_stats.h), the Android boot heartbeat, ADPF and
+// the performance windows (runtime_performance.c).
+struct PerformanceMark {
+    std::string_view mark;
+    size_t lines;
+};
+constexpr PerformanceMark kPerformanceMarks[] = {{"AvPlayer stats: ", 1}, {"game boot heartbeat: video: ", 1},
+                                                 {"android_performance_hints: ", 1}, {"Performance timeline: ", 1}, {"Performance: ", 6}};
 constexpr std::string_view kLogSuffix = ".log";
 constexpr std::string_view kDumpSuffix = ".dmp";
 constexpr char kMinidumpSignature[] = {'M', 'D', 'M', 'P'};
@@ -77,12 +111,28 @@ constexpr FieldName kFieldNames[] = {
 
 constexpr const char* kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 
-bool IsGameLogName(std::string_view name) {
-    if (!name.starts_with(kLogPrefix) || !name.ends_with(kLogSuffix)) return false;
-    name.remove_prefix(kLogPrefix.size());
+bool IsNumberedLog(std::string_view name, std::string_view prefix) {
+    if (!name.starts_with(prefix) || !name.ends_with(kLogSuffix)) return false;
+    name.remove_prefix(prefix.size());
     name.remove_suffix(kLogSuffix.size());
     return name.size() >= kFewestLogDigits && name.size() <= kMostLogDigits &&
            std::all_of(name.begin(), name.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+bool IsDesktopLogName(std::string_view name) {
+    return IsNumberedLog(name, kLogPrefix);
+}
+
+std::string_view LineAfter(std::string_view text, size_t at) {
+    const size_t end = text.find('\n', at);
+    std::string_view line = text.substr(at, end == std::string_view::npos ? std::string_view::npos : end - at);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+    return line;
+}
+
+bool IsCrashResult(std::string_view result) {
+    return std::any_of(std::begin(kAndroidCrashResults), std::end(kAndroidCrashResults),
+                       [&](std::string_view crash) { return result.starts_with(crash); });
 }
 
 bool StartsLikeMinidump(const fs::path& file) {
@@ -224,6 +274,11 @@ void MarkLastGameplay(std::vector<GameLog>& logs) {
 void NoteCrash(GameLog& log, std::optional<std::time_t> now) {
     const std::string tail = ReadTail(log.path, kLogTailBytes);
     log.diagnostics = AnalyzeLogDiagnostics(tail);
+    if (!IsDesktopLogName(log.name)) {
+        SessionEnd end = ReadSessionEnd(tail);
+        log.failed = end.failed;
+        log.outcome = std::move(end.result);
+    }
     const std::string name = DumpNameOf(log.name);
     if (name.empty()) return;
     const fs::path path = log.path.parent_path() / name;
@@ -254,6 +309,16 @@ std::string WindowsVersionText() {
                            ? (version.dwBuildNumber >= kFirstWindows11Build ? "Windows 11" : "Windows 10")
                            : "Windows";
     return std::string(name) + " (build " + std::to_string(version.dwBuildNumber) + ")";
+}
+#elif defined(__ANDROID__)
+std::string AndroidVersionText() {
+    char release[PROP_VALUE_MAX] = "", sdk[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.build.version.release", release);
+    __system_property_get("ro.build.version.sdk", sdk);
+    std::string text = "Android";
+    if (*release) text += std::string(" ") + release;
+    if (*sdk) text += std::string(" (API ") + sdk + ")";
+    return text;
 }
 #else
 std::string LinuxDistributionText() {
@@ -310,8 +375,12 @@ LogDiagnostics AnalyzeLogDiagnostics(std::string_view log_text) {
             diag.gpu_name = BoundedSingleLine(line.substr(14), 128);
             continue;
         }
-        if (line.starts_with("CRASH:")) {
+        if (line.starts_with("CRASH:") || line.starts_with(kAndroidFatalSignal)) {
             saw_crash_line = true;
+            continue;
+        }
+        if (const size_t result = line.find(kOutcomeResult); result != std::string_view::npos) {
+            if (IsCrashResult(LineAfter(line, result + kOutcomeResult.size()))) saw_crash_line = true;
             continue;
         }
         if (line.starts_with("  minidump: ")) {
@@ -464,8 +533,48 @@ std::vector<GameLog> FindGameLogs(const fs::path& folder, const fs::path& runnin
     return logs;
 }
 
+bool IsGameLogName(std::string_view name) {
+    return IsDesktopLogName(name) || IsNumberedLog(name, kAndroidLogPrefix);
+}
+
+SessionEnd ReadSessionEnd(std::string_view tail) {
+    SessionEnd end;
+    const size_t failed = tail.rfind(kOutcomeFailed);
+    if (failed == std::string_view::npos) return end;
+    end.recorded = true;
+    end.failed = LineAfter(tail, failed + kOutcomeFailed.size()) == "yes";
+    const size_t result = tail.find(kOutcomeResult, failed);
+    if (result != std::string_view::npos) end.result = std::string(LineAfter(tail, result + kOutcomeResult.size()));
+    return end;
+}
+
+std::string SessionFacts(std::string_view head) {
+    const bool android = head.find(kAndroidLauncherSession) != std::string_view::npos ||
+                         head.find(kAndroidGameSession) != std::string_view::npos;
+    const auto is_fact = [&](std::string_view line) {
+        if (android) {
+            return std::any_of(std::begin(kSessionFactMarks), std::end(kSessionFactMarks),
+                               [&](std::string_view mark) { return line.find(mark) != std::string_view::npos; });
+        }
+        return !line.starts_with(kDesktopFactExclusion) &&
+               std::any_of(std::begin(kDesktopFactPrefixes), std::end(kDesktopFactPrefixes),
+                           [&](std::string_view prefix) { return line.starts_with(prefix); });
+    };
+    std::string facts;
+    for (size_t at = 0; at < head.size();) {
+        const size_t end = head.find('\n', at);
+        if (end == std::string_view::npos) break; // a cut last line
+        const std::string_view line = head.substr(at, end - at + 1);
+        at = end + 1;
+        if (!is_fact(line)) continue;
+        if (facts.size() + line.size() > kMostSessionFactsBytes) break;
+        facts += line;
+    }
+    return facts;
+}
+
 std::string DumpNameOf(std::string_view log_name) {
-    if (!IsGameLogName(log_name)) return {};
+    if (!IsDesktopLogName(log_name)) return {};
     return std::string(log_name.substr(0, log_name.size() - kLogSuffix.size())) + std::string(kDumpSuffix);
 }
 
@@ -496,12 +605,49 @@ DumpProblem CheckCrashDump(const GameLog& log, const fs::path& dump, std::option
 bool DefaultAttachCrashReport(const GameLog& log) { return log.CanAttachCrash(); }
 
 size_t DefaultGameLog(const std::vector<GameLog>& logs) {
+    const auto failed = std::find_if(logs.begin(), logs.end(), [](const GameLog& log) { return log.failed; });
+    if (failed != logs.end()) return size_t(failed - logs.begin());
     const auto started = std::find_if(logs.begin(), logs.end(), [](const GameLog& log) { return log.activity != LogActivity::kLauncher; });
     if (started != logs.end()) return size_t(started - logs.begin());
     const auto earlier = std::find_if(logs.begin(), logs.end(), [](const GameLog& log) {
         return log.role != LogRole::kCurrentLauncher && log.role != LogRole::kCurrentGameplay;
     });
     return earlier == logs.end() ? 0 : size_t(earlier - logs.begin());
+}
+
+LogFolderStamp StampLogFolder(const fs::path& folder, const fs::path& running_log) {
+    LogFolderStamp stamp;
+    std::error_code ec;
+    for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entry;
+        const std::string name = Utf8(it->path().filename());
+        const bool dump = name.size() > kDumpSuffix.size() && name.ends_with(kDumpSuffix);
+        if ((!IsGameLogName(name) && !dump) || !it->is_regular_file(entry) || IsRunningLog(it->path(), running_log)) continue;
+        const uintmax_t bytes = it->file_size(entry);
+        const fs::file_time_type written = it->last_write_time(entry);
+        if (!entry) stamp.push_back({name, bytes, written});
+    }
+    std::sort(stamp.begin(), stamp.end(), [](const LogFolderEntry& a, const LogFolderEntry& b) { return a.name < b.name; });
+    return stamp;
+}
+
+size_t ReselectGameLog(const std::vector<GameLog>& before, size_t selected, bool chosen_by_player,
+                       const std::vector<GameLog>& after) {
+    if (chosen_by_player && selected < before.size()) {
+        for (size_t i = 0; i < after.size(); ++i) {
+            if (after[i].path == before[selected].path) return i;
+        }
+    }
+    return DefaultGameLog(after);
+}
+
+bool HasNewFailedSession(const std::vector<GameLog>& before, const std::vector<GameLog>& after) {
+    for (const GameLog& log : after) {
+        if (!log.failed && !log.Crashed()) continue;
+        const auto known = std::find_if(before.begin(), before.end(), [&](const GameLog& old) { return old.path == log.path; });
+        if (known == before.end() || (!known->failed && !known->Crashed())) return true;
+    }
+    return false;
 }
 
 const char* LogRoleText(LogRole role) {
@@ -566,6 +712,8 @@ DraftProblem CheckDraft(std::string_view description, bool has_log) {
 std::string OperatingSystemText() {
 #ifdef _WIN32
     return WindowsVersionText();
+#elif defined(__ANDROID__)
+    return AndroidVersionText();
 #else
     return LinuxDistributionText();
 #endif
@@ -637,6 +785,32 @@ std::optional<BugReportPackage> BuildBugReportPackage(std::string_view descripti
     std::string text = LastBytes(scrubbed, kMostLogBytes);
     if (text.find_first_not_of(" \t\n") == std::string::npos) return std::nullopt;
     const bool clipped = offset > 0 || text.size() < scrubbed.size();
+    if (clipped) {
+        // A session opens with its device, GPU and runtime lines; a long one would lose them to its end.
+        std::string prefix;
+        const std::string session_facts = ScrubText(SessionFacts(SessionHead(log.path)), private_facts);
+        if (!session_facts.empty()) prefix = "== session facts from the start of the log ==\n" + session_facts;
+        std::string performance;
+        for (const auto& [mark, lines] : kPerformanceMarks) {
+            std::string newest;
+            size_t end = raw.size();
+            for (size_t i = 0; i < lines && end > 0; ++i) {
+                const size_t at = raw.rfind(mark, end - 1);
+                if (at == std::string::npos) break;
+                const size_t before = raw.rfind('\n', at);
+                const size_t start = before == std::string::npos ? 0 : before + 1;
+                newest = std::string(LineAfter(raw, start)) + "\n" + newest;
+                end = start;
+            }
+            performance += newest;
+        }
+        if (!performance.empty()) prefix += ScrubText("== latest performance lines ==\n" + performance, private_facts);
+        if (!prefix.empty()) {
+            prefix += "== end of the log ==\n";
+            prefix.resize(std::min(prefix.size(), kMostLogBytes * 3 / 8));
+            text = prefix + LastBytes(text, kMostLogBytes - prefix.size());
+        }
+    }
 
     std::string summary = ScrubText(Trim(description), private_facts);
     summary.resize(BytesOfCharacters(summary, kMostDescriptionCharacters));

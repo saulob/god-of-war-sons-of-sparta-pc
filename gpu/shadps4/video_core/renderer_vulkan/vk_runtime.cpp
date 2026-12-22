@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdio>
+#include <string>
 #include <boost/container/small_vector.hpp>
 #include "common/alignment.h"
+#include "dcp_milestone.h"
 #include "dcp_toggles.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pass_merge.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
@@ -15,6 +19,7 @@
 #include "video_core/texture_cache/image.h"
 
 #include <vulkan/vulkan_format_traits.hpp>
+#include <vk_mem_alloc.h>
 
 namespace Vulkan {
 
@@ -109,6 +114,326 @@ Runtime::Runtime(const Instance& instance_, Scheduler& scheduler_)
     memory_barrier.dstStageMask = vk::PipelineStageFlagBits2::eAllCommands;
     memory_barrier.dstAccessMask =
         vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite;
+    if (!instance.IsNullDescriptorSupported()) {
+        InitNullResources();
+    }
+    DCP_GPU_MILESTONE("Dummy descriptor resources initialized");
+}
+
+Runtime::~Runtime() {
+    DestroyNullResources();
+}
+
+void Runtime::InitNullResources() {
+    const vk::Device device = instance.GetDevice();
+    const VmaAllocator allocator = instance.GetAllocator();
+
+    const auto create_buf = [&](vk::BufferUsageFlags usage, vk::Buffer& out_buf,
+                                VmaAllocation& out_alloc) {
+        const VkBufferCreateInfo bci = {
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size = NullResources::BufferSize,
+            .usage = static_cast<VkBufferUsageFlags>(usage),
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        };
+        VmaAllocationCreateInfo aci{};
+        aci.usage = VMA_MEMORY_USAGE_AUTO;
+        VkBuffer raw_buf = VK_NULL_HANDLE;
+        const VkResult res = vmaCreateBuffer(allocator, &bci, &aci, &raw_buf, &out_alloc, nullptr);
+        ASSERT_MSG(res == VK_SUCCESS, "Failed to create null fallback buffer: {}",
+                   vk::to_string(vk::Result(res)));
+        out_buf = raw_buf;
+    };
+
+    create_buf(vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eUniformBuffer |
+                   vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer |
+                   vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eTransferDst,
+               null_res.read_buffer, null_res.read_alloc);
+    create_buf(vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst,
+               null_res.write_buffer, null_res.write_alloc);
+
+    static constexpr std::array<vk::Format, NullResources::FormatCount> formats = {
+        vk::Format::eR8G8B8A8Unorm,
+        vk::Format::eR32G32B32A32Uint,
+        vk::Format::eR32G32B32A32Sint,
+    };
+
+    std::vector<vk::Image> sampled_images;
+    std::vector<vk::Image> storage_images;
+    sampled_images.reserve(NullResources::FormatCount * NullResources::DimCount);
+    storage_images.reserve(NullResources::FormatCount * NullResources::DimCount);
+
+    const auto create_set = [&](NullResources::ImageSet& set, vk::Format format, bool is_storage) {
+        const vk::ImageUsageFlags usage =
+            (is_storage ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlagBits::eSampled) |
+            vk::ImageUsageFlagBits::eTransferDst;
+        // Sampled null descriptors swizzle all channels to zero; storage null descriptors write to
+        // a dedicated sink image so writes can never contaminate null reads.
+        const vk::ComponentMapping swizzle =
+            is_storage ? vk::ComponentMapping{}
+                       : vk::ComponentMapping{vk::ComponentSwizzle::eZero,
+                                              vk::ComponentSwizzle::eZero,
+                                              vk::ComponentSwizzle::eZero,
+                                              vk::ComponentSwizzle::eZero};
+        struct DimSpec {
+            vk::ImageType type;
+            u32 layers;
+            vk::ImageCreateFlags flags;
+        };
+        const std::array<DimSpec, NullResources::DimCount> dims = {{
+            {vk::ImageType::e1D, 1u, {}},
+            {vk::ImageType::e2D, 6u, vk::ImageCreateFlagBits::eCubeCompatible},
+            {vk::ImageType::e3D, 1u, {}},
+        }};
+        for (size_t d = 0; d < NullResources::DimCount; ++d) {
+            const VkImageCreateInfo ici = {
+                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                .flags = static_cast<VkImageCreateFlags>(dims[d].flags),
+                .imageType = static_cast<VkImageType>(dims[d].type),
+                .format = static_cast<VkFormat>(format),
+                .extent = {1u, 1u, 1u},
+                .mipLevels = 1u,
+                .arrayLayers = dims[d].layers,
+                .samples = VK_SAMPLE_COUNT_1_BIT,
+                .tiling = VK_IMAGE_TILING_OPTIMAL,
+                .usage = static_cast<VkImageUsageFlags>(usage),
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+            };
+            VmaAllocationCreateInfo aci{};
+            aci.usage = VMA_MEMORY_USAGE_AUTO;
+            VkImage raw_img = VK_NULL_HANDLE;
+            const VkResult res =
+                vmaCreateImage(allocator, &ici, &aci, &raw_img, &set.allocs[d], nullptr);
+            ASSERT_MSG(res == VK_SUCCESS, "Failed to create null fallback image: {}",
+                       vk::to_string(vk::Result(res)));
+            set.images[d] = raw_img;
+            (is_storage ? storage_images : sampled_images).push_back(set.images[d]);
+        }
+        struct ViewSpec {
+            size_t dim;
+            vk::ImageViewType type;
+            u32 layers;
+        };
+        const std::array<ViewSpec, NullResources::ViewCount> specs = {{
+            {0, vk::ImageViewType::e1D, 1u},
+            {0, vk::ImageViewType::e1DArray, 1u},
+            {1, vk::ImageViewType::e2D, 1u},
+            {1, vk::ImageViewType::e2DArray, 1u},
+            {2, vk::ImageViewType::e3D, 1u},
+            {1, vk::ImageViewType::eCube, 6u},
+        }};
+        for (size_t v = 0; v < NullResources::ViewCount; ++v) {
+            const vk::ImageViewCreateInfo ivci = {
+                .image = set.images[specs[v].dim],
+                .viewType = specs[v].type,
+                .format = format,
+                .components = swizzle,
+                .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, specs[v].layers},
+            };
+            auto [res, view] = device.createImageView(ivci);
+            ASSERT_MSG(res == vk::Result::eSuccess, "Failed to create null fallback view: {}",
+                       vk::to_string(res));
+            set.views[v] = view;
+        }
+    };
+
+    for (size_t f = 0; f < NullResources::FormatCount; ++f) {
+        create_set(null_res.sampled[f], formats[f], false);
+        create_set(null_res.storage[f], formats[f], true);
+    }
+
+    const vk::SamplerCreateInfo sci = {
+        .magFilter = vk::Filter::eNearest,
+        .minFilter = vk::Filter::eNearest,
+        .mipmapMode = vk::SamplerMipmapMode::eNearest,
+        .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+        .addressModeW = vk::SamplerAddressMode::eClampToEdge,
+    };
+    auto [sres, samp] = device.createSampler(sci);
+    ASSERT_MSG(sres == vk::Result::eSuccess, "Failed to create null fallback sampler: {}",
+               vk::to_string(sres));
+    null_res.sampler = samp;
+
+    const vk::Buffer read_buf = null_res.read_buffer;
+    const vk::Buffer write_buf = null_res.write_buffer;
+    scheduler.Record([read_buf, write_buf, sampled_images = std::move(sampled_images),
+                      storage_images = std::move(storage_images)](vk::CommandBuffer cmdbuf) {
+        cmdbuf.fillBuffer(read_buf, 0, NullResources::BufferSize, 0u);
+        cmdbuf.fillBuffer(write_buf, 0, NullResources::BufferSize, 0u);
+
+        const auto clear_and_transit = [&](const std::vector<vk::Image>& imgs,
+                                           vk::ImageLayout final_layout,
+                                           vk::AccessFlags2 final_access) {
+            std::vector<vk::ImageMemoryBarrier2> to_clear;
+            to_clear.reserve(imgs.size());
+            for (const auto img : imgs) {
+                to_clear.push_back(vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eNone,
+                    .srcAccessMask = vk::AccessFlagBits2::eNone,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                    .oldLayout = vk::ImageLayout::eUndefined,
+                    .newLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .image = img,
+                    .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0,
+                                         VK_REMAINING_ARRAY_LAYERS},
+                });
+            }
+            cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+                .imageMemoryBarrierCount = static_cast<u32>(to_clear.size()),
+                .pImageMemoryBarriers = to_clear.data(),
+            });
+            const vk::ClearColorValue zero_color{};
+            const vk::ImageSubresourceRange full_range{
+                vk::ImageAspectFlagBits::eColor, 0, 1, 0, VK_REMAINING_ARRAY_LAYERS};
+            for (const auto img : imgs) {
+                cmdbuf.clearColorImage(img, vk::ImageLayout::eTransferDstOptimal, &zero_color, 1,
+                                       &full_range);
+            }
+            std::vector<vk::ImageMemoryBarrier2> to_final;
+            to_final.reserve(imgs.size());
+            for (const auto img : imgs) {
+                to_final.push_back(vk::ImageMemoryBarrier2{
+                    .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                    .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                    .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                    .dstAccessMask = final_access,
+                    .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .newLayout = final_layout,
+                    .image = img,
+                    .subresourceRange = full_range,
+                });
+            }
+            cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+                .imageMemoryBarrierCount = static_cast<u32>(to_final.size()),
+                .pImageMemoryBarriers = to_final.data(),
+            });
+        };
+
+        clear_and_transit(sampled_images, vk::ImageLayout::eShaderReadOnlyOptimal,
+                          vk::AccessFlagBits2::eShaderRead);
+        clear_and_transit(storage_images, vk::ImageLayout::eGeneral,
+                          vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
+
+        const vk::MemoryBarrier2 buf_barrier{
+            .srcStageMask = vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite |
+                             vk::AccessFlagBits2::eVertexAttributeRead |
+                             vk::AccessFlagBits2::eIndexRead | vk::AccessFlagBits2::eIndirectCommandRead,
+        };
+        cmdbuf.pipelineBarrier2(vk::DependencyInfo{
+            .memoryBarrierCount = 1,
+            .pMemoryBarriers = &buf_barrier,
+        });
+    });
+    null_res.initialized = true;
+}
+
+void Runtime::DestroyNullResources() {
+    if (!null_res.initialized) {
+        return;
+    }
+    const vk::Device device = instance.GetDevice();
+    const VmaAllocator allocator = instance.GetAllocator();
+    const auto destroy_set = [&](NullResources::ImageSet& set) {
+        for (auto& view : set.views) {
+            if (view) {
+                device.destroyImageView(view);
+                view = VK_NULL_HANDLE;
+            }
+        }
+        for (size_t d = 0; d < NullResources::DimCount; ++d) {
+            if (set.images[d]) {
+                vmaDestroyImage(allocator, static_cast<VkImage>(set.images[d]), set.allocs[d]);
+                set.images[d] = VK_NULL_HANDLE;
+                set.allocs[d] = VK_NULL_HANDLE;
+            }
+        }
+    };
+    for (auto& set : null_res.sampled) {
+        destroy_set(set);
+    }
+    for (auto& set : null_res.storage) {
+        destroy_set(set);
+    }
+    if (null_res.sampler) {
+        device.destroySampler(null_res.sampler);
+        null_res.sampler = VK_NULL_HANDLE;
+    }
+    if (null_res.read_buffer) {
+        vmaDestroyBuffer(allocator, static_cast<VkBuffer>(null_res.read_buffer),
+                         null_res.read_alloc);
+        null_res.read_buffer = VK_NULL_HANDLE;
+        null_res.read_alloc = VK_NULL_HANDLE;
+    }
+    if (null_res.write_buffer) {
+        vmaDestroyBuffer(allocator, static_cast<VkBuffer>(null_res.write_buffer),
+                         null_res.write_alloc);
+        null_res.write_buffer = VK_NULL_HANDLE;
+        null_res.write_alloc = VK_NULL_HANDLE;
+    }
+    null_res.initialized = false;
+}
+
+vk::DescriptorBufferInfo Runtime::GetNullBufferInfo(bool is_written) const noexcept {
+    if (instance.IsNullDescriptorSupported() || !null_res.initialized) {
+        return {VK_NULL_HANDLE, 0, VK_WHOLE_SIZE};
+    }
+    return {is_written ? null_res.write_buffer : null_res.read_buffer, 0,
+            NullResources::BufferSize};
+}
+
+vk::Buffer Runtime::GetNullVertexBuffer() const noexcept {
+    if (instance.IsNullDescriptorSupported() || !null_res.initialized) {
+        return VK_NULL_HANDLE;
+    }
+    return null_res.read_buffer;
+}
+
+vk::DescriptorImageInfo Runtime::GetNullImageInfo(AmdGpu::ImageType view_type, vk::Format format,
+                                                  bool is_storage) const noexcept {
+    if (instance.IsNullDescriptorSupported() || !null_res.initialized) {
+        return {VK_NULL_HANDLE, VK_NULL_HANDLE, vk::ImageLayout::eGeneral};
+    }
+    size_t fmt_idx = 0;
+    if (format == vk::Format::eR32G32B32A32Uint) {
+        fmt_idx = 1;
+    } else if (format == vk::Format::eR32G32B32A32Sint) {
+        fmt_idx = 2;
+    }
+    size_t view_idx = 2; // 2D
+    switch (view_type) {
+    case AmdGpu::ImageType::Color1D:
+        view_idx = 0;
+        break;
+    case AmdGpu::ImageType::Color1DArray:
+        view_idx = 1;
+        break;
+    case AmdGpu::ImageType::Color2D:
+    case AmdGpu::ImageType::Color2DMsaa:
+        view_idx = 2;
+        break;
+    case AmdGpu::ImageType::Color2DArray:
+    case AmdGpu::ImageType::Color2DMsaaArray:
+        view_idx = 3;
+        break;
+    case AmdGpu::ImageType::Color3D:
+        view_idx = 4;
+        break;
+    case AmdGpu::ImageType::Cube:
+        view_idx = 5;
+        break;
+    default:
+        view_idx = 2;
+        break;
+    }
+    const auto& set = is_storage ? null_res.storage[fmt_idx] : null_res.sampled[fmt_idx];
+    return {VK_NULL_HANDLE, set.views[view_idx],
+            is_storage ? vk::ImageLayout::eGeneral : vk::ImageLayout::eShaderReadOnlyOptimal};
 }
 
 void Runtime::TickFrame() {
@@ -117,7 +442,7 @@ void Runtime::TickFrame() {
 
 void Runtime::CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* dst,
                          std::span<const vk::BufferCopy> copies) {
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Buffer);
 
     // dcp: many regions (HLE copy shaders) are tracked as one bounding range per buffer:
     // conservative for barriers, and two tree lookups instead of two per region.
@@ -167,7 +492,7 @@ void Runtime::CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* 
 }
 
 void Runtime::FillBuffer(const VideoCore::Buffer* dst, u64 offset, u64 size, u32 value) {
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Buffer);
 
     if (IsBufferAccessed(dst, offset, size, true)) {
         FlushBarriers();
@@ -182,7 +507,7 @@ void Runtime::FillBuffer(const VideoCore::Buffer* dst, u64 offset, u64 size, u32
 }
 
 void Runtime::InlineData(VideoCore::Buffer* dst, u64 offset, u32 value) {
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Buffer);
 
     if (IsBufferAccessed(dst, offset, sizeof(value), true)) {
         FlushBarriers();
@@ -233,14 +558,15 @@ Runtime::TransferMark::~TransferMark() {
 void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
                           std::span<const vk::BufferImageCopy> upload_copies) {
     SetBackingSamples(dst, dst->info.num_samples, false);
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
     const TransferMark mark{*this, "image upload", *dst};
 
+    const vk::Format host_format = dst->GetHostFormat();
     bool needs_flush =
         Transit(dst, vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eCopy,
                 vk::AccessFlagBits2::eTransferWrite);
     for (const auto& copy : upload_copies) {
-        const auto copy_size = BufferImageCopySize(copy, dst->info.pixel_format);
+        const auto copy_size = BufferImageCopySize(copy, host_format);
         needs_flush |= IsBufferAccessed(src, copy.bufferOffset, copy_size);
     }
     if (needs_flush) {
@@ -254,7 +580,7 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
     });
 
     for (const auto& copy : upload_copies) {
-        const auto copy_size = BufferImageCopySize(copy, dst->info.pixel_format);
+        const auto copy_size = BufferImageCopySize(copy, host_format);
         AccessBuffer(src, copy.bufferOffset, copy_size, vk::PipelineStageFlagBits2::eCopy,
                      vk::AccessFlagBits2::eTransferRead);
     }
@@ -266,7 +592,7 @@ void Runtime::CopyAliasImage(VideoCore::Image* src, VideoCore::Image* dst,
                              const vk::Extent3D& extent) {
     SetBackingSamples(src, src->info.num_samples);
     SetBackingSamples(dst, dst->info.num_samples);
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
     const TransferMark mark{*this, "image alias copy", *dst};
     const u32 layers = std::min(src->info.resources.layers, dst->info.resources.layers);
     const vk::ImageCopy region{
@@ -292,14 +618,15 @@ void Runtime::CopyAliasImage(VideoCore::Image* src, VideoCore::Image* dst,
 void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
                             std::span<const vk::BufferImageCopy> download_copies) {
     SetBackingSamples(src, src->info.num_samples);
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
     const TransferMark mark{*this, "image download", *src};
 
+    const vk::Format host_format = src->GetHostFormat();
     bool needs_flush =
         Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
                 vk::AccessFlagBits2::eTransferRead);
     for (const auto& copy : download_copies) {
-        const auto copy_size = BufferImageCopySize(copy, src->info.pixel_format);
+        const auto copy_size = BufferImageCopySize(copy, host_format);
         needs_flush |= IsBufferAccessed(dst, copy.bufferOffset, copy_size, true);
     }
     if (needs_flush) {
@@ -313,7 +640,7 @@ void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
     });
 
     for (const auto& copy : download_copies) {
-        const auto copy_size = BufferImageCopySize(copy, src->info.pixel_format);
+        const auto copy_size = BufferImageCopySize(copy, host_format);
         AccessBuffer(dst, copy.bufferOffset, copy_size, vk::PipelineStageFlagBits2::eCopy,
                      vk::AccessFlagBits2::eTransferWrite);
     }
@@ -405,7 +732,7 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
         return;
     }
 
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
 
     bool needs_flush =
         Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
@@ -463,7 +790,7 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
         download_copies.push_back(mip_copy);
     }
 
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
 
     bool needs_flush =
         Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
@@ -540,7 +867,7 @@ void Runtime::CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32
     SetBackingSamples(dst, dst->info.num_samples);
     SetBackingSamples(src, src->info.num_samples);
 
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
 
     bool needs_flush =
         Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
@@ -609,7 +936,7 @@ void Runtime::CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
     if (layers == 0) {
         return;
     }
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
 
     bool needs_flush =
         Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
@@ -655,7 +982,7 @@ void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
                            const VideoCore::SubresourceRange& src_range,
                            const VideoCore::SubresourceRange& dst_range) {
     SetBackingSamples(dst, 1, false);
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
 
     const bool needs_resolve = src->backing->num_samples != 1;
     const auto dst_stage =
@@ -731,7 +1058,7 @@ void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
 
 void Runtime::ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
                          const vk::ClearValue& clear_value) {
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
 
     const bool needs_flush =
         Transit(dst, vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eClear,
@@ -776,7 +1103,7 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
         new_backing = &backing_images.emplace_back();
         new_backing->num_samples = num_samples;
         new_backing->image = VideoCore::UniqueImage{instance.GetDevice(), instance.GetAllocator()};
-        new_backing->image.Create(new_image_ci);
+        new_backing->image.Create(new_image_ci, image->view_formats.List());
 
         Vulkan::SetObjectName(instance.GetDevice(), new_backing->image.image,
                               "Image {}x{}x{} {} {} {:#x}:{:#x} L:{} M:{} S:{} (backing)",
@@ -789,7 +1116,7 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
     }
 
     if (copy_backing) {
-        scheduler.EndRendering();
+        scheduler.EndRendering(DcpStats::PassEnd::Image);
         ASSERT(image->info.resources.levels == 1 && image->info.resources.layers == 1);
 
         // Transition current backing to shader read layout
@@ -835,6 +1162,128 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
     }
 
     backing = new_backing;
+}
+
+static void ReportExtendedImage(const VideoCore::Image& image,
+                                const vk::ImageCreateInfo& image_ci) {
+    constexpr u32 MaxReports = 24;
+    static u32 reports = 0;
+    if (reports == MaxReports) {
+        return;
+    }
+    ++reports;
+    std::string formats;
+    for (const vk::Format format : image.view_formats.List()) {
+        formats += (formats.empty() ? "" : ", ") + vk::to_string(format);
+    }
+    std::printf("GPU: image %ux%u %s recreated: views %s, storage %s\n", image_ci.extent.width,
+                image_ci.extent.height, vk::to_string(image_ci.format).c_str(),
+                formats.empty() ? "any" : formats.c_str(),
+                image_ci.usage & vk::ImageUsageFlagBits::eStorage ? "yes" : "no");
+}
+
+void Runtime::ExtendBacking(VideoCore::Image* image, bool add_storage) {
+    BeforeImageAccess();
+    auto* const old_backing = image->backing;
+    auto image_ci = old_backing->image.image_ci;
+    if (add_storage) {
+        image_ci.usage |= vk::ImageUsageFlagBits::eStorage;
+    }
+    auto* const new_backing = &image->backing_images.emplace_back();
+    new_backing->num_samples = old_backing->num_samples;
+    new_backing->image = VideoCore::UniqueImage{instance.GetDevice(), instance.GetAllocator()};
+    new_backing->image.Create(image_ci, image->view_formats.List());
+    const auto& info = image->info;
+    Vulkan::SetObjectName(instance.GetDevice(), new_backing->image.image,
+                          "Image {}x{}x{} {} {:#x}:{:#x} L:{} M:{} (extended)", info.size.width,
+                          info.size.height, info.size.depth, vk::to_string(info.pixel_format),
+                          info.guest_address, info.guest_size, info.resources.layers,
+                          info.resources.levels);
+
+    const vk::ImageLayout old_layout = old_backing->state.layout;
+    if (old_layout != vk::ImageLayout::eUndefined) {
+        scheduler.EndRendering(DcpStats::PassEnd::Image);
+        Transit(image, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
+                vk::AccessFlagBits2::eTransferRead);
+        const auto whole_image = [&](vk::Image handle) {
+            return vk::ImageMemoryBarrier2{
+                .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                .srcAccessMask = vk::AccessFlagBits2::eNone,
+                .dstStageMask = vk::PipelineStageFlagBits2::eCopy,
+                .dstAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .oldLayout = vk::ImageLayout::eUndefined,
+                .newLayout = vk::ImageLayout::eTransferDstOptimal,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = handle,
+                .subresourceRange{
+                    .aspectMask = image->aspect_mask,
+                    .levelCount = VK_REMAINING_MIP_LEVELS,
+                    .layerCount = VK_REMAINING_ARRAY_LAYERS,
+                },
+            };
+        };
+        image_barriers.push_back(whole_image(new_backing->image));
+        FlushBarriers();
+
+        boost::container::small_vector<vk::ImageCopy, 16> regions;
+        for (u32 mip = 0; mip < image_ci.mipLevels; ++mip) {
+            const vk::ImageSubresourceLayers layers{
+                .aspectMask = image->aspect_mask,
+                .mipLevel = mip,
+                .layerCount = image_ci.arrayLayers,
+            };
+            regions.push_back(vk::ImageCopy{
+                .srcSubresource = layers,
+                .dstSubresource = layers,
+                .extent = {std::max(image_ci.extent.width >> mip, 1u),
+                           std::max(image_ci.extent.height >> mip, 1u),
+                           std::max(image_ci.extent.depth >> mip, 1u)},
+            });
+        }
+        scheduler.Record([src = old_backing->image.image, dst = new_backing->image.image,
+                          regions = std::move(regions)](vk::CommandBuffer cmdbuf) {
+            cmdbuf.copyImage(src, vk::ImageLayout::eTransferSrcOptimal, dst,
+                             vk::ImageLayout::eTransferDstOptimal, regions);
+        });
+        new_backing->state = {
+            .pl_stage = vk::PipelineStageFlagBits2::eCopy,
+            .access_mask = vk::AccessFlagBits2::eTransferWrite,
+            .layout = vk::ImageLayout::eTransferDstOptimal,
+        };
+
+        // A descriptor of the current draw may already name a view of the old backing.
+        auto restore = whole_image(old_backing->image);
+        restore.srcStageMask = vk::PipelineStageFlagBits2::eCopy;
+        restore.dstStageMask = vk::PipelineStageFlagBits2::eAllCommands;
+        restore.dstAccessMask = vk::AccessFlagBits2::eMemoryRead;
+        restore.oldLayout = vk::ImageLayout::eTransferSrcOptimal;
+        restore.newLayout = old_layout;
+        image_barriers.push_back(restore);
+        FlushBarriers();
+    }
+    image->backing = new_backing;
+
+    // Retired entries stay in the list: the view memos compare backing addresses.
+    for (auto& retired : image->backing_images) {
+        if (&retired == new_backing || !retired.image) {
+            continue;
+        }
+        scheduler.DeferOperation([views = image->slot_image_views,
+                                  ids = std::move(retired.image_view_ids),
+                                  old_image = std::move(retired.image)]() mutable {
+            for (const auto id : ids) {
+                views->erase(id);
+            }
+            old_image.Destroy();
+        });
+        retired.image_view_ids.clear();
+        retired.image_view_infos.clear();
+        retired.subresource_states.clear();
+        retired.num_samples = 0;
+    }
+    DcpStats::images_recreated.fetch_add(1, std::memory_order_relaxed);
+    ReportExtendedImage(*image, image_ci);
 }
 
 bool Runtime::IsBufferAccessed(const VideoCore::Buffer* handle, u64 offset, u64 size,
@@ -924,7 +1373,7 @@ void Runtime::FlushBarriers() {
         return;
     }
 
-    scheduler.EndRendering();
+    scheduler.EndRendering(PassMerge::BarrierCause({image_barriers.data(), image_barriers.size()}));
     scheduler.Record([memory = memory_barrier, has_memory = dep_info.memoryBarrierCount != 0,
                       images = scheduler.RecordData(std::span<const vk::ImageMemoryBarrier2>(
                           image_barriers.data(), image_barriers.size()))](vk::CommandBuffer cmdbuf) {

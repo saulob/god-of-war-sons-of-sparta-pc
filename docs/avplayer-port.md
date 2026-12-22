@@ -74,6 +74,36 @@ file succeeds (the demuxer has released its own thread by then) and sends no sec
 out. At the end of the demuxed file each decoder is flushed (`avcodec_send_packet(nullptr)`) so the frames it holds back are
 delivered; `StateStop` follows only once every queued frame was consumed.
 
+Looping seeks through the demuxer's index (`avformat_seek_file` per stream). Upstream shadPS4 also calls
+`avio_seek(pb, 0)`, which FFmpeg's mov demuxer treats as a restart: it drops the sample index, skips the moov it already
+read ("Found duplicated MOOV Atom") and then reports the end of the file on every read without reading anything. The
+player looped that end without pause, sending one `WAR_LOOPING_BACK` event to the game per pass. A pass that read no
+packet now ends playback instead of looping again. Small clips hid it: FFmpeg served the seek from its probe buffer.
+
+During playback the log gets an `AvPlayer stats:` line every 5 seconds and at the end (`avplayer_stats.h`); see
+`docs\android\DIAGNOSTICS.md` for its fields.
+
+## Threads, buffers and conversion
+
+Each host worker (controller, demuxer, video and audio decoders) attaches a guest thread record for its lifetime through
+`HostAttachment` (`avplayer_thread.h`), which releases it on every exit path: end of file, Stop, Close, a failed start, restart
+and shutdown. Released records are reused by the next attachment, so opening clips again does not grow the thread table.
+
+The video decoder uses `VideoDecoderThreads` (`avplayer_tuning.h`): half the cores, 1 to 4, with frame threads when the codec
+supports them, else slice threads, else one; FFmpeg's default is one. The file streamer's AVIO buffer is 64 KiB (FFmpeg's
+default is 32 KiB) and is freed with its context (`avio_context_free` leaves the buffer). The demuxer waits on the decoders'
+packet consumption instead of polling, and decoded frames are converted by swscale straight into the guest buffer with the
+padding rows repeated, so there is no intermediate NV12 copy. MediaCodec is not used: the Android FFmpeg build has no
+MediaCodec decoder, and its output would need a readback copy into guest memory anyway.
+
+When the game takes a new frame, the buffer of the previous one is held until the GPU thread has prepared two more guest
+frames (`dcpgpu_frames_prepared`), because the game's render thread and the deferred texture upload may still read it from
+guest memory. With nothing decoded and nothing free, the oldest held buffer goes back at once, so the decoder never stops
+for lack of a flip. The demuxer stops at 120 queued video packets whatever the audio queue holds: the game takes audio
+frames faster than they play, and with only the joint limit (30 video and 8 audio packets) the intro queued 1,700 video
+packets and looped the file seconds before the game had shown its end. `avplayer_video_watch.h` follows each video buffer
+(decoder, queued, shown, held) for the stats line and the `AvPlayer frame:` lines of a diagnostic start.
+
 ## Skip Intro
 
 The player is not involved: every source plays completely (`tools/avplayer_tests.cpp`). Skip Intro patches the game's
@@ -125,5 +155,11 @@ checks the MSYS2 tools the build needs. The first build takes a few extra minute
 
 `tools\test_avplayer.ps1` runs the thread tests, the import coverage of every prepared build, and, when the pinned FFmpeg
 exists, the API tests: structure layouts, the 23 registered NIDs, invalid handles, Init and Close, the log callback, path
-mapping, demux and decode of a clip generated for the run, pause, jump (a no-op), stop and restart, end of file, looping and closing
-while busy or from the callback. `DCP_FFMPEG_PREFIX` points the test at another FFmpeg prefix.
+mapping, demux and decode of a clip generated for the run, pause, jump (a no-op), stop and restart, end of file, looping (also of a
+clip larger than the probe buffer, with one loop warning per loop) and closing while busy or from the callback, and the stats line.
+They also read a whole clip through the AVIO buffer (byte-equal, bounded read count, seek equivalence), compare frames converted
+into the guest buffer with FFmpeg's decode and `CopyNV12Data` (including an odd 136x90 clip), and check the thread choice;
+mutated copies with a 4 KiB buffer or unrepeated chroma rows must fail. They check that the previous frame's buffer is not
+decoded into before two frames are prepared, that held buffers never stall playback, and that with audio drained and video held
+a 60 fps clip with AAC (`queue.mp4`) is demuxed only about two seconds ahead; copies that give the buffer back at once or drop
+the video packet limit must fail. `DCP_FFMPEG_PREFIX` points the test at another FFmpeg prefix.

@@ -170,7 +170,10 @@ static int core_files_stay_local(char *pattern, size_t size) {
 static void remove_folder(const char *dir) {
     char command[4400];
     snprintf(command, sizeof(command), "rm -rf '%s'", dir);
-    if (system(command)) printf("note: %s was not removed\n", dir);
+    if (system(command)) {
+        printf("FAILED: %s was not removed\n", dir);
+        ++failures;
+    }
 }
 
 typedef struct {

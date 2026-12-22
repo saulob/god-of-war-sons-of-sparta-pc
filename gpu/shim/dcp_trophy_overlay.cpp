@@ -20,6 +20,7 @@
 #include "trophies/trophy_notice_text.h"
 #include "trophies/trophy_runtime.h"
 #include "trophies/trophy_sound.h"
+#include "../../launcher/localization/ui_text.h"
 
 namespace DcpTrophyOverlay {
 
@@ -83,16 +84,9 @@ notice::SoundPlayer& Player() {
     return *player;
 }
 
+// The launcher_language the game process resolved at start (DcpOverlay::ApplyUiLanguage).
 bool PortugueseUi() {
-    static const bool portuguese = [] {
-        int count = 0;
-        SDL_Locale** locales = SDL_GetPreferredLocales(&count);
-        const bool match = locales && count > 0 && locales[0]->language && std::string(locales[0]->language) == "pt" &&
-                           locales[0]->country && std::string(locales[0]->country) == "BR";
-        SDL_free(locales);
-        return match;
-    }();
-    return portuguese;
+    return sos::UiPortuguese();
 }
 
 std::string Localized(const std::string& english) {

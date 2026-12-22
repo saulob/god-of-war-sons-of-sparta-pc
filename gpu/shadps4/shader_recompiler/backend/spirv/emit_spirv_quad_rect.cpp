@@ -9,11 +9,9 @@ namespace Shader::Backend::SPIRV {
 
 using Sirit::Id;
 
-constexpr u32 SPIRV_VERSION_1_5 = 0x00010500;
-
 struct QuadRectListEmitter : public Sirit::Module {
-    explicit QuadRectListEmitter(const HwFragmentRuntimeInfo& fs_info_)
-        : Sirit::Module{SPIRV_VERSION_1_5}, fs_info{fs_info_} {
+    explicit QuadRectListEmitter(const HwFragmentRuntimeInfo& fs_info_, u32 spirv_version)
+        : Sirit::Module{spirv_version}, fs_info{fs_info_} {
         void_id = TypeVoid();
         bool_id = TypeBool();
         float_id = TypeFloat(32);
@@ -175,12 +173,17 @@ struct QuadRectListEmitter : public Sirit::Module {
     void EmitPassthroughTES() {
         DefineEntry(spv::ExecutionModel::TessellationEvaluation);
 
-        // const int index = int(gl_TessCoord.y) * 2 + int(gl_TessCoord.x);
+        // dcp: const int index = (gl_TessCoord.y > 0.5 ? 2 : 0) + (gl_TessCoord.x > 0.5 ? 1 : 0);
+        // A tessellator may place a corner at 0.99999 instead of 1.0: truncating it picks the
+        // wrong control point and one of the quad's two triangles collapses.
         const Id input_float{TypePointer(spv::StorageClass::Input, float_id)};
-        const Id tess_coord_x{OpLoad(float_id, OpAccessChain(input_float, gl_tess_coord, Int(0)))};
-        const Id tess_coord_y{OpLoad(float_id, OpAccessChain(input_float, gl_tess_coord, Int(1)))};
-        const Id index{OpIAdd(int_id, OpIMul(int_id, OpConvertFToS(int_id, tess_coord_y), Int(2)),
-                              OpConvertFToS(int_id, tess_coord_x))};
+        const Id half{Constant(float_id, 0.5f)};
+        const auto corner = [&](int component) {
+            const Id coord{
+                OpLoad(float_id, OpAccessChain(input_float, gl_tess_coord, Int(component)))};
+            return OpSelect(int_id, OpFOrdGreaterThan(bool_id, coord, half), Int(1), int_zero);
+        };
+        const Id index{OpIAdd(int_id, OpIMul(int_id, corner(1), Int(2)), corner(0))};
 
         // gl_Position = gl_in[index].gl_Position;
         const Id input_vec4{TypePointer(spv::StorageClass::Input, vec4_id)};
@@ -193,6 +196,49 @@ struct QuadRectListEmitter : public Sirit::Module {
             const Id param{OpLoad(vec4_id, OpAccessChain(input_vec4, inputs[i], index))};
             OpStore(outputs[i], param);
         }
+
+        OpReturn();
+        OpFunctionEnd();
+    }
+
+    /// dcp: quad list as the strip 0, 1, 3, 2, like the desktop OpenGL renderer's geometry shader.
+    /// Flat inputs take the quad's provoking vertex on every corner, so both triangles agree.
+    void EmitQuadListGS(bool provoking_last) {
+        AddCapability(spv::Capability::Shader);
+        AddCapability(spv::Capability::Geometry);
+        const Id void_function{TypeFunction(void_id)};
+        main = OpFunction(void_id, spv::FunctionControlMask::MaskNone, void_function);
+        AddExecutionMode(main, spv::ExecutionMode::InputLinesAdjacency);
+        AddExecutionMode(main, spv::ExecutionMode::OutputTriangleStrip);
+        AddExecutionMode(main, spv::ExecutionMode::OutputVertices, 4U);
+        AddExecutionMode(main, spv::ExecutionMode::Invocations, 1U);
+
+        gl_in = AddInput(TypeArray(gl_per_vertex_type, Constant(uint_id, 4U)));
+        gl_per_vertex = AddOutput(vec4_id);
+        Decorate(gl_per_vertex, spv::Decoration::BuiltIn, spv::BuiltIn::Position);
+        const auto slots = ForwardedSlots();
+        for (const auto& slot : slots) {
+            inputs.emplace_back(AddInput(TypeArray(vec4_id, Int(4))));
+            Decorate(inputs.back(), spv::Decoration::Location, slot.location);
+            outputs.emplace_back(AddOutput(vec4_id));
+            Decorate(outputs.back(), spv::Decoration::Location, slot.location);
+        }
+        AddEntryPoint(spv::ExecutionModel::Geometry, main, "main", interfaces);
+        AddLabel(OpLabel());
+
+        const Id input_vec4{TypePointer(spv::StorageClass::Input, vec4_id)};
+        const s32 provoking = provoking_last ? 3 : 0;
+        for (const s32 corner : {0, 1, 3, 2}) {
+            const Id position{
+                OpLoad(vec4_id, OpAccessChain(input_vec4, gl_in, Int(corner), int_zero))};
+            OpStore(gl_per_vertex, position);
+            for (size_t i = 0; i < slots.size(); i++) {
+                const Id source{Int(slots[i].flat ? provoking : corner)};
+                OpStore(outputs[i], OpLoad(vec4_id, OpAccessChain(input_vec4, inputs[i], source)));
+            }
+            OpEmitVertex();
+        }
+        OpEndPrimitive();
 
         OpReturn();
         OpFunctionEnd();
@@ -252,16 +298,12 @@ private:
         } else {
             gl_per_vertex = AddOutput(gl_per_vertex_type);
         }
-        outputs.reserve(fs_info.num_inputs);
-        for (int i = 0; i < fs_info.num_inputs; i++) {
-            const auto& input = fs_info.inputs[i];
-            if (input.IsDefault()) {
-                continue;
-            }
-            outputs.emplace_back(AddOutput(model == spv::ExecutionModel::TessellationControl
-                                               ? TypeArray(vec4_id, Int(4))
-                                               : vec4_id));
-            Decorate(outputs.back(), spv::Decoration::Location, input.param_index);
+        const Id output_type{model == spv::ExecutionModel::TessellationControl
+                                 ? TypeArray(vec4_id, Int(4))
+                                 : vec4_id};
+        for (const auto& slot : ForwardedSlots()) {
+            outputs.emplace_back(AddOutput(output_type));
+            Decorate(outputs.back(), spv::Decoration::Location, slot.location);
         }
     }
 
@@ -276,15 +318,32 @@ private:
         const Id gl_per_vertex_array{TypeArray(gl_per_vertex_type, Constant(uint_id, 32U))};
         gl_in = AddInput(gl_per_vertex_array);
         const Id float_arr{TypeArray(vec4_id, Int(32))};
-        inputs.reserve(fs_info.num_inputs);
-        for (int i = 0; i < fs_info.num_inputs; i++) {
-            const auto& input = fs_info.inputs[i];
-            if (input.IsDefault()) {
-                continue;
-            }
+        for (const auto& slot : ForwardedSlots()) {
             inputs.emplace_back(AddInput(float_arr));
-            Decorate(inputs.back(), spv::Decoration::Location, input.param_index);
+            Decorate(inputs.back(), spv::Decoration::Location, slot.location);
         }
+    }
+
+    struct Slot {
+        u32 location;
+        bool flat;
+    };
+
+    /// Clip distance emulation moves the vertex parameters up one location and passes the
+    /// distances in location 0; the generated stages must forward the same layout.
+    std::vector<Slot> ForwardedSlots() const {
+        const u32 shift = fs_info.clip_distance_emulation ? 1U : 0U;
+        std::vector<Slot> slots;
+        if (shift != 0) {
+            slots.push_back({0U, false});
+        }
+        for (u32 i = 0; i < fs_info.num_inputs; i++) {
+            const auto& input = fs_info.inputs[i];
+            if (!input.IsDefault()) {
+                slots.push_back({input.param_index + shift, bool(input.is_flat)});
+            }
+        }
+        return slots;
     }
 
 private:
@@ -319,8 +378,9 @@ private:
     std::vector<Id> interfaces;
 };
 
-std::vector<u32> EmitAuxilaryTessShader(AuxShaderType type, const HwFragmentRuntimeInfo& fs_info) {
-    QuadRectListEmitter ctx{fs_info};
+std::vector<u32> EmitAuxilaryTessShader(AuxShaderType type, const HwFragmentRuntimeInfo& fs_info,
+                                        u32 spirv_version) {
+    QuadRectListEmitter ctx{fs_info, spirv_version};
     switch (type) {
     case AuxShaderType::RectListTCS:
         ctx.EmitRectListTCS();
@@ -332,6 +392,13 @@ std::vector<u32> EmitAuxilaryTessShader(AuxShaderType type, const HwFragmentRunt
         ctx.EmitPassthroughTES();
         break;
     }
+    return ctx.Assemble();
+}
+
+std::vector<u32> EmitQuadListGeometryShader(const HwFragmentRuntimeInfo& fs_info,
+                                            bool provoking_last, u32 spirv_version) {
+    QuadRectListEmitter ctx{fs_info, spirv_version};
+    ctx.EmitQuadListGS(provoking_last);
     return ctx.Assemble();
 }
 

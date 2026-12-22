@@ -92,7 +92,7 @@ void AvPlayerState::DefaultEventCallback(void* opaque, AvPlayerEvents event_id, 
     const auto callback = self->m_event_replacement.event_callback;
     const auto ptr = self->m_event_replacement.object_ptr;
     if (callback != nullptr) {
-        callback(ptr, event_id, 0, event_data);
+        CallGame(callback, ptr, event_id, 0, event_data);
     }
 }
 
@@ -220,19 +220,21 @@ bool AvPlayerState::Pause() {
     // the event after the lock (see Start).
     {
         std::shared_lock lock(m_source_mutex);
-        if (m_current_state == AvState::EndOfFile) {
+        // The controller switches Play and Buffering and the decoders end the file at any moment: the state is
+        // checked and changed, and the source paused, under the one lock their transitions take.
+        std::lock_guard guard(m_state_machine_mutex);
+        const AvState state = m_current_state;
+        if (state == AvState::EndOfFile) {
             return true;
         }
-        if (m_up_source == nullptr || m_current_state == AvState::Pause ||
-            m_current_state == AvState::Ready || m_current_state == AvState::Initial ||
-            m_current_state == AvState::Unknown || m_current_state == AvState::AddingSource) {
+        if (m_up_source == nullptr || state == AvState::Pause || state == AvState::Ready ||
+            state == AvState::Initial || state == AvState::Unknown || state == AvState::AddingSource ||
+            !IsStateTransitionValid(AvState::Pause)) {
             LOG_ERROR(Lib_AvPlayer, "Could not pause playback.");
             return false;
         }
-        // The decoders can reach the end of the file between the check above and this transition.
-        if (!SetState(AvState::Pause, true)) {
-            return m_current_state == AvState::EndOfFile;
-        }
+        m_previous_state.store(state);
+        m_current_state.store(AvState::Pause);
         m_up_source->Pause();
         m_resumed_by_jump = false;
     }
@@ -251,18 +253,27 @@ bool AvPlayerState::Resume() {
     AvState state;
     {
         std::shared_lock lock(m_source_mutex);
+        std::lock_guard guard(m_state_machine_mutex);
         if (m_current_state == AvState::EndOfFile) {
+            // The decoders can end the file while the player is paused; the frames still queued must come out.
+            if (m_up_source != nullptr) {
+                m_up_source->Resume();
+            }
             return true;
         }
         if (m_up_source == nullptr || m_current_state != AvState::Pause) {
             LOG_ERROR(Lib_AvPlayer, "Could not resume playback.");
             return false;
         }
-        state = m_previous_state.load();
-        // The decoders can reach the end of the file between the check above and this transition.
-        if (!SetState(state, true)) {
-            return m_current_state == AvState::EndOfFile;
+        // Buffering belongs to the controller, which enters it again while the queues are still empty.
+        state = m_previous_state == AvState::Buffering ? AvState::Play : m_previous_state.load();
+        if (!IsStateTransitionValid(state)) {
+            LOG_ERROR(Lib_AvPlayer, "Could not resume playback: {} -> {}", magic_enum::enum_name(AvState::Pause),
+                      magic_enum::enum_name(state));
+            return false;
         }
+        m_previous_state.store(AvState::Pause);
+        m_current_state.store(state);
         m_up_source->Resume();
     }
     OnPlaybackStateChanged(state);

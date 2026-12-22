@@ -64,9 +64,13 @@ std::vector<u8> ReadFileBytes(const std::filesystem::path& path) {
 
 namespace Storage {
 
+namespace {
+std::string g_namespace;
+} // namespace
+
 std::filesystem::path PipelineBinaryDirectory() {
     return Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
-           Common::ElfInfo::Instance().GameSerial() / "pipeline-binaries";
+           (std::string(Common::ElfInfo::Instance().GameSerial()) + g_namespace) / "pipeline-binaries";
 }
 
 constexpr std::string GetBlobFileExtension(BlobType type) {
@@ -109,6 +113,22 @@ void DataBase::AdoptLegacyStore(const std::filesystem::path& root, std::string_v
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
 }
 
+void DataBase::SetNamespace(std::string suffix) {
+    g_namespace = std::move(suffix);
+}
+
+std::string DataBase::FolderName() {
+    const auto& game_info = Common::ElfInfo::Instance();
+    const bool emulated = Vulkan::GpuCompat::EmulatesIntelGen9(std::getenv("SOS_EMULATE_GPU"));
+    return PipelineCachePolicy::CacheFolderName(game_info.GameSerial(), game_info.AppVer(),
+                                                emulated ? "intel-gen9" : "") +
+           g_namespace;
+}
+
+std::filesystem::path DataBase::Folder() {
+    return Common::FS::GetUserPath(Common::FS::PathType::CacheDir) / FolderName();
+}
+
 void DataBase::Open() {
     if (opened) {
         return;
@@ -116,9 +136,11 @@ void DataBase::Open() {
 
     const auto& game_info = Common::ElfInfo::Instance();
     const auto serial = game_info.GameSerial();
-    const bool emulated = Vulkan::GpuCompat::EmulatesIntelGen9(std::getenv("SOS_EMULATE_GPU"));
-    const auto folder = PipelineCachePolicy::CacheFolderName(serial, game_info.AppVer(),
-                                                             emulated ? "intel-gen9" : "");
+    // Legacy stores hold the default profile's SPIR-V: an emulated GPU or a compatibility
+    // profile or driver namespace never adopts them.
+    const bool emulated = Vulkan::GpuCompat::EmulatesIntelGen9(std::getenv("SOS_EMULATE_GPU")) ||
+                          !g_namespace.empty();
+    const auto folder = FolderName();
     corrupt_entries = 0;
 
     using namespace Common::FS;

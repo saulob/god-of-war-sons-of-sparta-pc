@@ -2,13 +2,27 @@
  * disposable user folder: a failed mount logs its directory (or a placeholder), error and mode in the normal log, a
  * successful mount logs no failure, and the guest still gets the unchanged error. The file layer is stubbed. */
 #include "runtime.h"
-#include <io.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#ifdef _WIN32
+#include <io.h>
 #include <windows.h>
+#define SEPARATOR "\\"
+#else
+#include <unistd.h>
+#define SEPARATOR "/"
+#define _dup dup
+#define _dup2 dup2
+#define _close close
+#define _open open
+#define _O_WRONLY O_WRONLY
+#define _O_CREAT O_CREAT
+#define _O_TRUNC O_TRUNC
+#define _O_BINARY 0
+#endif
 
 #define ERR_PARAMETER ((int32_t)0x809F0000)
 #define ERR_NOT_INITIALIZED ((int32_t)0x809F0001)
@@ -439,7 +453,7 @@ static void held_scenarios(void) {
 
 int main(void) {
     snprintf(user_dir, sizeof(user_dir), "%s", getenv("SOS_TEST_SAVE_DIR"));
-    snprintf(capture_path, sizeof(capture_path), "%s\\capture.txt", user_dir);
+    snprintf(capture_path, sizeof(capture_path), "%s" SEPARATOR "capture.txt", user_dir);
     runtime_savedata_configure("CUSA57767");
     InitFn init = (InitFn)runtime_savedata_resolve("sceSaveDataInitialize3");
     mount1 = (Mount1Fn)runtime_savedata_resolve("sceSaveDataMount");

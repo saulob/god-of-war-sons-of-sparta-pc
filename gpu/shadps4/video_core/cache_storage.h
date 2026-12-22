@@ -34,6 +34,13 @@ public:
         return *Common::Singleton<DataBase>::Instance();
     }
 
+    /// dcp: a suffix of the game's cache folder (each Vulkan compatibility profile and Android
+    /// driver keeps its own SPIR-V); set before Open().
+    static void SetNamespace(std::string suffix);
+    /// dcp: CacheFolderName of the running build plus the namespace.
+    [[nodiscard]] static std::string FolderName();
+    [[nodiscard]] static std::filesystem::path Folder();
+
     /// dcp: the store of the running game build (CacheFolderName); the first build started after
     /// the single-folder layout takes that folder's store over (pipeline_cache_policy.h).
     void Open();

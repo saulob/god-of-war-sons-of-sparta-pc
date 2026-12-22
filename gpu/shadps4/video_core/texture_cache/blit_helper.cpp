@@ -8,6 +8,7 @@
 #include "video_core/texture_cache/blit_helper.h"
 #include "video_core/texture_cache/image.h"
 
+#include "video_core/renderer_vulkan/vk_host_shader.h"
 #include "video_core/host_shaders/color_to_ms_depth_frag.h"
 #include "video_core/host_shaders/fs_tri_vert.h"
 #include "video_core/host_shaders/ms_image_blit_frag.h"
@@ -126,13 +127,17 @@ void BlitHelper::ReinterpretColorAsMsDepth(u32 width, u32 height, u32 num_sample
         .minDepth = 0.f,
         .maxDepth = 1.f,
     };
-    cmdbuf.setViewportWithCount(viewport);
-
     const vk::Rect2D scissor = {
         .offset = {0, 0},
         .extent = {state.width, state.height},
     };
-    cmdbuf.setScissorWithCount(scissor);
+    if (instance.IsExtendedDynamicStateSupported()) {
+        cmdbuf.setViewportWithCount(viewport);
+        cmdbuf.setScissorWithCount(scissor);
+    } else {
+        cmdbuf.setViewport(0, 1, &viewport);
+        cmdbuf.setScissor(0, 1, &scissor);
+    }
 
     cmdbuf.draw(3, 1, 0, 0);
 
@@ -231,13 +236,17 @@ void BlitHelper::CopyBetweenMsImages(u32 width, u32 height, u32 num_samples,
         .minDepth = 0.f,
         .maxDepth = 1.f,
     };
-    cmdbuf.setViewportWithCount(viewport);
-
     const vk::Rect2D scissor = {
         .offset = {0, 0},
         .extent = {state.width, state.height},
     };
-    cmdbuf.setScissorWithCount(scissor);
+    if (instance.IsExtendedDynamicStateSupported()) {
+        cmdbuf.setViewportWithCount(viewport);
+        cmdbuf.setScissorWithCount(scissor);
+    } else {
+        cmdbuf.setViewport(0, 1, &viewport);
+        cmdbuf.setScissor(0, 1, &scissor);
+    }
 
     cmdbuf.draw(3, 1, 0, 0);
 
@@ -247,10 +256,10 @@ void BlitHelper::CopyBetweenMsImages(u32 width, u32 height, u32 num_samples,
 
 void BlitHelper::CreateShaders() {
     const auto device = instance.GetDevice();
-    fs_tri_vertex = Vulkan::CompileSPV(FS_TRI_VERT, device);
-    color_to_ms_depth_frag = Vulkan::CompileSPV(COLOR_TO_MS_DEPTH_FRAG, device);
-    src_msaa_copy_frag = Vulkan::CompileSPV(MS_IMAGE_BLIT_MSAA_FRAG, device);
-    src_non_msaa_copy_frag = Vulkan::CompileSPV(MS_IMAGE_BLIT_FRAG, device);
+    fs_tri_vertex = Vulkan::CompileSPV(HOST_SHADER(FS_TRI_VERT), device);
+    color_to_ms_depth_frag = Vulkan::CompileSPV(HOST_SHADER(COLOR_TO_MS_DEPTH_FRAG), device);
+    src_msaa_copy_frag = Vulkan::CompileSPV(HOST_SHADER(MS_IMAGE_BLIT_MSAA_FRAG), device);
+    src_non_msaa_copy_frag = Vulkan::CompileSPV(HOST_SHADER(MS_IMAGE_BLIT_FRAG), device);
 }
 
 void BlitHelper::CreatePipelineLayouts() {
@@ -295,8 +304,11 @@ void BlitHelper::CreateColorToMSDepthPipeline(const MsPipelineKey& key) {
         .depthWriteEnable = true,
         .depthCompareOp = vk::CompareOp::eAlways,
     };
-    const std::array dynamic_states = {vk::DynamicState::eViewportWithCount,
-                                       vk::DynamicState::eScissorWithCount};
+    const bool eds1 = instance.IsExtendedDynamicStateSupported();
+    const std::array dynamic_states = {
+        eds1 ? vk::DynamicState::eViewportWithCount : vk::DynamicState::eViewport,
+        eds1 ? vk::DynamicState::eScissorWithCount : vk::DynamicState::eScissor,
+    };
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
         .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
         .pDynamicStates = dynamic_states.data(),
@@ -340,7 +352,10 @@ void BlitHelper::CreateColorToMSDepthPipeline(const MsPipelineKey& key) {
     }
 
     const vk::PipelineColorBlendStateCreateInfo color_blending{};
-    const vk::PipelineViewportStateCreateInfo viewport_info{};
+    const vk::PipelineViewportStateCreateInfo viewport_info{
+        .viewportCount = eds1 ? 0u : 1u,
+        .scissorCount = eds1 ? 0u : 1u,
+    };
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info{};
     const vk::PipelineRasterizationStateCreateInfo raster_state{.lineWidth = 1.f};
 
@@ -387,8 +402,11 @@ void BlitHelper::CreateMsCopyPipeline(const MsPipelineKey& key) {
         .depthWriteEnable = false,
         .depthCompareOp = vk::CompareOp::eAlways,
     };
-    const std::array dynamic_states = {vk::DynamicState::eViewportWithCount,
-                                       vk::DynamicState::eScissorWithCount};
+    const bool eds1 = instance.IsExtendedDynamicStateSupported();
+    const std::array dynamic_states = {
+        eds1 ? vk::DynamicState::eViewportWithCount : vk::DynamicState::eViewport,
+        eds1 ? vk::DynamicState::eScissorWithCount : vk::DynamicState::eScissor,
+    };
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
         .dynamicStateCount = static_cast<u32>(dynamic_states.size()),
         .pDynamicStates = dynamic_states.data(),
@@ -440,7 +458,10 @@ void BlitHelper::CreateMsCopyPipeline(const MsPipelineKey& key) {
         .attachmentCount = 1u,
         .pAttachments = &attachment,
     };
-    const vk::PipelineViewportStateCreateInfo viewport_info{};
+    const vk::PipelineViewportStateCreateInfo viewport_info{
+        .viewportCount = eds1 ? 0u : 1u,
+        .scissorCount = eds1 ? 0u : 1u,
+    };
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info{};
     const vk::PipelineRasterizationStateCreateInfo raster_state{.lineWidth = 1.f};
 

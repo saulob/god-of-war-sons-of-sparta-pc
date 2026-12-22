@@ -5,6 +5,7 @@
 #include <array>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace DcpGraphics {
@@ -62,6 +63,22 @@ inline const AspectRatio& ParseAspectRatio(std::string_view text) {
         if (aspect.key == text) return aspect;
     }
     return AspectRatios[0];
+}
+/// aspect_ratio "auto" (Automatic, Match Display): the listed shape closest to the display, held landscape.
+inline constexpr std::string_view AutoAspectRatioKey = "auto";
+inline const AspectRatio& ClosestAspectRatio(int width, int height) {
+    if (width < height) std::swap(width, height);
+    if (width <= 0 || height <= 0) return AspectRatios[0];
+    const AspectRatio* best = &AspectRatios[0];
+    double least = 0.0;
+    for (const AspectRatio& aspect : AspectRatios) {
+        const double ratio = double(width) / height / (double(aspect.width) / aspect.height);
+        const double apart = ratio > 1.0 ? ratio : 1.0 / ratio;
+        if (&aspect != &AspectRatios[0] && apart >= least) continue;
+        best = &aspect;
+        least = apart;
+    }
+    return *best;
 }
 /// The shapes True Ultrawide applies to.
 constexpr bool WiderThanOriginal(const AspectRatio& aspect) {

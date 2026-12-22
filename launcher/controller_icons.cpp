@@ -34,6 +34,23 @@ constexpr std::size_t kHeaderSize = 48;
 constexpr std::size_t kMonoBehaviourHeader = 28;
 // FNV-1a of the objects the patch reads, so only the analysed game data is patched.
 constexpr std::uint64_t kSourceFingerprint = 0xb4fd2fbbba9f5f03;
+constexpr std::size_t kIoBlock = std::size_t{1} << 22;
+
+struct Cancelled : std::runtime_error {
+    Cancelled() : std::runtime_error("cancelled") {}
+};
+
+// The preparation running on this thread, if it reports progress.
+thread_local IconProgress* t_progress = nullptr;
+
+void Advance(std::uint64_t bytes) {
+    IconProgress* progress = t_progress;
+    if (progress == nullptr) return;
+    if (progress->cancel.load(std::memory_order_relaxed)) throw Cancelled();
+    const std::uint64_t total = progress->total.load(std::memory_order_relaxed);
+    const std::uint64_t done = progress->done.load(std::memory_order_relaxed) + bytes;
+    progress->done.store(total != 0 && done > total ? total : done, std::memory_order_relaxed);
+}
 
 std::string ReadString(const Bytes& data, std::size_t at, std::size_t* end = nullptr) {
     const auto length = Get<std::uint32_t>(data, at);
@@ -74,9 +91,25 @@ public:
         ParseMetadata();
     }
 
-    // Reads the file into memory, which preparation does once.
+    // Reads the file into memory, which preparation does once, in blocks so the progress and a cancel follow it.
     void LoadAll() {
-        whole_ = ReadAt(0, fileSize_);
+        Bytes whole(fileSize_);
+        stream_.clear();
+        stream_.seekg(0);
+        for (std::uint64_t at = 0; at < fileSize_;) {
+            const auto step = static_cast<std::size_t>(std::min<std::uint64_t>(fileSize_ - at, kIoBlock));
+            stream_.read(reinterpret_cast<char*>(whole.data() + at), static_cast<std::streamsize>(step));
+            Require(static_cast<std::size_t>(stream_.gcount()) == step, "the file ended early: " + path_.string());
+            at += step;
+            Advance(step);
+        }
+        whole_ = std::move(whole);
+    }
+
+    // The object's bytes in place; only after LoadAll.
+    const std::uint8_t* View(const Object& object) const {
+        Require(!whole_.empty(), "the file is not loaded");
+        return whole_.data() + dataOffset_ + static_cast<std::uint64_t>(object.start);
     }
 
     Bytes ReadAt(std::uint64_t offset, std::size_t size) const {
@@ -783,13 +816,14 @@ void WriteBytes(std::ofstream& out, const Bytes& data) {
 void CopyRange(std::ifstream& in, std::ofstream& out, std::uint64_t offset, std::uint64_t size) {
     in.clear();
     in.seekg(static_cast<std::streamoff>(offset));
-    Bytes buffer(std::size_t{1} << 22);
+    Bytes buffer(kIoBlock);
     while (size > 0) {
         const std::size_t step = static_cast<std::size_t>(std::min<std::uint64_t>(size, buffer.size()));
         in.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(step));
         Require(static_cast<std::size_t>(in.gcount()) == step, "the source ended early");
         out.write(reinterpret_cast<const char*>(buffer.data()), static_cast<std::streamsize>(step));
         size -= step;
+        Advance(step);
     }
 }
 
@@ -857,6 +891,7 @@ void WriteAssets(const AssetFile& file, const Plan& plan, const fs::path& output
     WriteBytes(out, head);
     WriteBytes(out, metadata);
     WriteBytes(out, Bytes(dataOffset - kHeaderSize - metadata.size()));
+    Advance(file.dataOffset());
     CopyRange(in, out, file.dataOffset(), oldData);
     std::uint64_t written = oldData;
     for (const Appended& item : appended) {
@@ -880,13 +915,14 @@ void WriteStream(const IconFiles& source, const Plan& plan, const fs::path& outp
     Require(in.is_open() && out.is_open(), "could not copy the streamed data");
     CopyRange(in, out, 0, plan.xbox.streamOffset);
     WriteBytes(out, patched.tiled);
+    Advance(patched.tiled.size());
     CopyRange(in, out, plan.xbox.streamOffset + plan.xbox.tiled.size(), size - plan.xbox.streamOffset - plan.xbox.tiled.size());
     out.close();
     Require(!out.fail(), "could not write " + output.string());
 }
 
 // Reads the written pair back and checks it against the source: only the intended changes may differ.
-void Verify(const AssetFile& original, const IconFiles& source, const IconFiles& written, const Plan& plan) {
+void Verify(const AssetFile& original, const Inspection& before, const IconFiles& source, const IconFiles& written, const Plan& plan) {
     AssetFile now(written.assets);
     now.LoadAll();
     Require(now.objects().size() == original.objects().size() + kIconCount, "the written object table has an unexpected size");
@@ -894,7 +930,7 @@ void Verify(const AssetFile& original, const IconFiles& source, const IconFiles&
         const Object* moved = now.Find(object.id);
         Require(moved != nullptr && moved->type == object.type, "an object was lost or retyped");
         if (object.id == kIconData || object.id == kXboxAtlas) continue;
-        Require(now.Read(*moved) == original.Read(object), "an unchanged object differs");
+        Require(moved->size == object.size && std::memcmp(now.View(*moved), original.View(object), object.size) == 0, "an unchanged object differs");
     }
     Require(now.Read(*now.Find(kIconData)) == plan.iconData && now.Read(*now.Find(kXboxAtlas)) == plan.atlas, "a changed object was not written as built");
     for (std::size_t index = 0; index < kIconCount; ++index) {
@@ -903,7 +939,6 @@ void Verify(const AssetFile& original, const IconFiles& source, const IconFiles&
     }
     const Inspection inspection = Inspect(now, true);
     Require(inspection.state == IconSetState::kComplete, "the written assets do not hold the complete direction set");
-    const Inspection before = Inspect(original, true);
     for (std::size_t map = 0; map < 2; ++map) Require(inspection.icons.maps[map].icons == before.icons.maps[map].icons, "another special icon map changed");
     const SpecialIcons& icons = inspection.icons.maps[kXboxMap].icons;
     Require(icons.size() == before.icons.maps[kXboxMap].icons.size() + kIconCount && std::equal(before.icons.maps[kXboxMap].icons.begin(), before.icons.maps[kXboxMap].icons.end(), icons.begin()),
@@ -920,19 +955,19 @@ void Verify(const AssetFile& original, const IconFiles& source, const IconFiles&
     const std::uint64_t size = fs::file_size(source.streamed, error);
     Require(!error && fs::file_size(written.streamed, error) == size, "the written streamed data has another size");
     std::ifstream was(source.streamed, std::ios::binary), is(written.streamed, std::ios::binary);
-    Bytes a(std::size_t{1} << 22), b(std::size_t{1} << 22);
+    Bytes a(kIoBlock), b(kIoBlock);
     const std::uint64_t texBegin = plan.xbox.streamOffset, texEnd = texBegin + plan.xbox.tiled.size();
     for (std::uint64_t at = 0; at < size;) {
         const std::size_t step = static_cast<std::size_t>(std::min<std::uint64_t>(size - at, a.size()));
         was.read(reinterpret_cast<char*>(a.data()), static_cast<std::streamsize>(step));
         is.read(reinterpret_cast<char*>(b.data()), static_cast<std::streamsize>(step));
         Require(static_cast<std::size_t>(was.gcount()) == step && static_cast<std::size_t>(is.gcount()) == step, "the streamed data could not be compared");
-        for (std::size_t index = 0; index < step; ++index) {
-            const std::uint64_t position = at + index;
-            if (position >= texBegin && position < texEnd) continue;
-            Require(a[index] == b[index], "streamed data outside the Xbox texture changed");
-        }
-        at += step;
+        const std::uint64_t end = at + step;
+        const std::uint64_t skipBegin = std::clamp(texBegin, at, end), skipEnd = std::clamp(texEnd, at, end);
+        const auto same = [&](std::uint64_t from, std::uint64_t to) { return to <= from || std::memcmp(a.data() + (from - at), b.data() + (from - at), static_cast<std::size_t>(to - from)) == 0; };
+        Require(same(at, skipBegin) && same(skipEnd, end), "streamed data outside the Xbox texture changed");
+        at = end;
+        Advance(step);
     }
     const Texture patched = ReadTexture(now, plan.xbox.id, written.streamed);
     for (std::uint32_t y = 0; y < patched.height; ++y) {
@@ -1067,15 +1102,26 @@ bool SameFile(const fs::path& a, const fs::path& b) {
 
 }  // namespace
 
-IconPatchResult PatchControllerIcons(const IconFiles& source, const IconFiles& out, std::string& report) {
+IconPatchResult PatchControllerIcons(const IconFiles& source, const IconFiles& out, std::string& report, IconProgress* progress) {
     std::error_code error;
     bool owned = false;  // the outputs are only ours to remove once they are known not to be the game's own files
+    struct Reporting {
+        explicit Reporting(IconProgress* progress) { t_progress = progress; }
+        ~Reporting() { t_progress = nullptr; }
+    } reporting(progress);
     try {
         const bool withBundle = !source.bundle.empty();
         Require(fs::is_regular_file(source.assets, error) && fs::is_regular_file(source.streamed, error), "the game's icon files do not exist: " + source.assets.string());
         Require(!withBundle || (fs::is_regular_file(source.bundle, error) && !out.bundle.empty()), "the game's icon bundle does not exist: " + source.bundle.string());
         Require(!SameFile(source.assets, out.assets) && !SameFile(source.streamed, out.streamed) && !(withBundle && SameFile(source.bundle, out.bundle)), "an output file is the game's own file");
         owned = true;
+        if (progress != nullptr) {
+            // Read the source, write it, read the copy back; copy and compare the streamed data; the bundle in one step.
+            const std::uint64_t assets = fs::file_size(source.assets, error), streamed = fs::file_size(source.streamed, error);
+            const std::uint64_t bundle = withBundle ? fs::file_size(source.bundle, error) : 0;
+            progress->done = 0;
+            progress->total = 3 * assets + 2 * streamed + bundle;
+        }
         AssetFile file(source.assets);
         file.LoadAll();
         Note(report, "Source %s: %llu bytes, %zu objects\n", source.assets.string().c_str(), static_cast<unsigned long long>(file.fileSize()), file.objects().size());
@@ -1094,14 +1140,20 @@ IconPatchResult PatchControllerIcons(const IconFiles& source, const IconFiles& o
         }
         WriteAssets(file, plan, out.assets);
         WriteStream(source, plan, out.streamed);
-        Verify(file, source, out, plan);
+        Verify(file, inspection, source, out, plan);
         Note(report, "Prepared %s (%llu bytes) and %s\n", out.assets.string().c_str(), static_cast<unsigned long long>(fs::file_size(out.assets, error)), out.streamed.string().c_str());
         if (withBundle) {
             const IconPatchResult bundleResult = PatchIconBundle(source.bundle, out.bundle, report);
             Recognise(bundleResult != IconPatchResult::kUnsupported, "the game's icon bundle is not the analysed one");
             Require(bundleResult == IconPatchResult::kPrepared, "the icon bundle could not be prepared");
+            Advance(fs::file_size(source.bundle, error));
         }
+        if (progress != nullptr) progress->done = progress->total.load();
         return IconPatchResult::kPrepared;
+    } catch (const Cancelled&) {
+        Note(report, "Cancelled; nothing was kept\n");
+        if (owned) RemoveOutputs(out);
+        return IconPatchResult::kCancelled;
     } catch (const Unsupported& failure) {
         Note(report, "Not supported: %s\n", failure.what());
         if (owned) RemoveOutputs(out);
@@ -1247,7 +1299,7 @@ IconPlan PlanControllerIcons(const fs::path& media, const fs::path& cache) {
     return plan;
 }
 
-IconPlan PrepareControllerIcons(const fs::path& media, const fs::path& cache, std::string& report) {
+IconPlan PrepareControllerIcons(const fs::path& media, const fs::path& cache, std::string& report, IconProgress* progress) {
     IconPlan plan = PlanControllerIcons(media, cache);
     if (plan.kind != IconPlanKind::kPrepare) return plan;
     const IconFiles source = SourceFiles(media);
@@ -1258,7 +1310,7 @@ IconPlan PrepareControllerIcons(const fs::path& media, const fs::path& cache, st
     const IconFiles prepared = PreparedFiles(cache);
     const IconFiles temporary{cache / "resources.assets.new", cache / "resources.assets.resS.new", cache / "icons.bundle.new"};
     RemoveQuietly(stampFile);
-    const IconPatchResult result = PatchControllerIcons(source, temporary, report);
+    const IconPatchResult result = PatchControllerIcons(source, temporary, report, progress);
 
     Stamp stamp;
     stamp.version = kControllerIconsPatchVersion;
@@ -1292,7 +1344,8 @@ IconPlan PrepareControllerIcons(const fs::path& media, const fs::path& cache, st
         return done;
     }
     RemoveOutputs(temporary);
-    done.note = "the icons could not be prepared; the game's own files are used";
+    done.note = result == IconPatchResult::kCancelled ? "the preparation was cancelled; it runs again on the next start"
+                                                      : "the icons could not be prepared; the game's own files are used";
     return done;
 }
 

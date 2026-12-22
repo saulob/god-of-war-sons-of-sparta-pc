@@ -210,6 +210,16 @@ void Traverse(EmitContext& ctx, const IR::Program& program) {
             break;
         }
         case IR::AbstractSyntaxNode::Type::Return:
+            if (ctx.EmulatesDemote() && Sirit::ValidId(ctx.demoted_var)) {
+                const Id demoted = ctx.OpLoad(ctx.U1[1], ctx.demoted_var);
+                const Id kill_label = ctx.OpLabel();
+                const Id ret_label = ctx.OpLabel();
+                ctx.OpSelectionMerge(ret_label, spv::SelectionControlMask::MaskNone);
+                ctx.OpBranchConditional(demoted, kill_label, ret_label);
+                ctx.AddLabel(kill_label);
+                ctx.OpKill();
+                ctx.AddLabel(ret_label);
+            }
             ctx.OpReturn();
             break;
         case IR::AbstractSyntaxNode::Type::Unreachable:
@@ -270,11 +280,49 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
     ctx.AddCapability(spv::Capability::Image1D);
     ctx.AddCapability(spv::Capability::Sampled1D);
     ctx.AddCapability(spv::Capability::ImageQuery);
-    ctx.AddCapability(spv::Capability::Int8);
-    ctx.AddCapability(spv::Capability::Int16);
-    ctx.AddCapability(spv::Capability::Int64);
-    ctx.AddCapability(spv::Capability::StorageBuffer8BitAccess);
-    ctx.AddCapability(spv::Capability::StorageBuffer16BitAccess);
+    if (info.uses_int8) {
+        if (!profile.support_int8) {
+            LOG_ERROR(Render_Recompiler,
+                      "Shader {:#x} requires Int8 capability unsupported by device", info.pgm_hash);
+        }
+        ctx.AddCapability(spv::Capability::Int8);
+    }
+    if (info.uses_int16) {
+        if (!profile.support_int16) {
+            LOG_ERROR(Render_Recompiler,
+                      "Shader {:#x} requires Int16 capability unsupported by device", info.pgm_hash);
+        }
+        ctx.AddCapability(spv::Capability::Int16);
+    }
+    if (info.uses_int64 || info.uses_dma || ctx.VertexMotion()) {
+        if (!profile.support_int64) {
+            LOG_ERROR(Render_Recompiler,
+                      "Shader {:#x} requires Int64 capability unsupported by device", info.pgm_hash);
+        }
+        ctx.AddCapability(spv::Capability::Int64);
+    }
+    if (info.uses_storage_buffer_8bit) {
+        if (!profile.support_storage_buffer_8bit) {
+            LOG_ERROR(Render_Recompiler,
+                      "Shader {:#x} requires StorageBuffer8BitAccess unsupported by device",
+                      info.pgm_hash);
+        }
+        ctx.AddCapability(spv::Capability::StorageBuffer8BitAccess);
+        if (profile.supported_spirv < 0x00010500) {
+            ctx.AddExtension("SPV_KHR_8bit_storage");
+        }
+    }
+    if (info.uses_storage_buffer_16bit) {
+        if (!profile.support_storage_buffer_16bit) {
+            LOG_ERROR(Render_Recompiler,
+                      "Shader {:#x} requires StorageBuffer16BitAccess unsupported by device",
+                      info.pgm_hash);
+        }
+        ctx.AddCapability(spv::Capability::StorageBuffer16BitAccess);
+        if (profile.supported_spirv < 0x00010300) {
+            ctx.AddExtension("SPV_KHR_16bit_storage");
+        }
+    }
     if (info.uses_fp16) {
         ctx.AddCapability(spv::Capability::Float16);
     }
@@ -324,8 +372,11 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
         }
     }
     const auto stage = info.sw_stage;
-    if (stage == SwStage::Vertex) {
-        ctx.AddExtension("SPV_KHR_shader_draw_parameters");
+    if (stage == SwStage::Vertex && (info.loads.Get(IR::Attribute::BaseVertex) ||
+                                     info.loads.Get(IR::Attribute::BaseInstance))) {
+        if (profile.supported_spirv < 0x00010300) {
+            ctx.AddExtension("SPV_KHR_shader_draw_parameters");
+        }
         ctx.AddCapability(spv::Capability::DrawParameters);
     }
     if (stage == SwStage::Geometry) {
@@ -360,11 +411,18 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
     }
     if (stage == SwStage::Vertex || stage == SwStage::TessellationControl ||
         stage == SwStage::TessellationEval) {
-        if (info.stores.GetAny(IR::Attribute::RenderTargetIndex)) {
-            ctx.AddCapability(spv::Capability::ShaderLayer);
-        }
-        if (info.stores.GetAny(IR::Attribute::ViewportIndex)) {
-            ctx.AddCapability(spv::Capability::ShaderViewportIndex);
+        const bool writes_layer = info.stores.GetAny(IR::Attribute::RenderTargetIndex);
+        const bool writes_viewport = info.stores.GetAny(IR::Attribute::ViewportIndex);
+        if (profile.supported_spirv < 0x00010500 && (writes_layer || writes_viewport)) {
+            ctx.AddExtension("SPV_EXT_shader_viewport_index_layer");
+            ctx.AddCapability(spv::Capability::ShaderViewportIndexLayerEXT);
+        } else {
+            if (writes_layer) {
+                ctx.AddCapability(spv::Capability::ShaderLayer);
+            }
+            if (writes_viewport) {
+                ctx.AddCapability(spv::Capability::ShaderViewportIndex);
+            }
         }
     } else if (stage == SwStage::Geometry && info.stores.GetAny(IR::Attribute::ViewportIndex)) {
         ctx.AddCapability(spv::Capability::MultiViewport);
@@ -432,7 +490,10 @@ void DefineEntryPoint(const Info& info, const RuntimeInfo& runtime_info, EmitCon
         } else {
             ctx.AddExecutionMode(main, spv::ExecutionMode::OriginUpperLeft);
         }
-        if (info.has_discard) {
+        if (info.has_discard && ctx.profile.supports_demote_to_helper_invocation) {
+            if (ctx.profile.supported_spirv < 0x00010600) {
+                ctx.AddExtension("SPV_EXT_demote_to_helper_invocation");
+            }
             ctx.AddCapability(spv::Capability::DemoteToHelperInvocation);
         }
         const bool stores_depth = info.stores.Get(IR::Attribute::Depth);

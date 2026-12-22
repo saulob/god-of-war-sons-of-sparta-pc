@@ -5,6 +5,7 @@
 
 #include "controller_prompts.h"
 #include "prompt_dialog_sites.h"
+#include "sos_guest_call.h"
 
 enum { CONTROL_DEVICE_GAMEPAD = 2, KEPT_BYTES = 11, FLAG_COMPARE_AT = 11, FLAG_COMPARE_BYTES = 7 };
 enum { NATIVE_OBJECT = 0x10, LIST_ITEMS = 0x10, LIST_SIZE = 0x18, ARRAY_LENGTH = 0x18, ARRAY_ITEMS = 0x20 };
@@ -89,7 +90,11 @@ int sos_prompt_dialog_install(uint8_t *image, uint64_t size, const char *build_k
         snprintf(message, message_size, "not applied: no room for the stub within reach of the image");
         return 0;
     }
-    const uint64_t handler = (uint64_t)(uintptr_t)sos_prompt_dialog_handler;
+    const uint64_t handler = sos_guest_handler((const void *)sos_prompt_dialog_handler, "prompt dialog hook");
+    if (!handler) {
+        snprintf(message, message_size, "not applied: the guest CPU cannot call the handler");
+        return 0;
+    }
     const uint64_t flag = (uint64_t)(uintptr_t)(image + flag_offset);
     uint8_t *at = stub;
     memcpy(at, kStubHead, sizeof(kStubHead));
@@ -178,14 +183,14 @@ static const void *resolved_slot(const uintptr_t *slot) {
 /* The glyph Image next to a dialog label: the one sibling that has an Image. */
 static void *glyph_image_of(void *label, const void *image_method) {
     const SosPromptDialogGame *game = &g_dialog.game;
-    void *const transform = alive(label) ? game->transform_of(label, NULL) : NULL;
-    void *const parent = alive(transform) ? game->parent_of(transform, NULL) : NULL;
+    void *const transform = alive(label) ? (void *)(uintptr_t)SOS_GUEST_CALL_INTS(game->transform_of, SOS_GUEST_ARG(label), SOS_GUEST_ARG(NULL)) : NULL;
+    void *const parent = alive(transform) ? (void *)(uintptr_t)SOS_GUEST_CALL_INTS(game->parent_of, SOS_GUEST_ARG(transform), SOS_GUEST_ARG(NULL)) : NULL;
     if (!alive(parent)) return NULL;
     void *found = NULL;
-    const int children = game->child_count(parent, NULL);
+    const int children = (int)SOS_GUEST_CALL_INTS(game->child_count, SOS_GUEST_ARG(parent), SOS_GUEST_ARG(NULL));
     for (int i = 0; i < children; ++i) {
-        void *const child = game->child_at(parent, i, NULL);
-        void *const image = alive(child) ? game->get_component(child, image_method) : NULL;
+        void *const child = (void *)(uintptr_t)SOS_GUEST_CALL_INTS(game->child_at, SOS_GUEST_ARG(parent), (uint64_t)(int64_t)(i), SOS_GUEST_ARG(NULL));
+        void *const image = alive(child) ? (void *)(uintptr_t)SOS_GUEST_CALL_INTS(game->get_component, SOS_GUEST_ARG(child), SOS_GUEST_ARG(image_method)) : NULL;
         if (!image) continue;
         if (found) return NULL;
         found = image;
@@ -204,10 +209,10 @@ static void *label_at(const void *prompt, size_t index) {
 /* The glyphs are set as Image.overrideSprite, so clearing it brings back the dialog's own PlayStation sprite. */
 static void set_glyph(void *image, void *sprite) {
     if (sprite) {
-        g_dialog.game.set_override_sprite(image, sprite, NULL);
+        (void)SOS_GUEST_CALL_INTS(g_dialog.game.set_override_sprite, SOS_GUEST_ARG(image), SOS_GUEST_ARG(sprite), SOS_GUEST_ARG(NULL));
         g_dialog.overridden = 1;
     } else if (pointer_at(image, g_dialog.site.override_sprite)) {
-        g_dialog.game.set_override_sprite(image, NULL, NULL);
+        (void)SOS_GUEST_CALL_INTS(g_dialog.game.set_override_sprite, SOS_GUEST_ARG(image), SOS_GUEST_ARG(NULL), SOS_GUEST_ARG(NULL));
     }
 }
 
@@ -222,7 +227,7 @@ SOS_PROMPT_DIALOG_SYSV void sos_prompt_dialog_handler(void *prompt) {
     const void *const overseer_method = resolved_slot(g_dialog.game.overseer_slot);
     const void *const image_method = resolved_slot(g_dialog.game.image_slot);
     if (!alive(prompt) || !overseer_method || !image_method) return;
-    void *const overseer = g_dialog.game.get_overseer(overseer_method);
+    void *const overseer = (void *)(uintptr_t)SOS_GUEST_CALL_INTS(g_dialog.game.get_overseer, SOS_GUEST_ARG(overseer_method));
     void *const icons = overseer ? pointer_at(overseer, g_dialog.site.icon_data) : NULL;
     if (!alive(icons)) return;
     const int xbox = xbox_glyphs_active(overseer);
@@ -242,7 +247,7 @@ static void menu_glyphs(void *menu, const SosPromptMenu *spec) {
     if (!g_dialog.overridden && !sos_prompt_uses_xbox(g_dialog.style, sos_pad_kind_current())) return;
     const void *const overseer_method = resolved_slot(g_dialog.game.overseer_slot);
     if (!alive(menu) || !overseer_method) return;
-    void *const overseer = g_dialog.game.get_overseer(overseer_method);
+    void *const overseer = (void *)(uintptr_t)SOS_GUEST_CALL_INTS(g_dialog.game.get_overseer, SOS_GUEST_ARG(overseer_method));
     void *const icons = overseer ? pointer_at(overseer, g_dialog.site.icon_data) : NULL;
     if (!alive(icons)) return;
     const int xbox = xbox_glyphs_active(overseer);
@@ -298,7 +303,11 @@ int sos_prompt_menu_install(uint8_t *image, uint64_t size, const char *build_key
         snprintf(message, message_size, "not applied: no room for the stub within reach of the image");
         return 0;
     }
-    const uint64_t handler = (uint64_t)(uintptr_t)(index == 0 ? sos_prompt_menu_handler_save : sos_prompt_menu_handler_pit);
+    const uint64_t handler = sos_guest_handler((const void *)(index == 0 ? sos_prompt_menu_handler_save : sos_prompt_menu_handler_pit), "prompt menu hook");
+    if (!handler) {
+        snprintf(message, message_size, "not applied: the guest CPU cannot call the handler");
+        return 0;
+    }
     uint8_t *at = stub;
     memcpy(at, kStubHead, sizeof(kStubHead));
     at += sizeof(kStubHead);

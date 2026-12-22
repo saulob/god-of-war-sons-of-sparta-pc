@@ -21,6 +21,7 @@
 #include <trg/download.h>
 #include <trg/platform.h>
 
+#include "update_test_folder.h"
 #include "update_test_server.h"
 #include "updater/update_http.h"
 
@@ -58,19 +59,9 @@ bool WaitUntil(const std::function<bool()>& condition, int limit_ms) {
   return condition();
 }
 
-class TempDir {
+class TempDir : public TestFolder {
  public:
-  TempDir() {
-    const auto now = Clock::now().time_since_epoch().count();
-    path = std::filesystem::temp_directory_path() / ("sos-update-http-tests-" + std::to_string(now));
-    std::error_code ec;
-    std::filesystem::create_directories(path, ec);
-  }
-  ~TempDir() {
-    std::error_code ec;
-    std::filesystem::remove_all(path, ec);
-  }
-  std::filesystem::path path;
+  TempDir() : TestFolder("sos-update-http-tests-") {}
 };
 
 std::string ReadFile(const std::filesystem::path& path) {
@@ -900,9 +891,10 @@ int main(int argc, char** argv) {
   };
   for (const Section& section : sections) {
     if (Runs(argc, argv, section.name)) {
-      section.run();
+      RunScenario(section.name, section.run);
     }
   }
+  g_failures += FolderFailures();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

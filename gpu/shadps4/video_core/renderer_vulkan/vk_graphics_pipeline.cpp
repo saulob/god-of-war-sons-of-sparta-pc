@@ -14,17 +14,21 @@
 #include "common/assert.h"
 #include "dcp_first_ops.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_discard_frag.h"
-#include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
 #include "video_core/cache_storage.h"
+#include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_blend_rewrite.h"
 #include "video_core/renderer_vulkan/vk_gpu_compat.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
+#include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #include "common/elf_info.h"
+#include "dcp_milestone.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_emit.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_state.h"
 
 namespace Vulkan {
 
@@ -37,6 +41,19 @@ namespace {
 using Clock = std::chrono::steady_clock;
 u64 NsSince(Clock::time_point start) {
     return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+}
+
+/// The auxiliary shaders are written as SPIR-V 1.5; the Vulkan 1.1 profile takes them as 1.4.
+u32 AuxSpirvVersion(const Shader::Profile& profile) {
+    return std::min<u32>(profile.supported_spirv, 0x00010500);
+}
+
+vk::PrimitiveTopology PipelineTopology(const GraphicsPipelineKey& key) {
+    if (key.quad_list_triangles) {
+        return vk::PrimitiveTopology::eTriangleList;
+    }
+    return key.quad_list_geometry ? vk::PrimitiveTopology::eLineListWithAdjacency
+                                  : LiverpoolToVK::PrimitiveType(key.prim_type);
 }
 
 std::string DescribeKey(const GraphicsPipelineKey& key, std::span<const vk::Format> color_formats,
@@ -95,14 +112,17 @@ GraphicsPipeline::GraphicsPipeline(
     pipeline_layout = std::move(layout);
     SetObjectName(device, *pipeline_layout, "Graphics PipelineLayout {}", debug_str);
 
-    if (!preloading) {
-        VertexInputs<AmdGpu::Buffer> guest_buffers;
-        if (!instance.IsVertexInputDynamicState()) {
-            const auto& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
-            GetVertexInputs(sdata.vertex_attributes, sdata.vertex_bindings, sdata.divisors,
-                            guest_buffers, vs_info.step_rate_0, vs_info.step_rate_1);
-        }
+    const auto vertex_input_mode = instance.GetVertexInputMode();
+    if (!preloading && infos[u32(Shader::SwStage::Vertex)]) {
+        const auto& vs_info = runtime_infos[u32(Shader::SwStage::Vertex)].sw.vs;
+        VertexInputRoute::DescribeFixedInputs(fetch_shader, *infos[u32(Shader::SwStage::Vertex)], vertex_input_mode,
+                                              key, {vs_info.step_rate_0, vs_info.step_rate_1},
+                                              instance.IsVertexAttributeDivisorSupported(), sdata);
     }
+
+    const bool eds1 = instance.IsExtendedDynamicStateSupported();
+    const bool eds2 = instance.IsExtendedDynamicState2Supported();
+    const bool divisor_ext = instance.IsVertexAttributeDivisorSupported();
 
     const vk::PipelineVertexInputDivisorStateCreateInfo divisor_state = {
         .vertexBindingDivisorCount = static_cast<u32>(sdata.divisors.size()),
@@ -110,20 +130,22 @@ GraphicsPipeline::GraphicsPipeline(
     };
 
     const vk::PipelineVertexInputStateCreateInfo vertex_input_info = {
-        .pNext = sdata.divisors.empty() ? nullptr : &divisor_state,
+        .pNext = (!divisor_ext || sdata.divisors.empty()) ? nullptr : &divisor_state,
         .vertexBindingDescriptionCount = static_cast<u32>(sdata.vertex_bindings.size()),
         .pVertexBindingDescriptions = sdata.vertex_bindings.data(),
         .vertexAttributeDescriptionCount = static_cast<u32>(sdata.vertex_attributes.size()),
         .pVertexAttributeDescriptions = sdata.vertex_attributes.data(),
     };
 
-    const auto topology = LiverpoolToVK::PrimitiveType(key.prim_type);
+    const auto topology = PipelineTopology(key);
     const vk::PipelineInputAssemblyStateCreateInfo input_assembly = {
         .topology = topology,
+        .primitiveRestartEnable = !eds2 && bool(key.static_state.primitive_restart_enable),
     };
 
     const bool is_rect_list = key.prim_type == AmdGpu::PrimitiveType::RectList;
-    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList;
+    const bool is_quad_list = key.prim_type == AmdGpu::PrimitiveType::QuadList &&
+                              !key.quad_list_geometry && !key.quad_list_triangles;
     const vk::PipelineTessellationStateCreateInfo tessellation_state = {
         .patchControlPoints = is_rect_list ? 3U : (is_quad_list ? 4U : key.patch_control_points),
     };
@@ -132,8 +154,12 @@ GraphicsPipeline::GraphicsPipeline(
         vk::PipelineRasterizationStateCreateInfo{
             .depthClampEnable = key.depth_clamp_enable &&
                                 (!key.depth_clip_enable || instance.IsDepthClipEnableSupported()),
-            .rasterizerDiscardEnable = false,
+            .rasterizerDiscardEnable = !eds2 && bool(key.static_state.rasterizer_discard_enable),
             .polygonMode = LiverpoolToVK::PolygonMode(key.polygon_mode),
+            .cullMode = eds1 ? vk::CullModeFlags{} : vk::CullModeFlags{key.static_state.cull_mode},
+            .frontFace = eds1 ? vk::FrontFace::eCounterClockwise
+                              : static_cast<vk::FrontFace>(key.static_state.front_face),
+            .depthBiasEnable = !eds2 && bool(key.static_state.depth_bias_enable),
             .lineWidth = 1.0f,
         },
         vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT{
@@ -169,33 +195,49 @@ GraphicsPipeline::GraphicsPipeline(
         .negativeOneToOne = key.clip_space == AmdGpu::ClipSpace::MinusWToW,
     };
 
+    const u32 static_vp_count = eds1 ? 0u : std::max<u32>(1u, key.static_state.viewport_count);
     const vk::PipelineViewportStateCreateInfo viewport_info = {
         .pNext = instance.IsDepthClipControlSupported() ? &clip_control : nullptr,
+        .viewportCount = static_vp_count,
+        .scissorCount = static_vp_count,
     };
 
     boost::container::static_vector<vk::DynamicState, 32> dynamic_states = {
-        vk::DynamicState::eViewportWithCount,  vk::DynamicState::eScissorWithCount,
-        vk::DynamicState::eBlendConstants,     vk::DynamicState::eDepthTestEnable,
-        vk::DynamicState::eDepthWriteEnable,   vk::DynamicState::eDepthCompareOp,
-        vk::DynamicState::eDepthBiasEnable,    vk::DynamicState::eDepthBias,
-        vk::DynamicState::eStencilTestEnable,  vk::DynamicState::eStencilReference,
-        vk::DynamicState::eStencilCompareMask, vk::DynamicState::eStencilWriteMask,
-        vk::DynamicState::eStencilOp,          vk::DynamicState::eCullMode,
-        vk::DynamicState::eFrontFace,          vk::DynamicState::eRasterizerDiscardEnable,
-        vk::DynamicState::eLineWidth,          vk::DynamicState::ePrimitiveRestartEnable,
+        vk::DynamicState::eBlendConstants,     vk::DynamicState::eDepthBias,
+        vk::DynamicState::eStencilReference,   vk::DynamicState::eStencilCompareMask,
+        vk::DynamicState::eStencilWriteMask,   vk::DynamicState::eLineWidth,
     };
+    if (eds1) {
+        dynamic_states.push_back(vk::DynamicState::eViewportWithCount);
+        dynamic_states.push_back(vk::DynamicState::eScissorWithCount);
+        dynamic_states.push_back(vk::DynamicState::eDepthTestEnable);
+        dynamic_states.push_back(vk::DynamicState::eDepthWriteEnable);
+        dynamic_states.push_back(vk::DynamicState::eDepthCompareOp);
+        dynamic_states.push_back(vk::DynamicState::eStencilTestEnable);
+        dynamic_states.push_back(vk::DynamicState::eStencilOp);
+        dynamic_states.push_back(vk::DynamicState::eCullMode);
+        dynamic_states.push_back(vk::DynamicState::eFrontFace);
+    } else {
+        dynamic_states.push_back(vk::DynamicState::eViewport);
+        dynamic_states.push_back(vk::DynamicState::eScissor);
+    }
+    if (eds2) {
+        dynamic_states.push_back(vk::DynamicState::eDepthBiasEnable);
+        dynamic_states.push_back(vk::DynamicState::eRasterizerDiscardEnable);
+        dynamic_states.push_back(vk::DynamicState::ePrimitiveRestartEnable);
+    }
 
     if (instance.IsDepthBoundsSupported()) {
-        dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
+        if (eds1) {
+            dynamic_states.push_back(vk::DynamicState::eDepthBoundsTestEnable);
+        }
         dynamic_states.push_back(vk::DynamicState::eDepthBounds);
     }
     if (instance.IsDynamicColorWriteMaskSupported()) {
         dynamic_states.push_back(vk::DynamicState::eColorWriteMaskEXT);
     }
-    if (instance.IsVertexInputDynamicState()) {
-        dynamic_states.push_back(vk::DynamicState::eVertexInputEXT);
-    } else if (!sdata.vertex_bindings.empty()) {
-        dynamic_states.push_back(vk::DynamicState::eVertexInputBindingStride);
+    if (const auto state = VertexInputRoute::PipelineDynamicState(vertex_input_mode, !sdata.vertex_bindings.empty())) {
+        dynamic_states.push_back(*state);
     }
 
     const vk::PipelineDynamicStateCreateInfo dynamic_info = {
@@ -220,6 +262,18 @@ GraphicsPipeline::GraphicsPipeline(
             .module = modules[stage],
             .pName = "main",
         });
+    } else if (key.quad_list_geometry) {
+        if (!preloading) {
+            const auto& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
+            sdata.geometry = Shader::Backend::SPIRV::EmitQuadListGeometryShader(
+                fs_info, key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last,
+                AuxSpirvVersion(profile));
+        }
+        shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eGeometry,
+            .module = CompileSPV(sdata.geometry, instance.GetDevice()),
+            .pName = "main",
+        });
     }
     stage = u32(Shader::SwStage::TessellationControl);
     if (infos[stage]) {
@@ -232,7 +286,7 @@ GraphicsPipeline::GraphicsPipeline(
         const auto type = is_quad_list ? AuxShaderType::QuadListTCS : AuxShaderType::RectListTCS;
         if (!preloading) {
             const auto& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
-            sdata.tcs = Shader::Backend::SPIRV::EmitAuxilaryTessShader(type, fs_info);
+            sdata.tcs = Shader::Backend::SPIRV::EmitAuxilaryTessShader(type, fs_info, AuxSpirvVersion(profile));
         }
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eTessellationControl,
@@ -251,7 +305,7 @@ GraphicsPipeline::GraphicsPipeline(
         if (!preloading) {
             const auto& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
             sdata.tes = Shader::Backend::SPIRV::EmitAuxilaryTessShader(
-                AuxShaderType::PassthroughTES, fs_info);
+                AuxShaderType::PassthroughTES, fs_info, AuxSpirvVersion(profile));
         }
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eTessellationEvaluation,
@@ -270,7 +324,8 @@ GraphicsPipeline::GraphicsPipeline(
         if (!preloading) {
             const auto& vs = runtime_infos[static_cast<u32>(Shader::SwStage::Vertex)].hw.vs;
 
-            sdata.fragment = Shader::Backend::SPIRV::EmitDiscardFragmentShader(vs.outputs);
+            sdata.fragment = Shader::Backend::SPIRV::EmitDiscardFragmentShader(
+                vs.outputs, AuxSpirvVersion(profile), instance.IsDemoteToHelperInvocationSupported());
         }
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eFragment,
@@ -442,9 +497,26 @@ GraphicsPipeline::GraphicsPipeline(
         .blendConstants = std::array{1.0f, 1.0f, 1.0f, 1.0f},
     };
 
-    // Required by spec unless VK_EXT_extended_dynamic_state3 is supported.
-    // In practice, we use dynamic state for all of it.
-    constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
+    const auto make_stencil_op = [](const GraphicsPipelineKey::StaticStencilOps& s) {
+        return vk::StencilOpState{
+            .failOp = static_cast<vk::StencilOp>(s.fail_op),
+            .passOp = static_cast<vk::StencilOp>(s.pass_op),
+            .depthFailOp = static_cast<vk::StencilOp>(s.depth_fail_op),
+            .compareOp = static_cast<vk::CompareOp>(s.compare_op),
+        };
+    };
+    const vk::PipelineDepthStencilStateCreateInfo depth_stencil_info =
+        eds1 ? vk::PipelineDepthStencilStateCreateInfo{}
+             : vk::PipelineDepthStencilStateCreateInfo{
+                   .depthTestEnable = bool(key.static_state.depth_test_enable),
+                   .depthWriteEnable = bool(key.static_state.depth_write_enable),
+                   .depthCompareOp = static_cast<vk::CompareOp>(key.static_state.depth_compare_op),
+                   .depthBoundsTestEnable = instance.IsDepthBoundsSupported() &&
+                                            bool(key.static_state.depth_bounds_test_enable),
+                   .stencilTestEnable = bool(key.static_state.stencil_test_enable),
+                   .front = make_stencil_op(key.static_state.front_stencil),
+                   .back = make_stencil_op(key.static_state.back_stencil),
+               };
 
     vk::RenderPass classic_pass;
     if (instance.UsesClassicRenderPass()) {
@@ -492,8 +564,12 @@ GraphicsPipeline::GraphicsPipeline(
         .pViewportState = &viewport_info,
         .pRasterizationState = &raster_chain.get(),
         .pMultisampleState = &sdata.multisampling,
-        .pDepthStencilState =
-            !instance.IsExtendedDynamicState3Supported() ? &depth_stencil_info : nullptr,
+        // NULL only when every depth-stencil state, depth bounds included, is dynamic
+        // (VUID-VkGraphicsPipelineCreateInfo-renderPass-09033); Mali dereferences it otherwise.
+        .pDepthStencilState = (!instance.IsExtendedDynamicState3Supported() || !eds1 ||
+                               !instance.IsDepthBoundsSupported())
+                                  ? &depth_stencil_info
+                                  : nullptr,
         .pColorBlendState = &color_blending,
         .pDynamicState = &dynamic_info,
         .layout = *pipeline_layout,
@@ -546,7 +622,9 @@ GraphicsPipeline::GraphicsPipeline(
                                                  hash, pass, debug_str,
                                                  vk::to_string(clean_result))};
     };
+    DCP_GPU_MILESTONE("first graphics pipeline sent to the driver");
     pipeline = create(pipeline_info, "");
+    DCP_GPU_MILESTONE("first graphics pipeline created");
     SetObjectName(device, *pipeline, "Graphics Pipeline {}", debug_str);
 
     if (needs_square_pass) {
@@ -561,63 +639,31 @@ GraphicsPipeline::GraphicsPipeline(
     finish_first(vk::Result::eSuccess);
     g_dcp_pipeline_total_ns += NsSince(started);
     ++g_dcp_pipelines_built;
+    PixelDiag::CountPipelineCreated();
 }
 
 GraphicsPipeline::~GraphicsPipeline() = default;
 
-template <typename Attribute, typename Binding>
-void GraphicsPipeline::GetVertexInputs(
-    VertexInputs<Attribute>& attributes, VertexInputs<Binding>& bindings,
-    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
-    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const {
-    using InstanceIdType = Shader::Gcn::VertexAttribute::InstanceIdType;
-    if (!fetch_shader || fetch_shader->attributes.empty()) {
+void GraphicsPipeline::GetVertexInputs(VertexInputs<vk::VertexInputAttributeDescription2EXT>& attributes,
+                                       VertexInputs<vk::VertexInputBindingDescription2EXT>& bindings,
+                                       VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0,
+                                       u32 step_rate_1) const {
+    if (!fetch_shader) {
         return;
     }
     const auto& vs_info = GetStage(Shader::SwStage::Vertex);
+    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT> divisors;
     for (const auto& attrib : fetch_shader->attributes) {
-        const auto step_rate = attrib.GetStepRate();
         const auto buffer = attrib.GetSharp(vs_info);
-        attributes.push_back(Attribute{
-            .location = attrib.semantic,
-            .binding = attrib.semantic,
-            .format = LiverpoolToVK::VertexInputFormat(
-                LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt()),
-                profile.unpack_packed_float_vertex_input),
-            .offset = 0,
-        });
-        bindings.push_back(Binding{
-            .binding = attrib.semantic,
-            .stride = buffer.GetStride(),
-            .inputRate = step_rate == InstanceIdType::None ? vk::VertexInputRate::eVertex
-                                                           : vk::VertexInputRate::eInstance,
-        });
-        const u32 divisor = step_rate == InstanceIdType::OverStepRate0
-                                ? step_rate_0
-                                : (step_rate == InstanceIdType::OverStepRate1 ? step_rate_1 : 1);
-        if constexpr (std::is_same_v<Binding, vk::VertexInputBindingDescription2EXT>) {
-            bindings.back().divisor = divisor;
-        } else if (step_rate != InstanceIdType::None) {
-            divisors.push_back(vk::VertexInputBindingDivisorDescriptionEXT{
-                .binding = attrib.semantic,
-                .divisor = divisor,
-            });
-        }
+        VertexInputRoute::AppendInput(
+            attrib,
+            LiverpoolToVK::VertexInputFormat(LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt()),
+                                             profile.unpack_packed_float_vertex_input),
+            buffer.GetStride(), {step_rate_0, step_rate_1}, instance.IsVertexAttributeDivisorSupported(), attributes,
+            bindings, divisors);
         guest_buffers.emplace_back(buffer);
     }
 }
-
-// Declare templated GetVertexInputs for necessary types.
-template void GraphicsPipeline::GetVertexInputs(
-    VertexInputs<vk::VertexInputAttributeDescription>& attributes,
-    VertexInputs<vk::VertexInputBindingDescription>& bindings,
-    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
-    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
-template void GraphicsPipeline::GetVertexInputs(
-    VertexInputs<vk::VertexInputAttributeDescription2EXT>& attributes,
-    VertexInputs<vk::VertexInputBindingDescription2EXT>& bindings,
-    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
-    VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
 
 void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;

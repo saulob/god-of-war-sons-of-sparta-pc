@@ -10,10 +10,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_sampler_lifetime_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'sampler_lifetime'
 
 try {
     $tc = Resolve-Toolchain 'auto'
@@ -31,7 +28,7 @@ try {
     $test = Join-Path $root 'tests/sampler_lifetime_tests.cpp'
 
     $exe = Join-Path $temp 'sampler_lifetime_tests.exe'
-    & $clang @flags @include $test '-o' $exe
+    $null = Invoke-ClangBuild $clang (@($flags) + @($include) + @($test, '-o', $exe)) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the sampler lifetime test' }
     & $exe
     $result = $LASTEXITCODE
@@ -50,11 +47,11 @@ try {
         $copy = Copy-ToWorkspace $work $policy 'video_core/texture_cache/sampler_gc.h'
         Edit-WorkspaceText $copy $mutation.Old $mutation.New
         $mutatedExe = Join-Path $work 'sampler_lifetime_tests.exe'
-        $build = { & $clang @flags '-w' '-I' $work @include $test '-o' $mutatedExe }
+        $build = { $null = Invoke-ClangBuild $clang (@($flags) + @('-w', '-I', $work) + @($include) + @($test, '-o', $mutatedExe)) @($work) }
         if (Test-MutationDetected $mutation.Name $build $mutatedExe) { $detected++ } else { $result = 1 }
     }
     Write-Host "sampler lifetime mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

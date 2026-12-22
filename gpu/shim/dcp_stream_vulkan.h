@@ -79,6 +79,7 @@ public:
     void Destroy(VmaAllocator allocator, Vulkan::Scheduler& scheduler);
 
     vk::Image image() const { return vk::Image{image_}; }
+    vk::ImageView view() const { return view_; }
     u32 width() const { return width_; }
     u32 height() const { return height_; }
 
@@ -96,6 +97,7 @@ private:
 
     VkImage image_{};
     VmaAllocation image_allocation_{};
+    vk::ImageView view_{}; ///< sampled by the pre-rotated present pass
     vk::Format format_{};
     u32 width_{};
     u32 height_{};

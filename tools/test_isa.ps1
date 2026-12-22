@@ -9,10 +9,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_isa_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'isa'
+try {
 
 $tc = Resolve-Toolchain 'auto'
 $clang = Join-Path $tc.Bin 'clang.exe'
@@ -39,5 +37,7 @@ foreach ($version in @('1.00', '1.01')) {
     & $exe --scan $ranges $version
     $result = $LASTEXITCODE
 }
-Remove-Item -LiteralPath $temp -Recurse -Force
+} finally {
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
+}
 exit $result

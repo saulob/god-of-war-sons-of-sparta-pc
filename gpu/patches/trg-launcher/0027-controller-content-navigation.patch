@@ -1,0 +1,14 @@
+diff --git a/src/launcher.cpp b/src/launcher.cpp
+index 23a851c..2e071ea 100644
+--- a/src/launcher.cpp
++++ b/src/launcher.cpp
+@@ -1598,7 +1598,8 @@ void Launcher::DrawSidebar(ImVec2 size) {
+ 
+ void Launcher::DrawContent(ImVec2 size) {
+   OutlinePanel(size);
+-  ImGui::BeginChild("##content", size, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
++  // Flattened: a controller reaches the page body directly, not through a panel with nothing of its own to focus.
++  ImGui::BeginChild("##content", size, ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_NoScrollbar);
+   if (config_.pages.empty()) {
+     ImGui::EndChild();
+     return;

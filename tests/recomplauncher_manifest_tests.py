@@ -170,7 +170,7 @@ def test_contract(profile):
     expected = {
         "display_mode": ("kDisplayModeKey", "windowed", ["windowed", "borderless"]),
         "render_resolution": ("kRenderResolutionKey", "native", ["native", "720p", "1440p", "1800p", "4K"]),
-        "aspect_ratio": ("kAspectRatioKey", "16:9", ["16:9", "16:10", "21:9", "32:9", "4:3", "5:4"]),
+        "aspect_ratio": ("kAspectRatioKey", "16:9", ["auto", "16:9", "16:10", "21:9", "32:9", "4:3", "5:4"]),
         "frame_rate": ("kFrameRateKey", "60", ["30", "60", "90", "120", "144", "165", "240", "0"]),
         "controller_prompts": ("kControllerPromptsKey", "automatic", ["automatic", "playstation", "xbox"]),
     }
@@ -197,7 +197,8 @@ def test_contract(profile):
         assert f"{{{constant}, {token}}}" in base, key
     for key, declaration in (("render_resolution", "sos_resolutions"), ("aspect_ratio", "sos_aspect_ratios")):
         body = re.search(declaration + r"\[[^\]]+\] = \{(.*?)\};", resolution, re.S)[1]
-        assert re.findall(r'\{"([^"]+)"', body) == expected[key][2]
+        assert re.findall(r'\{"([^"]+)"', body) == [choice for choice in expected[key][2] if choice != "auto"]
+    assert '#define SOS_ASPECT_AUTO_KEY "auto"' in read("launcher/sos_resolution.h")
     assert "!sos_recomplauncher_managed()" in read("launcher/launcher.cpp")
     windows = read("tools/package.ps1")
     assert "Copy-Item -LiteralPath (Join-Path $root 'recomplauncher.json') -Destination $stageRoot" in windows

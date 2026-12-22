@@ -57,30 +57,21 @@ foreach ($version in @('1.00', '1.01')) {
 }
 
 # --- 3. a fatal signal after "semaphore id=2", through the real log pipe (WSL) ---
-$wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-$gcc = $false
-if ($wsl) { $gcc = ((& wsl.exe -e sh -c 'command -v gcc >/dev/null 2>&1 && echo gcc' 2>$null) -join '').Trim() -eq 'gcc' }
-if (-not $gcc) {
-    Write-Host '  [n/a]  fatal signal after semaphore id=2: no WSL with gcc (not applicable, not a failure)'
+if (-not (Test-WslCompiler)) {
+    Write-Host '  [n/a]  fatal signal after semaphore id=2: no WSL with a C compiler (not applicable, not a failure)'
 } else {
     function Convert-ToWslPath([string]$Path) {
-        return ((& wsl.exe -e wslpath -a ($Path.Replace('\', '/'))) | Select-Object -First 1).Trim()
+        return ((& wsl.exe -d UbuntuBuild -e wslpath -a ($Path.Replace('\', '/'))) | Select-Object -First 1).Trim()
     }
-    $parent = 'E:\ClaudeTemp\opencode'
-    if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-    $parent = [IO.Path]::GetFullPath($parent)
-    $temp = [IO.Path]::GetFullPath((Join-Path $parent ('sos_plteys_' + [guid]::NewGuid().ToString('N'))))
-    if (-not $temp.StartsWith($parent.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or
-        $temp.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "refusing scratch folder $temp" }
-    New-Item -ItemType Directory -Path $temp | Out-Null
+    $temp = New-SosTestDirectory 'plteys'
     try {
         $sources = @('src/fault_signal.h', 'src/fault_signal_posix.c', 'src/runtime_log.h', 'src/runtime_log_posix.c',
             'src/runtime_session_log.c', 'src/startup_phase.h', 'src/startup_phase.c', 'tests/fault_signal_tests.c')
         function Invoke-FaultCase([string]$Dir) {
             $dirWsl = Convert-ToWslPath $Dir
             $exe = '/tmp/sos_plteys_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-            $script = "cd '$dirWsl' && gcc -std=gnu11 -Wall -Wextra -Werror -pthread -I src tests/fault_signal_tests.c src/fault_signal_posix.c src/runtime_log_posix.c src/runtime_session_log.c src/startup_phase.c -o '$exe' || exit 97; '$exe' --only issue6; code=`$?; rm -f '$exe'; exit `$code"
-            $output = & wsl.exe -e sh -c $script 2>&1
+            $script = $script:WslCompilers + "cd '$dirWsl' && `$GCC -std=gnu11 -Wall -Wextra -Werror -pthread -I src tests/fault_signal_tests.c src/fault_signal_posix.c src/runtime_log_posix.c src/runtime_session_log.c src/startup_phase.c -o '$exe' || exit 97; '$exe' --only issue6; code=`$?; rm -f '$exe'; exit `$code"
+            $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
             return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($output) }
         }
         $base = Join-Path $temp 'base'
@@ -96,9 +87,7 @@ if (-not $gcc) {
         $mutated = Invoke-FaultCase $work
         Report 'mutation detected: the Linux fatal diagnostics without SIGSEGV (v0.1.0 silence)' ($mutated.Code -ne 0 -and $mutated.Code -ne 97)
     } finally {
-        if ($temp.StartsWith($parent.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
-            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
     }
 }
 

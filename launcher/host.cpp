@@ -222,6 +222,8 @@ bool LauncherHost::Open(const HostOptions& options) {
     io.LogFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_);
+    // The backend reads only the first gamepad SDL lists by default; any connected controller navigates the launcher.
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);
     ImGui_ImplSDLRenderer3_Init(renderer_);
 
     hidden_ = options.hidden;
@@ -392,8 +394,17 @@ void LauncherHost::HandleEvent(const SDL_Event& event) {
         NoteInput("finger_down", {}, InputKind::kTouch);
         break;
     case SDL_EVENT_GAMEPAD_ADDED: {
-        const char* name = SDL_GetGamepadNameForID(event.gdevice.which);
-        NoteInput("gamepad_added", std::string("name=\"") + (name ? name : "unknown") + "\"");
+        const SDL_JoystickID id = event.gdevice.which;
+        NoteInput("gamepad_added", InputDeviceDetail(SDL_GetGamepadNameForID(id), SDL_GetGamepadVendorForID(id),
+                                                     SDL_GetGamepadProductForID(id)));
+        break;
+    }
+    case SDL_EVENT_JOYSTICK_ADDED: {
+        const SDL_JoystickID id = event.jdevice.which;
+        if (!SDL_IsGamepad(id)) {
+            NoteInput("joystick_unmapped", InputDeviceDetail(SDL_GetJoystickNameForID(id), SDL_GetJoystickVendorForID(id),
+                                                             SDL_GetJoystickProductForID(id)));
+        }
         break;
     }
     case SDL_EVENT_GAMEPAD_REMOVED:

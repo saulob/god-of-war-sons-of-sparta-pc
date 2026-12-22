@@ -10,10 +10,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_redzone_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'redzone'
+try {
 
 $tc = Resolve-Toolchain 'auto'
 $exe = Join-Path $temp 'test_redzone.exe'
@@ -53,5 +51,7 @@ if ($result -eq 0 -and $found) {
         & $exe --bench $boot $benchCache | Where-Object { $_ -notmatch '^Red zone: \d+ tables' }
     }
 }
-Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+} finally {
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
+}
 exit $result

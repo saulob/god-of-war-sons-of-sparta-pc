@@ -526,9 +526,9 @@ void TestWiring() {
 
     Check(Contains(instance, "GpuCompat::PipelineBinariesUsable("), "the device uses the tested pipeline-binary rule");
     Check(Contains(instance, "GpuCompat::NeedsClassicRenderPass(") &&
-              Contains(instance, "vulkan13.dynamicRendering && vulkan13.synchronization2"),
+              Contains(instance, "return Compat::Evaluate(physical, loader_version, instance_version, request).supported;"),
           "device selection checks the required features and the Intel Gen9 driver policy");
-    Check(Contains(instance, "get<vk::PhysicalDeviceVertexInputDynamicStateFeaturesEXT>().vertexInputDynamicState &&") &&
+    Check(Contains(instance, "reported.vertex_input_dynamic.vertexInputDynamicState &&") &&
               Contains(instance, ".attachmentFeedbackLoopLayout &&") &&
               Contains(instance, ".attachmentFeedbackLoopDynamicState &&"),
           "optional rendering features are checked before enabling their extensions");

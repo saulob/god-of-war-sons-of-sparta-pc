@@ -103,6 +103,9 @@ THREAD_LOCALS = {
     "gpu/shadps4/shader_recompiler/frontend/fetch_shader.cpp": [
         "thread_local const FetchShaderSnapshot* compiler_snapshot",
         "thread_local std::unordered_map<const u32*, CachedParse> cache"],
+    # The SRT walker's fault guard: a jump buffer and a flag, trivially destructible.
+    "gpu/shadps4/shader_recompiler/ir/passes/flatten_extended_userdata_pass.cpp": [
+        "thread_local sigjmp_buf g_srt_fault", "thread_local volatile sig_atomic_t g_srt_reading"],
     "gpu/shadps4/shader_recompiler/info.h": [
         "static inline thread_local UdSnapshot ud_snapshots[MaxUdSnapshots]",
         "static inline thread_local u32 num_ud_snapshots"],
@@ -131,6 +134,12 @@ THREAD_LOCALS = {
     "gpu/shim/dcp_write_log.cpp": ["static thread_local const std::uint32_t tid"],
     # The crash trace caches each thread's OS id; a trivially destructible integer, nothing to tear down.
     "gpu/shim/common/gpu_trace.cpp": ["static thread_local const u32 tid"],
+    # The icon preparation's progress sink for the calling thread; a plain pointer.
+    "launcher/controller_icons.cpp": ["thread_local IconProgress* t_progress"],
+    "launcher/install_lock.cpp": ["thread_local std::map<std::filesystem::path::string_type, int> g_depth"],
+    # Android's FEX guest state per thread: raw pointers and plain values, no destructor.
+    "src/guest_cpu_fex.cpp": ["thread_local HostThread t_host", "thread_local bool t_is_main_thread",
+                              "thread_local bool t_translating_ahead"],
     # The paced frame's previous submit time; trivially destructible.
     "src/local_game.h": ["thread_local std::chrono::steady_clock::time_point previous"],
 }
@@ -190,11 +199,23 @@ def shutdown_checks(tree):
 
     gpu_teardown = re.compile(r"\bSDL_Quit\b|SDL_QuitSubSystem|SDL_UnloadObject|SDL_Vulkan_UnloadLibrary|\bFreeLibrary\b|\bpresenter\.reset\(|"
                               r"\bpresenter\s*=\s*nullptr|\bliverpool\.reset\(|\bliverpool\s*=\s*nullptr|d3d12|D3D12")
-    found = sorted(path for path, raw in scanned.items() if gpu_teardown.search(strip_code(raw)) if re.search(
-        r"SDL_Quit|SDL_QuitSubSystem|SDL_UnloadObject|SDL_Vulkan_UnloadLibrary|FreeLibrary|presenter|liverpool|d3d12|D3D12", raw))
+    # The display query before the video core exists releases the SDL video it started, so the window thread can own it.
+    query = function_body(strip_code(tree[WINDOW]), "int dcpgpu_display_size(")
+    release = "if (!video_ready) {\n        SDL_QuitSubSystem(SDL_INIT_VIDEO);\n    }"
+    host = {path: strip_code(raw) for path, raw in scanned.items()}
+    if release in query:
+        host[WINDOW] = host[WINDOW].replace(release, "", 1)
+    found = sorted(path for path, code in host.items() if gpu_teardown.search(code))
     results.append(("no host code unloads a library, quits SDL, resets the presenter or the command processor, or touches the "
                     "D3D12 runtime: the NVIDIA nested-unload path of the PS5 port does not exist here"
                     + (f" (found in {', '.join(found)})" if found else ""), not found))
+
+    calls = strip_code(loader)
+    results.append(("SDL video is released only by the display query that started it, which the loader runs once, before "
+                    "the video core exists",
+                    "const bool video_ready = SDL_WasInit(SDL_INIT_VIDEO) != 0;" in query and release in query
+                    and calls.count("dcpgpu_display_size(") == 1
+                    and 0 <= calls.find("dcpgpu_display_size(") < calls.find("dcpgpu_init(&gpu)")))
 
     declared = thread_local_declarations(tree)
     unknown = sorted(f"{path}: {d}" for path, items in declared.items() for d in items if d not in THREAD_LOCALS.get(path, []))
@@ -271,9 +292,11 @@ def display_checks(tree):
                     and "presenter = VideoCore::CreatePresenter(*g_window, liverpool.get());" in tree[GNM]))
     swapchain = strip_code(tree[SWAPCHAIN])
     presenter = strip_code(tree[PRESENTER])
+    constructor_sizes = re.findall(r"(?<![\w.:>])Create\(([^;]*)\);",
+                                   swapchain[swapchain.find("Swapchain::Swapchain("):swapchain.find("Swapchain::~Swapchain()")])
     results.append(("the first swapchain takes its extent from the window's drawable size, and the presenter recreates it "
                     "only when that size or the surface changes, never for the startup mode",
-                    "Create(window.GetWidth(), window.GetHeight());" in swapchain
+                    bool(constructor_sizes) and set(constructor_sizes) == {"window.GetWidth(), window.GetHeight()"}
                     and "window.GetWidth() != swapchain.GetWidth() || window.GetHeight() != swapchain.GetHeight()" in presenter
                     and not re.search(r"swapchain\.Recreate\([^)]*\)[^;]*;[^}]*(?:Borderless|display_mode)", presenter)
                     and "display_mode" not in swapchain + presenter))
@@ -350,6 +373,12 @@ def mutations(area):
             (WINDOW, "WindowSDL::~WindowSDL() {", "WindowSDL::~WindowSDL() {\n    SDL_Quit();", "the window destructor quits SDL"),
             (GNM, "presenter = VideoCore::CreatePresenter(*g_window, liverpool.get());", "presenter = VideoCore::CreatePresenter(*g_window, liverpool.get());\n    presenter.reset();", "the presenter is reset"),
             ("gpu/shim/dcp_gpu_list.cpp", "static std::unique_ptr<vk::detail::DynamicLoader> loader;", "static std::unique_ptr<vk::detail::DynamicLoader> loader;\n    FreeLibrary(nullptr);", "a library is unloaded"),
+            (WINDOW, "    if (!video_ready) {\n        SDL_QuitSubSystem(SDL_INIT_VIDEO);\n    }", "    SDL_QuitSubSystem(SDL_INIT_VIDEO);",
+             "the display query releases video it did not start"),
+            (WINDOW, "return *width > 0 && *height > 0;", "SDL_QuitSubSystem(SDL_INIT_VIDEO);\n    return *width > 0 && *height > 0;",
+             "SDL video is released a second time"),
+            (LOADER, "dcpgpu_init(&gpu) == 0", "dcpgpu_init(&gpu) == 0 && dcpgpu_display_size(0, &gpu_width, &gpu_height)",
+             "the loader queries the display after the video core starts"),
             ("gpu/shadps4/common/thread.cpp", "~ThreadTimer() {\n        Reset();", "~ThreadTimer() {\n        std::lock_guard guard(mutex);\n        Reset();", "the timer destructor takes a lock"),
         ]
     if area == "display":
@@ -364,7 +393,10 @@ def mutations(area):
             ("launcher/launcher.cpp", "#include \"sos_launcher.h\"", "#include \"sos_launcher.h\"\nstatic void SyntheticF11(HWND w) { PostMessageW(w, WM_KEYDOWN, VK_F11, 0); }", "the launcher posts a synthetic F11"),
             (LOADER, "#include \"runtime.h\"", "#include \"runtime.h\"\nstatic void Press(void) { keybd_event(0x7A, 0, 0, 0); }", "the loader injects a key"),
             (DCPGPU, "g_window_cv.wait(lock, [] { return g_window_ready; });", "", "the presenter no longer waits for the finished window"),
-            (SWAPCHAIN, "Create(window.GetWidth(), window.GetHeight());\n    ASSERT_MSG(created", "Create(1280, 720);\n    ASSERT_MSG(created", "the first swapchain ignores the window size"),
+            (SWAPCHAIN, "bool created = Create(window.GetWidth(), window.GetHeight());", "bool created = Create(1280, 720);",
+             "the first swapchain ignores the window size"),
+            (SWAPCHAIN, "        created = Create(window.GetWidth(), window.GetHeight());", "        created = Create(1280, 720);",
+             "the Android retry of the first swapchain ignores the window size"),
             (PRESENTER, "window.GetWidth() != swapchain.GetWidth() || window.GetHeight() != swapchain.GetHeight() ||\n        swapchain.NeedsRecreation()",
              "DcpSettings::Get().display_mode != 0 || swapchain.NeedsRecreation()", "the swapchain is recreated for the startup mode"),
             (RUNTIME_SETTINGS, 'key == "display_mode"', 'key == "display_style"', "the runtime stops reading the display mode setting"),

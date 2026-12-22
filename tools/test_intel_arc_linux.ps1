@@ -87,7 +87,7 @@ function Test-RuntimeExit([string]$Header, [string]$Source) {
         (Test-Before $request @('sos_startup_phase_current()', 'runtime_log_flush();')))
 }
 function Test-MainStack([string]$Text) {
-    return ($Text.Contains('runtime_thread_enter_on_stack((void *)(image + entry), &params, (void *)guest_exit, stack, MAIN_STACK);') -and
+    return ($Text.Contains('runtime_thread_enter_on_stack((void *)(image + entry), &params, (void *)exit_callback, stack, MAIN_STACK);') -and
         ([regex]::Matches($Text, 'sos_guest_enter\(')).Count -eq 1)
 }
 
@@ -105,34 +105,25 @@ Report 'runtime_exit (every STOP of the runtime) logs the request with the phase
 Report 'mutation detected: runtime_exit without the drained request line' (-not (Test-RuntimeExit $runtimeH ($runtimeC.Replace("           api,status,where,sos_startup_phase_current(),runtime_module_operation());`n    runtime_log_flush();", "           api,status,where,sos_startup_phase_current(),runtime_module_operation());"))))
 Report 'SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGABRT are reported' ($module.Contains('static const int fault_signals[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};'))
 Report 'issue #5 fix in place: the guest main thread enters on its own stack with matching bounds' (Test-MainStack $loader)
-Report 'mutation detected: the guest main entered with sos_guest_enter (host stack bounds, v0.1.0)' (-not (Test-MainStack ($loader.Replace('runtime_thread_enter_on_stack((void *)(image + entry), &params, (void *)guest_exit, stack, MAIN_STACK);', 'sos_guest_enter((void *)(image + entry), &params, (void *)guest_exit, NULL);'))))
+Report 'mutation detected: the guest main entered with sos_guest_enter (host stack bounds, v0.1.0)' (-not (Test-MainStack ($loader.Replace('runtime_thread_enter_on_stack((void *)(image + entry), &params, (void *)exit_callback, stack, MAIN_STACK);', 'sos_guest_enter((void *)(image + entry), &params, (void *)guest_exit, NULL);'))))
 Report 'the SPIR-V test compiles the issue #6 ARL route with exactly the log''s capabilities' ($spirvTest.Contains('{"Intel Arc 140T ARL (fallback, SOS-BXG9UT, issue #6)", {.vendor_id = 0x8086, .provoking_vertex = true}, false, 32},'))
 
 # --- 3. a fatal signal after "semaphore id=2", through the real log pipe (WSL) ---
-$wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-$gcc = $false
-if ($wsl) { $gcc = ((& wsl.exe -e sh -c 'command -v gcc >/dev/null 2>&1 && echo gcc' 2>$null) -join '').Trim() -eq 'gcc' }
-if (-not $gcc) {
-    Write-Host '  [n/a]  fatal signal after semaphore id=2: no WSL with gcc (not applicable, not a failure)'
+if (-not (Test-WslCompiler)) {
+    Write-Host '  [n/a]  fatal signal after semaphore id=2: no WSL with a C compiler (not applicable, not a failure)'
 } else {
     function Convert-ToWslPath([string]$Path) {
-        return ((& wsl.exe -e wslpath -a ($Path.Replace('\', '/'))) | Select-Object -First 1).Trim()
+        return ((& wsl.exe -d UbuntuBuild -e wslpath -a ($Path.Replace('\', '/'))) | Select-Object -First 1).Trim()
     }
-    $parent = 'E:\ClaudeTemp\opencode'
-    if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-    $parent = [IO.Path]::GetFullPath($parent)
-    $temp = [IO.Path]::GetFullPath((Join-Path $parent ('sos_intel_arc_linux_' + [guid]::NewGuid().ToString('N'))))
-    if (-not $temp.StartsWith($parent.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or
-        $temp.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "refusing scratch folder $temp" }
-    New-Item -ItemType Directory -Path $temp | Out-Null
+    $temp = New-SosTestDirectory 'intel_arc_linux'
     try {
         $sources = @('src/fault_signal.h', 'src/fault_signal_posix.c', 'src/runtime_log.h', 'src/runtime_log_posix.c',
             'src/runtime_session_log.c', 'src/startup_phase.h', 'src/startup_phase.c', 'tests/fault_signal_tests.c')
         function Invoke-Issue6([string]$Dir) {
             $dirWsl = Convert-ToWslPath $Dir
             $exe = '/tmp/sos_issue6_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-            $script = "cd '$dirWsl' && gcc -std=gnu11 -Wall -Wextra -Werror -pthread -I src tests/fault_signal_tests.c src/fault_signal_posix.c src/runtime_log_posix.c src/runtime_session_log.c src/startup_phase.c -o '$exe' || exit 97; '$exe' --only issue6; code=`$?; rm -f '$exe'; exit `$code"
-            $output = & wsl.exe -e sh -c $script 2>&1
+            $script = $script:WslCompilers + "cd '$dirWsl' && `$GCC -std=gnu11 -Wall -Wextra -Werror -pthread -I src tests/fault_signal_tests.c src/fault_signal_posix.c src/runtime_log_posix.c src/runtime_session_log.c src/startup_phase.c -o '$exe' || exit 97; '$exe' --only issue6; code=`$?; rm -f '$exe'; exit `$code"
+            $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
             return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($output) }
         }
         $base = Join-Path $temp 'base'
@@ -161,9 +152,7 @@ if (-not $gcc) {
         }
         Write-Host "issue6 fatal signal mutations: $detected of $($posixMutations.Count) detected"
     } finally {
-        if ($temp.StartsWith($parent.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
-            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-        }
+        Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
     }
 }
 

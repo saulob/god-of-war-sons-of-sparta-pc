@@ -53,6 +53,20 @@ bool InOrder(const std::string& text, const std::vector<std::string>& needles) {
     return true;
 }
 
+void TestStartupTimeline() {
+    char line[256];
+    Check(sos_startup_timeline(line, sizeof(line)) == 0 && line[0] == 0, "no startup time before the first milestone");
+    sos_startup_milestone("GPU %s", "ready");
+    sos_startup_milestone("video %u started", 1u);
+    const size_t length = sos_startup_timeline(line, sizeof(line));
+    const std::string all = line;
+    Check(length == all.size() && all.rfind("GPU ready ", 0) == 0 && InOrder(all, {"GPU ready ", "; video 1 started "}),
+          "the startup times are listed in the order they happened");
+    char cut[24];
+    Check(sos_startup_timeline(cut, sizeof(cut)) == std::string(cut).size() && all.rfind(cut, 0) == 0 && !Contains(cut, "video"),
+          "a short buffer keeps whole entries");
+}
+
 void TestStartupPhaseProgressionAndCrashContext() {
     const char* stages[] = {
         "configuration load",
@@ -179,6 +193,7 @@ void TestDeviceLostExitFlushHook() {
 } // namespace
 
 int main() {
+    TestStartupTimeline();
     TestStartupPhaseProgressionAndCrashContext();
     TestStartupStagesWiredInSharedHostPaths();
     TestDeviceLostExitFlushHook();

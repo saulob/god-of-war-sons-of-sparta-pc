@@ -1,0 +1,201 @@
+plugins {
+    id 'com.android.application'
+}
+
+def repoRoot = rootDir.parentFile
+
+// The package version is the project VERSION in the top-level CMakeLists.txt.
+def projectVersion = {
+    def match = (new File(repoRoot, 'CMakeLists.txt').text =~ /project\(\s*sons_of_sparta_pc\s+VERSION\s+(\d+)\.(\d+)\.(\d+)/)
+    if (!match.find()) throw new GradleException('CMakeLists.txt: project VERSION not found')
+    [name: "${match.group(1)}.${match.group(2)}.${match.group(3)}",
+     code: match.group(1).toInteger() * 10000 + match.group(2).toInteger() * 100 + match.group(3).toInteger()]
+}()
+
+def prop = { String name, String fallback -> project.hasProperty(name) ? project.property(name).toString() : fallback }
+['sos.ndkVersion', 'sos.cmakeVersion', 'sos.compileSdk', 'sos.buildToolsVersion'].each {
+    if (!prop(it, '')) throw new GradleException("${it} is not set in android/gradle.properties")
+}
+def abis = prop('sos.abis', 'arm64-v8a').split(',').collect { it.trim() }.findAll { it }
+// The x86-64 development package installs beside the ARM64 one (a separate application ID) and never links FEXCore.
+def x86Development = abis == ['x86_64']
+if (x86Development && prop('sos.fexBuildDir', '')) throw new GradleException('FEXCore is ARM64-only; the x86_64 package uses the native guest CPU backend')
+def outputSuffix = abis == ['arm64-v8a'] ? '' : "-${abis.join('-')}"
+
+// Release signing comes only from outside the repository: Gradle user properties (~/.gradle/gradle.properties) or
+// ORG_GRADLE_PROJECT_<name> environment variables. Without all four, the release APK stays unsigned; the x86_64
+// development package is never release-signed.
+def releaseSigningNames = ['sosReleaseStoreFile', 'sosReleaseStorePassword', 'sosReleaseKeyAlias', 'sosReleaseKeyPassword']
+def releaseSigningSet = releaseSigningNames.findAll { prop(it, '') }
+if (releaseSigningSet && releaseSigningSet.size() != releaseSigningNames.size()) {
+    throw new GradleException("release signing needs all of ${releaseSigningNames.join(', ')}; missing: ${(releaseSigningNames - releaseSigningSet).join(', ')}")
+}
+def releaseSigned = !x86Development && releaseSigningSet.size() == releaseSigningNames.size()
+def releaseStore = releaseSigned ? new File(prop('sosReleaseStoreFile', '')) : null
+if (releaseStore && !releaseStore.isFile()) throw new GradleException('sosReleaseStoreFile does not name an existing keystore file')
+if (releaseStore && releaseStore.canonicalPath.startsWith(repoRoot.canonicalPath + File.separator)) {
+    throw new GradleException('the release keystore must be kept outside the repository')
+}
+// Ninja job pools keep the native build at 4 compile jobs: AGP runs Ninja without a -j limit.
+def cmakeArguments = ['-DANDROID_STL=c++_shared', '-DCMAKE_JOB_POOLS=compile=4;link=2',
+                      '-DCMAKE_JOB_POOL_COMPILE=compile', '-DCMAKE_JOB_POOL_LINK=link']
+['fexSourceDir': 'SOS_FEX_SOURCE_DIR', 'fexBuildDir': 'SOS_FEX_BUILD_DIR', 'fexCommit': 'SOS_FEX_COMMIT',
+ 'fexFingerprint': 'SOS_FEX_FINGERPRINT'].each { key, define ->
+    def value = prop("sos.${key}", '')
+    if (value) cmakeArguments << "-D${define}=${value}"
+}
+
+// OpenSSL's libcrypto for the ABI, built by tools/build-android.ps1 (the native build stops without it).
+if (prop('sos.opensslDir', '')) cmakeArguments << "-DSOS_OPENSSL_DIR=${prop('sos.opensslDir', '')}"
+
+// tools/build-android.ps1 -Gpu.
+if (prop('sos.gpuHeaders', '')) {
+    cmakeArguments += ['-DSOS_ANDROID_GPU=ON', "-DSOS_ANDROID_GPU_HEADERS=${prop('sos.gpuHeaders', '')}",
+                       "-DSOS_GLSLANG=${prop('sos.glslang', '')}"]
+    if (prop('sos.ffmpegPrefix', '')) cmakeArguments << "-DSOS_ANDROID_FFMPEG_PREFIX=${prop('sos.ffmpegPrefix', '')}"
+}
+
+// tools/build-android.ps1 -Gpu on arm64: libadrenotools linked into libsos_android.so, its hooks packaged beside it.
+def adrenotoolsHooks = prop('sos.adrenotoolsHooks', '')
+// The pinned Vulkan driver packages and their descriptors (android/drivers/*.txt), staged by the same script.
+def driverAssets = prop('sos.driverAssets', '')
+if (prop('sos.adrenotoolsBuildDir', '')) {
+    if (x86Development) throw new GradleException('libadrenotools is ARM64-only')
+    cmakeArguments += ["-DSOS_ADRENOTOOLS_SOURCE_DIR=${prop('sos.adrenotoolsSourceDir', '')}",
+                       "-DSOS_ADRENOTOOLS_BUILD_DIR=${prop('sos.adrenotoolsBuildDir', '')}"]
+}
+
+// License texts ship inside the package: the project license, the Android notices and, when FEXCore is linked, the
+// license files that tools/build-android.ps1 -Fex collected from the FEX checkout.
+def generatedAssets = layout.buildDirectory.dir('generated/sos-assets')
+def fexNotices = new File(repoRoot, 'build/android/notices/fex')
+def licensesTask = tasks.register('sosLicenses', Sync) {
+    into(generatedAssets.map { it.dir('licenses') })
+    from(new File(repoRoot, 'LICENSE')) { rename { 'PROJECT-LICENSE.txt' } }
+    from(new File(rootDir, 'THIRD_PARTY_NOTICES.md'))
+    from(new File(repoRoot, 'third_party/fonts')) { include 'LICENSE-*.txt'; into 'fonts' }
+    from(new File(repoRoot, 'build/android/notices/freetype')) { into 'freetype' }
+    from(new File(repoRoot, 'build/android/notices/openssl')) { into 'openssl' }
+    if (prop('sos.gpuHeaders', '')) {
+        from(new File(repoRoot, 'build/android/notices/gpu')) { into 'gpu' }
+        from(new File(repoRoot, 'build/android/notices/libpng')) { into 'libpng' }
+        from(new File(repoRoot, 'build/android/notices/ffmpeg')) { into 'ffmpeg' }
+    }
+    if (adrenotoolsHooks) {
+        from(new File(repoRoot, 'build/android/notices/adrenotools')) { into 'adrenotools' }
+    }
+    if (driverAssets) {
+        from(new File(rootDir, 'licenses/drivers')) { include '*-LICENSE.txt'; into 'drivers' }
+    }
+    if (prop('sos.fexBuildDir', '')) {
+        from(fexNotices) { into 'fex' }
+        doFirst {
+            if (!fexNotices.isDirectory() || !fexNotices.list()) throw new GradleException("FEX license notices are missing: ${fexNotices} (run tools/build-android.ps1 -Fex)")
+        }
+    }
+}
+
+// The desktop launcher's pictures, which -Gpu packages draw (LauncherActivity copies them out for SDL_GetBasePath).
+def launcherAssetsTask = tasks.register('sosLauncherAssets', Sync) {
+    into(generatedAssets.map { it.dir('launcher') })
+    if (prop('sos.gpuHeaders', '')) {
+        from(new File(repoRoot, 'assets/launcher')) { include 'header-art.png', 'sponsor-heart.png' }
+    }
+}
+
+android {
+    namespace 'io.github.sonsofspartapc'
+    compileSdk prop('sos.compileSdk', '').toInteger()
+    buildToolsVersion prop('sos.buildToolsVersion', '')
+    ndkVersion prop('sos.ndkVersion', '')
+
+    defaultConfig {
+        // The public identity; it never changes, or Android cannot update an installed release.
+        applicationId x86Development ? 'io.github.sonsofspartapc.dev.x86_64' : 'io.github.sonsofspartapc'
+        manifestPlaceholders = [sosAppLabel: x86Development ? "Sons of Sparta PC (Android dev x86-64)" : "Sons of Sparta PC"]
+        buildConfigField 'String', 'SOS_NATIVE_ABI', "\"${abis.join(',')}\""
+        // The same value tools/build-android.ps1 writes into libsos_android.so (sos_build_fingerprint.h).
+        def fingerprint = prop('sos.buildFingerprint', 'unknown')
+        if (!(fingerprint ==~ /[A-Za-z0-9._+-]+/)) throw new GradleException("sos.buildFingerprint has unexpected characters: ${fingerprint}")
+        buildConfigField 'String', 'SOS_BUILD_FINGERPRINT', "\"${fingerprint}\""
+        buildConfigField 'boolean', 'SOS_ANDROID_GPU', prop('sos.gpuHeaders', '') ? 'true' : 'false'
+        minSdk 30
+        targetSdk 35
+        versionCode projectVersion.code
+        versionName x86Development ? "${projectVersion.name}-android-dev" : projectVersion.name
+        ndk {
+            abiFilters(*abis)
+        }
+        externalNativeBuild {
+            cmake {
+                arguments(*cmakeArguments)
+                targets 'sos_android'
+            }
+        }
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs += [generatedAssets.get().asFile]
+            if (adrenotoolsHooks) jniLibs.srcDirs += [adrenotoolsHooks]
+            if (driverAssets) assets.srcDirs += [driverAssets]
+        }
+    }
+
+    signingConfigs {
+        if (releaseSigned) {
+            release {
+                storeFile releaseStore
+                storePassword prop('sosReleaseStorePassword', '')
+                keyAlias prop('sosReleaseKeyAlias', '')
+                keyPassword prop('sosReleaseKeyPassword', '')
+                enableV1Signing false
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Signed with the SDK's local debug keystore and installed beside the public app; never distributed.
+            if (!x86Development) {
+                applicationIdSuffix '.dev'
+                versionNameSuffix '-android-dev'
+                manifestPlaceholders = [sosAppLabel: "Sons of Sparta PC (Android dev)"]
+            }
+            debuggable true
+            jniDebuggable true
+        }
+        release {
+            minifyEnabled false
+            if (releaseSigned) signingConfig signingConfigs.release
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('../../CMakeLists.txt')
+            version prop('sos.cmakeVersion', '')
+            buildStagingDirectory new File(repoRoot, "build/android/cxx${outputSuffix}")
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            // libadrenotools needs its hooks extracted to nativeLibraryDir; otherwise libraries stay in the APK.
+            useLegacyPackaging(adrenotoolsHooks ? true : false)
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.named('preBuild') { dependsOn licensesTask, launcherAssetsTask }

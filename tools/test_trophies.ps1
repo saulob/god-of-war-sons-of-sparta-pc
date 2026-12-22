@@ -31,11 +31,11 @@ try {
     $includes = @('-I', (Join-Path $root 'launcher'), '-I', (Join-Path $root 'src'), '-I', (Join-Path $root 'gpu\shim'))
     $defines = @((Get-StringDefine 'SOS_TROPHY_SOURCE_DIR' $trophySources), (Get-StringDefine 'SOS_SOURCE_ROOT' $sourceRoot))
 
-    function Compile-Object([string]$Source, [string]$Object, [string[]]$Warnings) {
+    function Compile-Object([string]$Source, [string]$Object, [string[]]$Warnings, [string]$Workspace = $temp) {
         if ($Source.EndsWith('.c')) {
-            & $clangC '--target=x86_64-w64-mingw32' '-std=gnu11' @Warnings '-O1' '-D_WIN32_WINNT=0x0A00' '-DNTDDI_VERSION=0x0A000007' @includes '-pthread' '-c' $Source '-o' $Object
+            $null = Invoke-ClangBuild $clangC (@('--target=x86_64-w64-mingw32', '-std=gnu11') + @($Warnings) + @('-O1', '-D_WIN32_WINNT=0x0A00', '-DNTDDI_VERSION=0x0A000007') + @($includes) + @('-pthread', '-c', $Source, '-o', $Object)) @($Workspace)
         } else {
-            & $clang '--target=x86_64-w64-mingw32' '-std=c++20' @Warnings '-O1' '-pthread' @defines @includes '-c' $Source '-o' $Object
+            $null = Invoke-ClangBuild $clang (@('--target=x86_64-w64-mingw32', '-std=c++20') + @($Warnings) + @('-O1', '-pthread') + @($defines) + @($includes) + @('-c', $Source, '-o', $Object)) @($Workspace)
         }
         return $LASTEXITCODE -eq 0
     }
@@ -116,7 +116,7 @@ try {
             $mutantExe = Join-Path $folder 'test_trophies.exe'
             $replace = @{ $mutation.File = $mutantObject }
             $build = {
-                $ok = (Compile-Object $copy $mutantObject @('-w')) -and (Link-TrophyTest $mutantExe $replace)
+                $ok = (Compile-Object $copy $mutantObject @('-w') $folder) -and (Link-TrophyTest $mutantExe $replace)
                 $global:LASTEXITCODE = if ($ok) { 0 } else { 1 }
             }
             if (Test-MutationDetected $mutation.Name $build $mutantExe) { $detected++ } else { $script:result = 1 }

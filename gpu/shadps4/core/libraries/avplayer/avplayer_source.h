@@ -12,11 +12,13 @@
 #include <stop_token>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "common/assert.h"
 #include "core/libraries/avplayer/avplayer.h"
 #include "core/libraries/avplayer/avplayer_common.h"
 #include "core/libraries/avplayer/avplayer_data_streamer.h"
+#include "core/libraries/avplayer/avplayer_stats.h"
 #include "core/libraries/avplayer/avplayer_thread.h"
 
 struct AVCodecContext;
@@ -115,6 +117,12 @@ struct Frame {
     AvPlayerFrameInfoEx info;
 };
 
+// A video buffer the game has moved past; the decoder may refill it once `frames_prepared` reaches `release_at`.
+struct HeldBuffer {
+    GuestBuffer buffer;
+    u64 release_at;
+};
+
 class EventCV {
 public:
     template <class Pred>
@@ -133,6 +141,12 @@ public:
     bool WaitFor(std::chrono::duration<Rep, Period> timeout, Pred pred) {
         std::unique_lock lock(m_mutex);
         return m_cv.wait_for(lock, timeout, std::move(pred));
+    }
+
+    template <class Pred, class Rep, class Period>
+    bool WaitFor(std::stop_token stop, std::chrono::duration<Rep, Period> timeout, Pred pred) {
+        std::unique_lock lock(m_mutex);
+        return m_cv.wait_for(lock, std::move(stop), timeout, std::move(pred));
     }
 
     void Notify() {
@@ -192,12 +206,25 @@ private:
     bool HasRunningThreads() const;
     bool StartLocked();
     void StopWorkers();
+    bool SeekToStart();
+    // From the game's polls and at the end: one "AvPlayer stats" line at most every few seconds.
+    void ReportStats(bool final);
 
     AVFramePtr ConvertAudioFrame(const AVFrame& frame);
-    AVFramePtr ConvertVideoFrame(const AVFrame& frame);
+    bool ConvertVideoFrame(const AVFrame& frame, GuestBuffer& buffer);
 
     Frame PrepareAudioFrame(GuestBuffer buffer, const AVFrame& frame);
     Frame PrepareVideoFrame(GuestBuffer buffer, const AVFrame& frame);
+    Frame DescribeVideoFrame(GuestBuffer buffer, const AVFrame& frame);
+    bool DemuxQueuesFull();
+    void HoldShownBuffer(GuestBuffer buffer);
+    void ReleaseHeldBuffers();
+    void CaptureShownFrame(const GuestBuffer& buffer, const AvPlayerFrameInfoEx& info);
+
+    static constexpr size_t kMaxVideoPackets = 120;
+    // Guest frames the GPU thread prepares after the game takes a newer video frame before the older buffer may be
+    // refilled: the game's render thread and the GPU thread may still be drawing it from guest memory.
+    static constexpr u64 kHeldFrames = 2;
 
     AvPlayerStateCallback& m_state;
 
@@ -231,6 +258,10 @@ private:
 
     std::optional<Frame> m_current_video_frame;
     std::optional<Frame> m_current_audio_frame;
+    AvPlayerQueue<HeldBuffer> m_held_video_buffers;
+    std::atomic<bool> m_video_decoder_waits{false};
+    std::vector<VAddr> m_watched_video_buffers;
+    u64 m_captured_frames = 0;
 
     std::optional<s32> m_video_stream_index{};
     std::optional<s32> m_audio_stream_index{};
@@ -242,6 +273,7 @@ private:
     EventCV m_video_packets_cv{};
     EventCV m_video_frames_cv{};
     EventCV m_video_buffers_cv{};
+    EventCV m_demux_space_cv{};
 
     std::mutex m_state_mutex{};
     GuestThread m_demuxer_thread{};
@@ -259,6 +291,15 @@ private:
     std::optional<std::chrono::high_resolution_clock::time_point> m_start_time{};
     std::chrono::high_resolution_clock::time_point m_pause_time{};
     std::chrono::high_resolution_clock::duration m_pause_duration{};
+
+    PlaybackCounters m_stats{};
+    PlaybackTotals m_stats_totals{};
+    PlaybackFacts m_stats_facts{};
+    std::mutex m_stats_mutex{};
+    std::chrono::steady_clock::time_point m_stats_since{};
+    std::atomic<std::chrono::steady_clock::rep> m_last_shown{0};
+    std::atomic<std::chrono::steady_clock::rep> m_first_empty_poll{0};
+    SyncMeter m_sync{};
 };
 
 } // namespace Libraries::AvPlayer

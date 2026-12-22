@@ -2,6 +2,7 @@
  * Priority-ordered semaphores are approximated by FIFO order. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_wait.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,13 +97,17 @@ static int32_t wait_count(uint32_t id,int32_t need,uint32_t *timeout,int block) 
                 *p=w.next; w.result=ERR(60); w.done=1; cancelled=1;
                 break;
             }
-            int e=timeout ? pthread_cond_timedwait(&w.event,&lock,&end) : pthread_cond_wait(&w.event,&lock);
+            int e=dcp_cond_wait(&w.event,&lock,timeout ? &end : NULL,WAIT_CLOCK,DCP_CANCELLED);
             runtime_thread_wait_end();
-            if (e==ETIMEDOUT && !w.done) {
+            if (e==ECANCELED && !w.done) {
+                Waiter **p=&s->first;
+                while (*p!=&w) p=&(*p)->next;
+                *p=w.next; w.result=ERR(85); w.done=1;
+            } else if (e==ETIMEDOUT && !w.done) {
                 Waiter **p=&s->first;
                 while (*p!=&w) p=&(*p)->next;
                 *p=w.next; w.result=ERR(60); w.done=1; ++timed_out;
-            } else if (e!=ETIMEDOUT) host_check(e);
+            } else if (e!=ETIMEDOUT && e!=ECANCELED) host_check(e);
         }
         runtime_thread_note_wait(NULL,0);
         result=w.result;

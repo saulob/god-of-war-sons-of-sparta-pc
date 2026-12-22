@@ -11,6 +11,7 @@
 #endif
 
 #include "sos_cheat_sites.h"
+#include "sos_guest_call.h"
 
 static const SosCheatBuild *const kBuilds[] = {&kCheatBuild_1_00, &kCheatBuild_1_01};
 
@@ -116,6 +117,8 @@ static void vectors(Emit *e, int load) {
 static size_t stub_build(uint8_t *stub, size_t capacity, const uint8_t *image, const SosCheatSite *site,
                          SosCheatHandler handler, int return_on_skip, const uint8_t *target, int tail) {
     if (!stub || !image || !site || !handler || site->executed == 0 || site->executed > site->length) return 0;
+    const uint64_t handler_address = sos_guest_handler((const void *)handler, "cheat hook");
+    if (!handler_address) return 0;
     Emit e = {stub, stub, stub + capacity};
     const uint8_t *back = image + site->rva + site->length;
     EMIT(&e, 0x48, 0x8d, 0x64, 0x24, 0x80); /* lea rsp, [rsp - 0x80]: the red zone stays untouched */
@@ -172,7 +175,7 @@ static size_t stub_build(uint8_t *stub, size_t capacity, const uint8_t *image, c
     }
     while (e.at && ((uintptr_t)e.at & 7)) EMIT(&e, 0xcc);
     uint8_t *slot = e.at;
-    bytes(&e, (const uint8_t *)&handler, sizeof(handler));
+    bytes(&e, (const uint8_t *)&handler_address, sizeof(handler_address));
     if (!e.at) return 0;
     int32_t distance;
     if (!rel32(skip_disp + 4, skipped, &distance)) return 0;
@@ -248,12 +251,18 @@ static int swap16(volatile void *block, const uint8_t expected[16], const uint8_
     memcpy(&old_hi, expected + 8, 8);
     memcpy(&new_lo, desired, 8);
     memcpy(&new_hi, desired + 8, 8);
+#if defined(__x86_64__) || defined(_M_X64)
     unsigned char swapped;
     __asm__ __volatile__("lock cmpxchg16b %1\n\tsete %0"
                          : "=q"(swapped), "+m"(*(volatile uint64_t(*)[2])block), "+a"(old_lo), "+d"(old_hi)
                          : "b"(new_lo), "c"(new_hi)
                          : "memory", "cc");
     return swapped;
+#else
+    const unsigned __int128 old_value = ((unsigned __int128)old_hi << 64) | old_lo;
+    const unsigned __int128 new_value = ((unsigned __int128)new_hi << 64) | new_lo;
+    return __sync_bool_compare_and_swap((volatile unsigned __int128 *)block, old_value, new_value);
+#endif
 }
 
 int sos_cheat_detour_state(const SosCheatDetour *detour) {
@@ -287,6 +296,8 @@ SosCheatWrite sos_cheat_detour_write(const SosCheatDetour *detour, int install) 
 #ifdef _WIN32
     FlushInstructionCache(GetCurrentProcess(), block, SOS_CHEAT_ATOMIC_BLOCK);
 #endif
+    /* FEX keeps translations of the old bytes until told; nothing natively. */
+    if (result == SOS_CHEAT_WRITE_DONE) sos_guest_code_changed(block, SOS_CHEAT_ATOMIC_BLOCK);
     pthread_mutex_unlock(&write_lock);
     return result;
 }

@@ -1,6 +1,7 @@
 /* Kernel event flags (sceKernel*EventFlag), adapted from gr2_pc's runtime_tlg.c. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_wait.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -154,8 +155,9 @@ static ABI int32_t ef_wait(EventFlag *ef,uint64_t pattern,uint32_t mode,uint64_t
                 thread_cancelled=1;
                 break;
             }
-            int e=timeout_us ? pthread_cond_timedwait(&ef->cond,&ef->lock,&deadline) : pthread_cond_wait(&ef->cond,&ef->lock);
+            int e=dcp_cond_wait(&ef->cond,&ef->lock,timeout_us ? &deadline : NULL,CLOCK_REALTIME,DCP_CANCELLED);
             runtime_thread_wait_end();
+            if (e==ECANCELED) { thread_cancelled=1; break; }
             if (e==ETIMEDOUT && !self.released && !self.canceled) { r=KERR_ETIMEDOUT; break; }
         }
         runtime_thread_note_wait(NULL,0);

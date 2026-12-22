@@ -491,7 +491,95 @@ def check_cheats(gate, builds, sources):
     dispatch = set(re.findall(r"&kCheatBuild_(\d+)_(\d+)", sources["src/sos_cheat_patch.c"]))
     gate.same_builds({f"{TITLE}-{a}.{b}" for a, b in dispatch}, keys, "src/sos_cheat_patch.c build table")
 
-FEATURES = [check_identity, check_contract, check_skip_intro, check_skip_dialogue, check_hermes_unlock, check_pit_unlock, check_pit_online, check_pit_stats, check_reveal_full_map, check_prompts, check_dialog, check_image_glyphs, check_exit_game, check_resolution, check_cpu_compat, check_cheats]
+def installer_ranges(sources):
+    """Per build: (writes, verified, named) of the installers tests/build_contract_tests.cpp does not lay out, and the
+    offsets the tables it does lay out name. Skip Intro rewrites whole methods, so its writes are the methods."""
+    key = re.compile(r"CUSA57767-(1\.0[01])")
+    writes, verified, named = ({v: [] for v in ("1.00", "1.01")} for _ in range(3))
+
+    def keyed(text):
+        build = None
+        for line in text.splitlines():
+            m = key.search(line)
+            build = m.group(1) if m else build
+            yield build, line
+
+    row = re.compile(r"\{0x([0-9a-f]+)u, (\d+), \d+, -?\d+, \d+, \{[^}]*\}, \{0x([0-9a-f]+)u, 0x([0-9a-f]+)u\}")
+    for feature, path in (("cheats", "src/sos_cheat_sites.h"), ("Pit Online", "src/sos_pit_online_sites.h"),
+                          ("Pit statistics", "src/sos_pit_stats_sites.h")):
+        for build, line in keyed(sources[path]):
+            for m in row.finditer(line):
+                at = int(m.group(1), 16)
+                writes[build].append((at, at + int(m.group(2)), feature))
+                verified[build].append((int(m.group(3), 16), int(m.group(4), 16), feature))
+    hook = re.compile(r"(HOOK|EPILOGUE)\((0x[0-9a-f]+), (0x[0-9a-f]+), (0x[0-9a-f]+), 0x[0-9a-f]+(?:,\s*-?\d+)?((?:,\s*0x[0-9a-f]+)*)\)")
+    for build, line in keyed(sources["src/sos_skip_dialogue_sites.h"]):
+        for m in hook.finditer(line):
+            first, last, at = (int(m.group(i), 16) for i in (2, 3, 4))
+            length = 5 if m.group(1) == "EPILOGUE" else m.group(5).count("0x")
+            writes[build].append((at, at + length, "Skip Dialogue"))
+            verified[build].append((first, last, "Skip Dialogue"))
+    lengths = {"kCoverTile": 4, "kReportAltar": 5, "kMarkerDiscovery": 5}
+    for m in re.finditer(r'\{"CUSA57767-(1\.0[01])", \d+u, \{(0x[0-9a-f]+), (0x[0-9a-f]+), [^}]*\}, \{(.*?)\}\},',
+                         sources["src/sos_reveal_full_map.c"], re.S):
+        verified[m.group(1)].append((int(m.group(2), 16), int(m.group(3), 16), "Reveal Full Map"))
+        for p in re.finditer(r"\[(\w+)\] = \{(0x[0-9a-f]+), (0x[0-9a-f]+), (0x[0-9a-f]+),", m.group(4)):
+            at = int(p.group(4), 16)
+            writes[m.group(1)].append((at, at + lengths[p.group(1)], "Reveal Full Map"))
+            verified[m.group(1)].append((int(p.group(2), 16), int(p.group(3), 16), "Reveal Full Map"))
+    for m in re.finditer(r'\{"CUSA57767-(1\.0[01])", \d+u, (0x[0-9a-f]+), (0x[0-9a-f]+), \{(.*?)\}\},',
+                         sources["src/sos_reveal_map_points_sites.h"], re.S):
+        for at in (int(m.group(2), 16), int(m.group(3), 16)):
+            writes[m.group(1)].append((at, at + 5, "map points"))
+        for p in re.finditer(r"\[(\w+)\] = \{(0x[0-9a-f]+), (0x[0-9a-f]+),", m.group(4)):
+            begin = int(p.group(2), 16)
+            verified[m.group(1)].append((begin, int(p.group(3), 16), "map points"))
+            if p.group(1) in ("kOpen", "kClose", "kAdd"):
+                writes[m.group(1)].append((begin, begin + 6, "map points"))
+    intro = sources["src/sos_skip_intro.c"]
+    for m in re.finditer(r'\{"CUSA57767-(1\.0[01])", \d+u, ' + ", ".join(["(0x[0-9a-f]+)"] * 8) + r"\}", intro):
+        coroutine, init_save, _d1, _d2, load_save, check_file, title_check, _tick = (int(m.group(i), 16) for i in range(2, 10))
+        for begin, size in ((coroutine, 0x1100), (init_save, 0x400), (load_save, 0x3430), (check_file, 0x3610), (title_check, 16)):
+            writes[m.group(1)].append((begin, begin + size, "Skip Intro"))
+    for m in re.finditer(r'\{"CUSA57767-(1\.0[01])", (0x[0-9a-f]+), 0x10\}', intro):
+        writes[m.group(1)].append((int(m.group(2), 16), int(m.group(2), 16) + 16, "Skip Intro"))
+    compat, tables, current = sources["src/cpu_compat_sites.inc"], {}, None
+    for line in compat.splitlines():
+        m = re.match(r"static const CpuCompatSite (cpu_compat_sites_\d+)\[\]", line)
+        if m:
+            current = tables.setdefault(m.group(1), [])
+        elif current is not None:
+            current += [(int(a, 16), int(n)) for a, n in re.findall(r"\{0x([0-9a-f]+), (\d+), \d, \{", line)]
+            current = None if line.startswith("};") else current
+    for build, table in re.findall(r'\{"CUSA57767-(1\.0[01])", \d+u, 0x[0-9a-f]+ull, (cpu_compat_sites_\d+), \d+\}', compat):
+        writes[build] += [(at, at + n, "CPU compatibility") for at, n in tables.get(table, [])]
+    for path in ("src/sos_hermes_unlock.c", "src/sos_pit_unlock.c", "src/sos_exit_game_sites.h", "launcher/controller_prompts_sites.h",
+                 "launcher/image_glyphs_sites.h", "launcher/prompt_dialog_sites.h", "launcher/sos_resolution_sites.h"):
+        for build, line in keyed(sources[path]):
+            for h in re.findall(r"0x([0-9a-fA-F]{6,8})(?:u|ull|ULL|U)?\b", line):
+                if 0x400000 <= int(h, 16) < 0xA100000:
+                    for b in [build] if build else ["1.00", "1.01"]:
+                        named[b].append((int(h, 16), path))
+    return writes, verified, named
+
+
+def check_installer_writes(gate, builds, sources):
+    gate.start("Installer write ranges")
+    writes, verified, named = installer_ranges(sources)
+    for version in sorted(builds):
+        w = sorted(writes.get(version, []))
+        gate.check(len({f for _b, _e, f in w}) == 8, f"CUSA57767 {version}: every uncovered installer has write ranges")
+        clashes = [f"{a[2]} 0x{a[0]:x} / {b[2]} 0x{b[0]:x}" for i, a in enumerate(w) for b in w[i + 1:]
+                   if b[0] < a[1] and a[2] != b[2]]
+        gate.check(not clashes, f"CUSA57767 {version}: two installers write the same byte: {clashes[:4]}")
+        into = [f"{f} 0x{b:x} in {vf} 0x{vb:x}" for b, e, f in w for vb, ve, vf in verified[version]
+                if vf != f and b < ve and vb < e and f != "Skip Intro"]
+        gate.check(not into, f"CUSA57767 {version}: an installer writes code another one verifies: {into[:4]}")
+        covered = [f"{f} 0x{b:x} names {path}" for b, e, f in w for v, path in named[version] if b <= v < e]
+        gate.check(not covered, f"CUSA57767 {version}: an installer writes where a laid-out feature's table points: {covered[:4]}")
+
+
+FEATURES = [check_identity, check_contract, check_skip_intro, check_skip_dialogue, check_hermes_unlock, check_pit_unlock, check_pit_online, check_pit_stats, check_reveal_full_map, check_prompts, check_dialog, check_image_glyphs, check_exit_game, check_resolution, check_cpu_compat, check_cheats, check_installer_writes]
 
 # Sources that carry build-keyed data, with the feature that owns them.
 OWNERS = {
@@ -794,6 +882,8 @@ def self_test():
     expect_failure("the resolution table of 1.01 differs", mutate=lambda s: s.update({"launcher/game_profile.cpp": re.sub(r'(\.version = "1\.01".*?\.resolution_sites = )kResolutionSites', r"\1kOtherSites", s["launcher/game_profile.cpp"], count=1, flags=re.S)}))
     expect_failure("Skip Dialogue loses its Update epilogue", mutate=lambda s: s.update({"src/sos_skip_dialogue_sites.h": re.sub(r".*\[UpdateReturn\s*\].*\n", "", s["src/sos_skip_dialogue_sites.h"])}))
     expect_failure("Skip Dialogue has a duplicate hook name", mutate=lambda s: s.update({"src/sos_skip_dialogue_sites.h": re.sub(r"\[Finish\s*\]", "[Close]", s["src/sos_skip_dialogue_sites.h"])}))
+    expect_failure("a 1.01 Pit statistics hook on a cheat site", mutate=lambda s: s.update({"src/sos_pit_stats_sites.h": s["src/sos_pit_stats_sites.h"].replace("{0x4bc7200u, 6, 6,", "{0x47836c6u, 6, 6,")}))
+    expect_failure("a 1.01 Pit statistics hook inside a cheat's verified method", mutate=lambda s: s.update({"src/sos_pit_stats_sites.h": s["src/sos_pit_stats_sites.h"].replace("{0x4bc7200u, 6, 6,", "{0x4783700u, 6, 6,")}))
     expect_failure("Skip Dialogue has an epilogue outside its method", mutate=lambda s: s.update({"src/sos_skip_dialogue_sites.h": re.sub(r"(\[UpdateReturn\s*\].*?EPILOGUE\([^,]+, [^,]+, )0x[0-9a-f]+", r"\g<1>0x1000", s["src/sos_skip_dialogue_sites.h"])}))
 
     good = _synthetic_avplayer()

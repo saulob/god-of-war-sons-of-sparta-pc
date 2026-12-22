@@ -10,10 +10,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_save_mount_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'save_mount'
 $saveDir = Join-Path $temp 'user'
 New-Item -ItemType Directory -Force -Path $saveDir | Out-Null
 $env:SOS_TEST_SAVE_DIR = $saveDir
@@ -30,7 +27,7 @@ try {
     $compat = Join-Path $root 'src\compat_win.c'
 
     $exe = Join-Path $temp 'save_mount_tests.exe'
-    & $clang @flags $test $saveSource $compat '-lbcrypt' '-pthread' '-o' $exe
+    $null = Invoke-ClangBuild $clang (@($flags) + @($test, $saveSource, $compat, '-lbcrypt', '-pthread', '-o', $exe)) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the save mount test' }
     $run = Invoke-TimedProgram $exe 120
     ($run.Text -split "`r?`n") | Where-Object { $_ -match '^\s+\[(ok|fail)\]|tests:|timed out' } | ForEach-Object { Write-Host $_ }
@@ -71,11 +68,11 @@ static ABI int32_t save_mount(const Mount1' },
         $copy = Copy-ToWorkspace $work $saveSource 'runtime_savedata.c'
         Edit-WorkspaceText $copy $mutation.Old $mutation.New
         $mutatedExe = Join-Path $work 'save_mount_tests.exe'
-        $build = { & $clang @flags '-w' $test $copy $compat '-lbcrypt' '-pthread' '-o' $mutatedExe }
+        $build = { $null = Invoke-ClangBuild $clang (@($flags) + @('-w', $test, $copy, $compat, '-lbcrypt', '-pthread', '-o', $mutatedExe)) @($work) }
         if (Test-MutationDetected $mutation.Name $build $mutatedExe) { $detected++ } else { $result = 1 }
     }
     Write-Host "save mount mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

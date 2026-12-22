@@ -34,6 +34,18 @@ extern const SosAspectRatio sos_aspect_ratios[SOS_ASPECT_COUNT];
 /* Index of the key, 0 (16:9 Original) when it is not listed. */
 int sos_aspect_index(const char *key);
 
+/* The aspect_ratio value that follows the display instead of naming a shape; it has no index in sos_aspect_ratios. */
+#define SOS_ASPECT_AUTO_KEY "auto"
+
+int sos_aspect_is_auto(const char *key);
+
+/* Index of the listed shape closest to a screen of that size, 0 (16:9) when the size is not positive. */
+int sos_aspect_closest(int width, int height);
+
+/* The shape the saved aspect_ratio `key` selects on a display of that size, taken in landscape: Automatic is the
+ * closest listed shape, 16:9 without a positive size; any other key is sos_aspect_index. */
+int sos_aspect_resolve(const char *key, int display_width, int display_height);
+
 /* What the game renders at. `neo` is the game's PS4 Pro mode, which its screen manager needs for widths above 1920;
  * `display_*` is the display the video out then reports. */
 typedef struct {
@@ -84,6 +96,16 @@ int sos_apply_render_target(unsigned char *image, uint64_t image_size, const Sos
 /* The render target the settings file asks for, among the resolutions the build allows: native when the file or a value
  * is missing, or `supported` is 0. `resolution` and `aspect` receive the choices' indices. */
 SosRenderTarget sos_render_target_from_settings(const char *settings_file, int supported, int *resolution, int *aspect);
+
+/* The same on a display of that size: Automatic resolves to the shape closest to it. */
+SosRenderTarget sos_render_target_for_display(const char *settings_file, int supported, int display_width,
+                                              int display_height, int *resolution, int *aspect);
+
+/* 1 when `supported` and the settings file saves Automatic, so the loader must measure the display first. */
+int sos_aspect_auto_from_settings(const char *settings_file, int supported);
+
+/* The settings file's Monitor, 1-based; 1 when it is missing. */
+int sos_monitor_from_settings(const char *settings_file);
 
 /* The boot splash plays a 1920 x 1080 video texture on a RawImage stretched over its canvas, which is scaled by the
  * screen height. On a target wider than 16:9 the guest reads the RawImage as a centred 1920 x 1080 instead, so the video

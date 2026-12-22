@@ -680,7 +680,7 @@ void TestReport() {
         Check(!Has(page, "credential") && !Has(page, "receipt") && !Has(Between(session, "struct ReportView", "struct SessionHooks"), "credential"),
               "the page and the view never touch the receipt");
         Check(Has(page, "if (session_.busy() || !AcceptDraft()) return;") && Has(page, "ImGui::BeginDisabled(sending);"), "the Send button is disabled and Send itself refuses while busy");
-        Check(Has(page, "const ReportCard card = CardFor(view, session_.DumpUploaded());") && !Has(page, "std::thread"), "the page draws the production card and starts no thread itself");
+        Check(Has(page, "const ReportCard card = CardFor(view, session_.DumpUploaded());") && page.find("std::thread") == page.find("std::thread([scan = scan_,") && page.find("std::thread") == page.rfind("std::thread"), "the page draws the production card; its one thread lists the log folder and never sends");
     }
 }
 

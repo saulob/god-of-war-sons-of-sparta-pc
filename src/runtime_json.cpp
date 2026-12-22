@@ -21,6 +21,7 @@
 extern "C" {
 #include "runtime.h"
 }
+#include "sos_guest_call.h"
 
 namespace {
 
@@ -157,7 +158,8 @@ const Value& NullAccess(ValueType requested, const Value* parent) {
         context = state.context;
     }
     if (callback) {
-        const Value& result = callback(requested, parent, context);
+        const Value& result = *reinterpret_cast<const Value*>(static_cast<std::uintptr_t>(SOS_GUEST_CALL_INTS(
+            callback, static_cast<std::uint64_t>(requested), SOS_GUEST_ARG(parent), SOS_GUEST_ARG(context))));
         if (result.node && (requested == TypeNull || result.node->type == requested)) return result;
     }
     return Defaults(requested);

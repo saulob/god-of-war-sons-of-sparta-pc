@@ -1,4 +1,5 @@
 #include "crash_guard.h"
+#include "cxx_exception_type.h"
 
 #include "host_module.h"
 #include "runtime_log.h"
@@ -105,6 +106,7 @@ const char *sos_crash_code_name(uint32_t code) {
     case CODE_STACK_CHECK: return "stack check failure";
     case CODE_DATATYPE_MISALIGNMENT: return "datatype misalignment";
     case 0x40000015u: return "abort";
+    case SOS_CXX_EXCEPTION_CODE: return "uncaught C++ exception";
     default: return "exception";
     }
 }
@@ -257,6 +259,11 @@ static void put_stack_code(Text *text, uintptr_t rsp) {
     if (!found) text_str(text, " none");
 }
 
+static int read_own_memory(uintptr_t address, void *out, size_t size) {
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), (const void *)address, out, size, &got) && got == size;
+}
+
 static const char *access_name(ULONG_PTR kind) { return kind == 1 ? "write" : kind == 8 ? "execute" : "read"; }
 
 static void put_fault(Text *text, const EXCEPTION_RECORD *record) {
@@ -270,6 +277,13 @@ static void put_fault(Text *text, const EXCEPTION_RECORD *record) {
         text_str(text, access_name(record->ExceptionInformation[0]));
         text_str(text, " at ");
         text_hex(text, record->ExceptionInformation[1]);
+    }
+    if (record->ExceptionCode == SOS_CXX_EXCEPTION_CODE) {
+        char type[128];
+        const int named = record->NumberParameters >= 1 &&
+                          sos_cxx_exception_type((uintptr_t)record->ExceptionInformation[0], read_own_memory, type, sizeof(type));
+        text_str(text, named ? " of type " : ", type unreadable");
+        if (named) text_str(text, type);
     }
     text_str(text, ", flags ");
     text_hex(text, record->ExceptionFlags);

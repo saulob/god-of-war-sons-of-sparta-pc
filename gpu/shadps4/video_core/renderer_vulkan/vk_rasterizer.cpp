@@ -6,9 +6,12 @@
 #include <cstdio>
 #include <xxhash.h>
 #include "dcp_amd_water_fix.h"
+#include "dcp_cpu.h"
 #include "dcp_first_ops.h"
+#include "dcp_milestone.h"
 #include "dcp_toggles.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #include "common/debug.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
@@ -23,21 +26,35 @@
 #include "video_core/renderer_vulkan/vk_depth_stencil_state.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/vk_quad_list_route.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "dcp_graphics.h"
 #include "video_core/texture_cache/forced_anisotropy.h"
 #include "dcp_settings.h"
+#include "dcp_switch.h"
 #include "dcp_threads.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_hle.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_emit.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_state.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
 
 #include <vulkan/vulkan_format_traits.hpp>
 
 namespace Vulkan {
+
+namespace {
+vk::Format NullImageFormat(AmdGpu::NumberFormat num_fmt) {
+    if (!AmdGpu::IsInteger(num_fmt)) {
+        return vk::Format::eR8G8B8A8Unorm;
+    }
+    return num_fmt == AmdGpu::NumberFormat::Sint ? vk::Format::eR32G32B32A32Sint
+                                                 : vk::Format::eR32G32B32A32Uint;
+}
+} // namespace
 
 static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     // TODO(roamic): Add support for multiple viewports and geometry shaders when ViewportIndex
@@ -67,7 +84,8 @@ void InitAmdWaterFix(const Instance& instance) {
     DcpAmdWaterFix::State().Init(vendor);
     std::printf("GPU: experimental AMD water workaround %s (vendor %#06x, %s)\n",
                 DcpAmdWaterFix::State().On() ? "on" : "off", vendor,
-                instance.IsAttachmentFeedbackLoopLayoutSupported() ? "feedback loop layout" : "General layout");
+                instance.IsAttachmentFeedbackLoopLayoutSupported() ? "feedback loop layout"
+                                                                   : "snapshot fallback");
 }
 } // namespace
 
@@ -83,6 +101,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     // Before the rasterizer is bound: Liverpool enqueues buffers only once it sees it.
     draw_prep = std::make_unique<DrawPreparation>(pipeline_cache);
     scene_targets = std::make_unique<SceneTargets>(instance, scheduler, runtime, texture_cache);
+    feedback_snapshots = std::make_unique<FeedbackSnapshots>(instance, scheduler, runtime);
     if (!EmulatorSettings.IsNullGPU()) {
         liverpool->BindRasterizer(this);
     }
@@ -91,9 +110,44 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     GpuProfiler::Init(instance, scheduler);
     InitAmdWaterFix(instance);
     water_diag.Init(instance.GetVendorID());
+    issue84_diag.Init(instance.GetVendorID());
+    if (issue84_diag.Enabled()) {
+        const auto caps = instance.GetGpuCapabilities();
+        issue84_diag.SetRoute({
+            .interpolation =
+                GpuCompat::InterpolationName(GpuCompat::ChooseInterpolation(caps).interpolation),
+            .static_pipeline_state = !instance.IsExtendedDynamicState3Supported(),
+            .dynamic_vertex_input = instance.IsVertexInputDynamicState(),
+            .feedback_loop = instance.IsAttachmentFeedbackLoopLayoutSupported(),
+            .quad_requested = QuadListRoute::Key(QuadListRoute::Requested()),
+            .quad_effective = QuadListRoute::Key(QuadListRoute::Effective(
+                QuadListRoute::Requested(), instance.IsGeometryStageSupported())),
+        });
+        const auto active = DcpIssue84Diag::FormatActive({
+            .vendor_id = instance.GetVendorID(),
+            .device_id = instance.GetDeviceID(),
+            .dynamic_vertex_input = instance.IsVertexInputDynamicState(),
+            .feedback_layout_only = instance.IsAttachmentFeedbackLoopLayoutOnlyAvailable(),
+            .provoking_per_pipeline = instance.IsProvokingVertexModePerPipelineSupported(),
+            .depth_bounds = instance.IsDepthBoundsSupported(),
+            .tessellation = instance.IsTessellationSupported(),
+            .geometry = instance.IsGeometryStageSupported(),
+            .quad_lists = QuadListRoute::Name(QuadListRoute::Effective(
+                QuadListRoute::Requested(), instance.IsGeometryStageSupported())),
+        });
+        std::printf("%s\n", active.c_str());
+    }
+    if (QuadListRoute::Requested() != QuadListRoute::Route::Tessellation) {
+        std::printf("Quad lists: %s route requested, using %s\n",
+                    QuadListRoute::Requested() == QuadListRoute::Route::Geometry ? "geometry"
+                                                                                : "triangles",
+                    QuadListRoute::Name(QuadListRoute::Effective(
+                        QuadListRoute::Requested(), instance.IsGeometryStageSupported())));
+    }
     if (DrawPipeWanted()) {
         constant_ring = std::make_unique<ConstantRing>(instance, scheduler);
-        draw_pipe = std::make_unique<DrawPipe>(&RunDrawPacket, this);
+        draw_pipe = std::make_unique<DrawPipe>(
+            &RunDrawPacket, this, DcpSwitch::OnAndroid("SOS_DRAIN_SLEEP", "debug.sos.drain_sleep"));
     }
     // dcp: this thread joins the texture binding helper before it changes image state.
     runtime.SetImageAccessHook(&JoinBindHelper, this);
@@ -831,13 +885,13 @@ void Rasterizer::PrintPipeStats() {
     }
     static auto window = std::chrono::steady_clock::now();
     static u64 last_packets = 0, last_drains = 0, last_drain_cycles = 0, last_busy = 0;
-    static u64 last_tsc = __rdtsc();
+    static u64 last_tsc = DcpCpuTicks();
     const auto now = std::chrono::steady_clock::now();
     const double seconds = std::chrono::duration<double>(now - window).count();
     if (seconds < 5.0) {
         return;
     }
-    const u64 tsc = __rdtsc();
+    const u64 tsc = DcpCpuTicks();
     const double cycles = double(tsc - last_tsc);
     const u64 busy = draw_pipe->busy_cycles.load(std::memory_order_relaxed);
     std::printf("Draw pipe: %.0f draws/s pipelined, %.0f drains/s that waited, stage A waited "
@@ -990,9 +1044,10 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
 
     PrepareRenderState(pipeline);
     const PreparedDraw* draw_prepared = bind_prepared;
+    const bool quad_triangles = pipeline->GetGraphicsKey().quad_list_triangles;
     // dcp: vertex and index buffers are resolved while the helper binds textures (their
     // commands are recorded after BeginRendering, as before).
-    draw_inputs = {pipeline, draw_prepared, index_offset, is_indexed, true, false};
+    draw_inputs = {pipeline, draw_prepared, index_offset, is_indexed && !quad_triangles, true, false};
     const bool bound = BindResources(pipeline);
     bind_prepared = nullptr; // indirect draws and dispatches bind without prepared sharps
     const bool inputs_resolved = draw_inputs.resolved;
@@ -1003,26 +1058,33 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (water_diag.Active()) {
         CaptureWaterDiagLayouts(pipeline);
     }
-    const auto state = BeginRendering(pipeline);
+    auto state = BeginRendering(pipeline);
     if (water_diag.Active()) {
         ReportWaterDiag(pipeline);
     }
 
     if (!inputs_resolved) {
         ResolveVertexBuffers(pipeline, draw_prepared);
-        if (is_indexed) {
+        if (is_indexed && !quad_triangles) {
             ResolveIndexBuffer(index_offset);
         }
     }
+    u32 num_indices = regs.num_indices;
+    bool draw_indexed = is_indexed;
+    if (quad_triangles) {
+        num_indices = ResolveQuadListTriangles(pipeline, is_indexed, index_offset);
+        draw_indexed = num_indices != 0;
+    }
     RefreshArenaBindings();
     EmitVertexBuffers();
-    if (is_indexed) {
+    if (draw_indexed) {
         EmitIndexBuffer();
     }
 
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
+    JoinOpenPass(pipeline, state);
 
     // dcp: screen-space (clip disabled) draws into scaled scene targets.
     push_data.xscale *= target_scale[0];
@@ -1033,7 +1095,19 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     pipeline->TraceUse();
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
+    const bool next_provoking_last =
+        pipeline->GetGraphicsKey().provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last;
+    if (GpuCompat::NeedsProvokingVertexPassBreak(
+            instance.IsProvokingVertexSupported(),
+            instance.IsProvokingVertexModePerPipelineSupported(),
+            has_active_provoking_last && scheduler.IsRenderingWith(state), active_provoking_last,
+            next_provoking_last)) {
+        scheduler.EndRendering();
+    }
     scheduler.BeginRendering(state);
+    NotePassImages(state);
+    has_active_provoking_last = true;
+    active_provoking_last = next_provoking_last;
 
     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
     const auto& fetch_shader = pipeline->GetFetchShader();
@@ -1041,7 +1115,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
 
     const vk::Pipeline handle = pipeline->Handle();
     const vk::Pipeline square = SquarePass(*pipeline);
-    const u32 num_indices = regs.num_indices;
+    if (issue84_diag.Enabled()) {
+        ReportIssue84Diag(pipeline, is_indexed, regs.num_indices, false);
+    }
     const u32 num_instances = regs.num_instances.NumInstances();
     const u32 first_vertex = vertex_offset;
     const u32 first_instance = instance_offset;
@@ -1051,7 +1127,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             return;
         }
         const auto draw = [&] {
-            if (is_indexed) {
+            if (draw_indexed) {
                 cmdbuf.drawIndexed(num_indices, num_instances, 0, s32(first_vertex),
                                    first_instance);
             } else {
@@ -1104,9 +1180,23 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         FrameCapture::State(text);
     }
     DebugState.IncDrawCall();
+    PixelDiag::CountDraw();
+    DCP_GPU_MILESTONE("first draw recorded");
 
     ResetBindings(false);
     scheduler.KickRecording();
+
+    if (const int rt_slot = PixelDiag::PendingGuestRtSample(); rt_slot >= 0 && state.num_color_attachments > 0) {
+        const auto sig = MakeBeginSignature(pipeline);
+        if (sig.ids[0]) {
+            const auto& rt_img = texture_cache.GetImage(sig.ids[0]);
+            begin_memo.valid = false;
+            PixelDiag::CaptureImage(instance, scheduler, DcpPixelDiag::Stage::GuestColorAttachment, rt_slot, 0.0,
+                                    rt_img.GetImage(), rt_img.GetHostFormat(),
+                                    {rt_img.info.size.width, rt_img.info.size.height}, rt_img.backing->state.layout,
+                                    rt_img.info.guest_address, sig.ids[0].index);
+        }
+    }
 }
 
 void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 stride,
@@ -1115,7 +1205,9 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     RENDERER_TRACE;
     // dcp: like direct draws, handed to the recording thread after the pipeline selection
     // (else the GPU thread waited here for a whole frame of queued draws).
-    const bool pipelined = UseDrawPipe() && FilterDrawPasses() &&
+    const bool needs_count_fallback =
+        count_address != 0 && !instance.IsDrawIndirectCountSupported();
+    const bool pipelined = !needs_count_fallback && UseDrawPipe() && FilterDrawPasses() &&
                            !DcpToggle::Disabled(DcpToggle::PipelinedIndirectDraws);
     if (!pipelined) {
         DrainDrawPipe();
@@ -1159,7 +1251,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     if (water_diag.Active()) {
         CaptureWaterDiagLayouts(pipeline);
     }
-    const auto state = BeginRendering(pipeline);
+    auto state = BeginRendering(pipeline);
     if (water_diag.Active()) {
         ReportWaterDiag(pipeline);
     }
@@ -1171,14 +1263,36 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         ResolveIndexBuffer(0, true);
     }
 
-    const u32 args_size = stride * max_count;
+    const bool use_indirect_count_ext =
+        count_address != 0 && instance.IsDrawIndirectCountSupported();
+    u32 effective_count = max_count;
+    if (count_address != 0 && !use_indirect_count_ext) {
+        // Without VK_KHR_draw_indirect_count the GPU-written count is read back first, so a stale
+        // count is never used.
+        if (buffer_cache.IsRegionGpuModified(count_address, sizeof(u32))) {
+            runtime.FlushBarriers();
+            buffer_cache.ReadMemory(count_address, sizeof(u32), false, false);
+        }
+        u32 raw_count = 0;
+        if (memory->IsValidGpuMapping(count_address, sizeof(u32))) {
+            std::memcpy(&raw_count, reinterpret_cast<const void*>(count_address), sizeof(u32));
+        }
+        effective_count = std::min(raw_count, max_count);
+    }
+    if (effective_count == 0) {
+        ResetBindings(false);
+        scheduler.KickRecording();
+        return;
+    }
+
+    const u32 args_size = stride * effective_count;
     auto [buffer, base] = buffer_cache.ObtainBuffer(indirect.args, args_size, false);
     needs_barrier |= runtime.IsBufferAccessed(buffer, base, args_size);
     bound_buffers.emplace_back(buffer, base, args_size, vk::AccessFlagBits2::eIndirectCommandRead);
 
-    const VideoCore::Buffer* count_buffer;
-    u64 count_offset;
-    if (count_address != 0) {
+    const VideoCore::Buffer* count_buffer = nullptr;
+    u64 count_offset = 0;
+    if (use_indirect_count_ext) {
         std::tie(count_buffer, count_offset) = buffer_cache.ObtainBuffer(count_address, 4, false);
         needs_barrier |= runtime.IsBufferAccessed(count_buffer, count_offset, 4);
         bound_buffers.emplace_back(count_buffer, count_offset, 4u,
@@ -1186,7 +1300,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     }
     RefreshArenaBindings();
     buffer_cache.RefreshBinding(buffer, base);
-    if (count_address != 0) {
+    if (use_indirect_count_ext) {
         buffer_cache.RefreshBinding(count_buffer, count_offset);
     }
     EmitVertexBuffers();
@@ -1197,6 +1311,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
+    JoinOpenPass(pipeline, state);
 
     // dcp: screen-space (clip disabled) draws into scaled scene targets.
     push_data.xscale *= target_scale[0];
@@ -1207,7 +1322,22 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     pipeline->TraceUse();
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
+    const bool next_provoking_last =
+        pipeline->GetGraphicsKey().provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last;
+    if (GpuCompat::NeedsProvokingVertexPassBreak(
+            instance.IsProvokingVertexSupported(),
+            instance.IsProvokingVertexModePerPipelineSupported(),
+            has_active_provoking_last && scheduler.IsRenderingWith(state), active_provoking_last,
+            next_provoking_last)) {
+        scheduler.EndRendering();
+    }
     scheduler.BeginRendering(state);
+    NotePassImages(state);
+    has_active_provoking_last = true;
+    active_provoking_last = next_provoking_last;
+    if (issue84_diag.Enabled()) {
+        ReportIssue84Diag(pipeline, is_indexed, 0, true);
+    }
 
     ASSERT(stride == (is_indexed ? sizeof(VkDrawIndexedIndirectCommand)
                                  : sizeof(VkDrawIndirectCommand)));
@@ -1215,8 +1345,9 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     const vk::Pipeline square = SquarePass(*pipeline);
     const vk::Buffer args = buffer->Handle();
     const u64 args_offset = base;
-    const vk::Buffer counts = count_address != 0 ? count_buffer->Handle() : vk::Buffer{};
-    const u64 counts_offset = count_address != 0 ? count_offset : 0;
+    const vk::Buffer counts = use_indirect_count_ext ? count_buffer->Handle() : vk::Buffer{};
+    const u64 counts_offset = use_indirect_count_ext ? count_offset : 0;
+    const bool multi_draw_indirect = instance.IsMultiDrawIndirectSupported();
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         for (const vk::Pipeline bound : {handle, square}) {
             if (!bound) {
@@ -1227,17 +1358,26 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
                 if (counts) {
                     cmdbuf.drawIndexedIndirectCount(args, args_offset, counts, counts_offset, max_count,
                                                     stride);
+                } else if (multi_draw_indirect || effective_count == 1) {
+                    cmdbuf.drawIndexedIndirect(args, args_offset, effective_count, stride);
                 } else {
-                    cmdbuf.drawIndexedIndirect(args, args_offset, max_count, stride);
+                    for (u32 i = 0; i < effective_count; ++i) {
+                        cmdbuf.drawIndexedIndirect(args, args_offset + u64(i) * stride, 1, stride);
+                    }
                 }
             } else if (counts) {
                 cmdbuf.drawIndirectCount(args, args_offset, counts, counts_offset, max_count, stride);
+            } else if (multi_draw_indirect || effective_count == 1) {
+                cmdbuf.drawIndirect(args, args_offset, effective_count, stride);
             } else {
-                cmdbuf.drawIndirect(args, args_offset, max_count, stride);
+                for (u32 i = 0; i < effective_count; ++i) {
+                    cmdbuf.drawIndirect(args, args_offset + u64(i) * stride, 1, stride);
+                }
             }
         }
     });
     DebugState.IncDrawCall();
+    PixelDiag::CountDraw();
 
     ResetBindings(false);
     scheduler.KickRecording();
@@ -1287,11 +1427,10 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
     }
     RefreshArenaBindings();
 
+    scheduler.EndRendering(DcpStats::PassEnd::Compute);
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
-
-    scheduler.EndRendering();
     mark();
     pipeline->BindResources(set_writes, push_data);
 
@@ -1352,11 +1491,10 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
     RefreshArenaBindings();
     buffer_cache.RefreshBinding(buffer, base);
 
+    scheduler.EndRendering(DcpStats::PassEnd::Compute);
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
-
-    scheduler.EndRendering();
     pipeline->BindResources(set_writes, push_data);
     pipeline->TraceUse();
 
@@ -1386,9 +1524,14 @@ void Rasterizer::Finish() {
     scheduler.Finish();
 }
 
+bool Rasterizer::PumpIdle() {
+    return pipeline_cache.PumpIdle();
+}
+
 void Rasterizer::OnSubmit() {
     DrainDrawPipe();
-    if (fault_process_pending) {
+    buffer_cache.ResolveFaults();
+    if (fault_process_pending || buffer_cache.HasDeferredFaults()) {
         fault_process_pending = false;
         buffer_cache.ProcessFaultBuffer();
     }
@@ -1422,6 +1565,7 @@ bool Rasterizer::BindHelperWanted() {
 
 bool Rasterizer::HelperEligible(const Pipeline* pipeline) const {
     if (pipeline->IsCompute() || !bind_helper.Available() || FrameCapture::Active() ||
+        instance.DeclaresViewFormats() ||
         DcpToggle::Disabled(DcpToggle::TextureBindHelper) ||
         DcpToggle::Disabled(DcpToggle::TextureBindingMemo) ||
         DcpToggle::Disabled(DcpToggle::UpdateImageFastPath)) {
@@ -1477,7 +1621,9 @@ bool Rasterizer::TexturesBindableOnHelper(const Shader::Info& stage,
             image = &texture_cache.GetImage(image_id);
         }
         if (image->binding.needs_rebind || !texture_cache.IsUpToDate(image_id) ||
-            scene_targets->Tracks(image->image_uid)) {
+            scene_targets->Tracks(image->image_uid) ||
+            (!instance.IsAttachmentFeedbackLoopLayoutSupported() && image->binding.is_target &&
+             !image->info.props.is_depth)) {
             return false;
         }
     }
@@ -1523,6 +1669,9 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
 
     pipeline_is_compute = pipeline->IsCompute();
     water_fix = DcpAmdWaterFix::State().On();
+    feedback_snapshots->BeginDraw();
+    issue84_snapshot_used = false;
+    issue84_sample_layout = 0;
     bind_generation = buffer_cache.ArenaGeneration();
     set_write_index = 0;
     set_writes.clear();
@@ -1640,17 +1789,17 @@ void Rasterizer::EmitVertexBuffers() {
     // dcp: only the used entries go into the recording chunk (the static vectors hold 32 of
     // each: ~3 KiB copied per draw).
     auto& v = vertex_binds;
-    const bool dynamic_input = instance.IsVertexInputDynamicState();
+    const auto mode = instance.GetVertexInputMode();
     const u32 num_buffers = v.num_buffers;
     scheduler.ReserveRecordData(
         v.bindings.size() * sizeof(v.bindings[0]) + v.attributes.size() * sizeof(v.attributes[0]) +
         num_buffers * (sizeof(vk::Buffer) + 3 * sizeof(vk::DeviceSize)) + 128);
-    if (dynamic_input) {
+    if (mode == VertexInputRoute::Mode::Dynamic) {
         scheduler.Record([bindings = scheduler.RecordData(std::span<const vk::VertexInputBindingDescription2EXT>{v.bindings.data(), v.bindings.size()}),
                           attributes = scheduler.RecordData(std::span<const vk::VertexInputAttributeDescription2EXT>{
                               v.attributes.data(), v.attributes.size()})](
                              vk::CommandBuffer cmdbuf) {
-            cmdbuf.setVertexInputEXT(bindings, attributes);
+            VertexInputRoute::SetLayout(cmdbuf, bindings, attributes);
         });
     }
     if (num_buffers == 0) {
@@ -1658,17 +1807,16 @@ void Rasterizer::EmitVertexBuffers() {
     }
     const auto buffers = scheduler.RecordData(std::span<const vk::Buffer>{v.host_buffers.data(), num_buffers});
     const auto offsets = scheduler.RecordData(std::span<const vk::DeviceSize>{v.host_offsets.data(), num_buffers});
-    if (dynamic_input) {
-        scheduler.Record([num_buffers, buffers, offsets](vk::CommandBuffer cmdbuf) {
-            cmdbuf.bindVertexBuffers(0, num_buffers, buffers.data(), offsets.data());
+    if (mode != VertexInputRoute::Mode::DynamicStrides) {
+        scheduler.Record([mode, buffers, offsets](vk::CommandBuffer cmdbuf) {
+            VertexInputRoute::BindStreams(cmdbuf, mode, {buffers, offsets});
         });
         return;
     }
     const auto sizes = scheduler.RecordData(std::span<const vk::DeviceSize>{v.host_sizes.data(), num_buffers});
     const auto strides = scheduler.RecordData(std::span<const vk::DeviceSize>{v.host_strides.data(), num_buffers});
-    scheduler.Record([num_buffers, buffers, offsets, sizes, strides](vk::CommandBuffer cmdbuf) {
-        cmdbuf.bindVertexBuffers2(0, num_buffers, buffers.data(), offsets.data(), sizes.data(),
-                                  strides.data());
+    scheduler.Record([mode, buffers, offsets, sizes, strides](vk::CommandBuffer cmdbuf) {
+        VertexInputRoute::BindStreams(cmdbuf, mode, {buffers, offsets, sizes, strides});
     });
 }
 
@@ -1685,7 +1833,6 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     auto& bindings = v.bindings;
     attributes.clear();
     bindings.clear();
-    VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT> divisors;
     VertexInputs<AmdGpu::Buffer> guest_buffers;
     // Inputs a draw-preparation worker read from the same registers and (verified) user data.
     const auto& fetch = pipeline->GetFetchShader();
@@ -1712,7 +1859,7 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
         bindings.assign(ready->bindings, ready->bindings + ready->count);
         guest_buffers.assign(ready->buffers, ready->buffers + ready->count);
     } else {
-        pipeline->GetVertexInputs(attributes, bindings, divisors, guest_buffers,
+        pipeline->GetVertexInputs(attributes, bindings, guest_buffers,
                                   regs.vgt_instance_step_rate_0, regs.vgt_instance_step_rate_1);
     }
 
@@ -1792,11 +1939,15 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
             host_offsets.push_back(host_buffer_info->offset + buffer.base_address -
                                    host_buffer_info->base_address);
         } else {
-            host_buffers.emplace_back(VK_NULL_HANDLE);
+            host_buffers.emplace_back(runtime.GetNullVertexBuffer());
             host_offsets.push_back(0);
         }
-        host_sizes.push_back(buffer.GetSize());
-        host_strides.push_back(buffer.GetStride());
+        const bool present = buffer.base_address != 0 && buffer.GetSize() > 0;
+        host_sizes.push_back(present ? buffer.GetSize() : (instance.IsNullDescriptorSupported() ? 0 : 4096));
+        host_strides.push_back(present ? VertexInputRoute::StreamStride(bindings[host_strides.size()],
+                                                                        buffer.GetStride(),
+                                                                        instance.IsVertexAttributeDivisorSupported())
+                                       : 0);
     }
 
     v.num_buffers = static_cast<u32>(guest_buffers.size());
@@ -1841,6 +1992,65 @@ void Rasterizer::ResolveIndexBuffer(u32 index_offset, bool is_indirect) {
     needs_barrier |= runtime.IsBufferAccessed(buffer, offset, bound_size);
     bound_buffers.emplace_back(buffer, offset, bound_size, vk::AccessFlagBits2::eIndexRead);
     index_bind = {buffer->Handle(), offset, bound_size, index_type};
+}
+
+u32 Rasterizer::ResolveQuadListTriangles(const GraphicsPipeline* pipeline, bool is_indexed,
+                                         u32 index_offset) {
+    const auto& regs = Regs();
+    const u32 count = regs.num_indices;
+    const u64 out_count = QuadListRoute::TriangleIndexCount(count);
+    if (out_count == 0) {
+        return 0;
+    }
+    if (out_count > QuadListRoute::kMaxTriangleIndices) {
+        NoteQuadListTrianglesSkip("more quads than the conversion limit");
+        return 0;
+    }
+    const bool index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
+    const void* source = nullptr;
+    if (is_indexed) {
+        const u32 index_size = index16 ? sizeof(u16) : sizeof(u32);
+        const VAddr address =
+            regs.index_base_address.Address<VAddr>() + u64(index_offset) * index_size;
+        const u64 bytes = u64(count) * index_size;
+        if (!memory->IsValidGpuMapping(address, bytes)) {
+            NoteQuadListTrianglesSkip("index buffer outside mapped GPU memory");
+            return 0;
+        }
+        // Indices the GPU wrote are read back first, as indirect draw counts are.
+        if (buffer_cache.IsRegionGpuModified(address, bytes)) {
+            runtime.FlushBarriers();
+            buffer_cache.ReadMemory(address, bytes, false, false);
+        }
+        source = reinterpret_cast<const void*>(address);
+    }
+    auto& stream = buffer_cache.GetStreamBuffer();
+    const auto [data, offset] = stream.Map(out_count * sizeof(u32), sizeof(u32));
+    if (!data) {
+        NoteQuadListTrianglesSkip("no stream buffer space for the converted indices");
+        return 0;
+    }
+    const auto& key = pipeline->GetGraphicsKey();
+    const auto order = QuadListRoute::TriangleOrder(
+        key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last, instance.IsProvokingVertexSupported());
+    auto* out = reinterpret_cast<u32*>(data);
+    const bool restart = (regs.enable_primitive_restart & 1) != 0;
+    const u32 written =
+        !source  ? QuadListRoute::EmitSequentialTriangles(order, count, out)
+        : index16 ? QuadListRoute::EmitTriangles<u16>(order, source, count, restart,
+                                                     regs.primitive_restart_index, out)
+                  : QuadListRoute::EmitTriangles<u32>(order, source, count, restart,
+                                                     regs.primitive_restart_index, out);
+    stream.Commit();
+    index_bind = {stream.Handle(), offset, u64(written) * sizeof(u32), vk::IndexType::eUint32};
+    return written;
+}
+
+void Rasterizer::NoteQuadListTrianglesSkip(const char* reason) {
+    static std::atomic<u32> notes{0};
+    if (notes.fetch_add(1, std::memory_order_relaxed) < 8) {
+        std::printf("Quad lists: triangles route skipped a draw: %s\n", reason);
+    }
 }
 
 void Rasterizer::RefreshArenaBindings() {
@@ -2080,7 +2290,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                 // Permutations compiled without enabled planes never read the buffer, so the
                 // declared binding is satisfied with a null descriptor instead of a copy.
                 if (Regs().clipper_control.user_clip_plane_enable == 0) {
-                    buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
+                    buffer_infos.emplace_back(runtime.GetNullBufferInfo(false));
                 } else {
                     auto& vk_buffer = buffer_cache.GetStreamBuffer();
                     std::array<float, AmdGpu::NUM_CLIP_PLANES * 4> planes{};
@@ -2122,7 +2332,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                                      memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize()));
             }
             if (vsharp.base_address == 0 || vsharp.GetSize() == 0) {
-                buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
+                buffer_infos.emplace_back(runtime.GetNullBufferInfo(desc.is_written));
             } else {
                 const u64 size = memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize());
                 if (size != vsharp.GetSize()) {
@@ -2138,7 +2348,19 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                                 stage.pgm_hash);
                 }
                 push_data.AddOffset(binding.buffer, adjust);
-                buffer_infos.emplace_back(buffer->Handle(), offset_aligned, size + adjust);
+                const u64 avail =
+                    buffer->SizeBytes() > offset_aligned ? buffer->SizeBytes() - offset_aligned : 0;
+                const u64 max_range = std::max<u64>(4ull, instance.GetMaxStorageBufferRange());
+                // Byte accesses fall back to dwords without 8-bit storage: keep the tail dword.
+                const u64 wanted = instance.IsStorageBuffer8BitSupported()
+                                       ? size + adjust
+                                       : Common::AlignUp(size + adjust, 4);
+                const u64 range = std::min<u64>(wanted, std::min<u64>(avail, max_range));
+                if (range == 0) {
+                    buffer_infos.emplace_back(runtime.GetNullBufferInfo(desc.is_written));
+                } else {
+                    buffer_infos.emplace_back(buffer->Handle(), offset_aligned, range);
+                }
                 bound_buffers.emplace_back(buffer, offset, size, ShaderAccess(desc.is_written));
                 if (desc.is_written) {
                     // Raw storage-buffer writes can also make an aliased cached image stale.
@@ -2246,8 +2468,17 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
 
         const auto data_fmt = tsharp.GetDataFmt();
         const auto num_fmt = tsharp.GetNumberFmt();
+        const auto make_null_desc = [&]() -> VideoCore::TextureCache::ImageDesc& {
+            auto& null_desc = image_desc_storage.emplace_back();
+            null_desc.type = image_desc.is_written ? VideoCore::TextureCache::BindingType::Storage
+                                                   : VideoCore::TextureCache::BindingType::Texture;
+            null_desc.view_info.type = tsharp.GetViewType(image_desc.is_array);
+            null_desc.view_info.is_storage = image_desc.is_written;
+            null_desc.view_info.format = NullImageFormat(num_fmt);
+            return null_desc;
+        };
         if (tsharp.Address() == 0 || data_fmt == AmdGpu::DataFormat::FormatInvalid) {
-            image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
+            image_bindings.emplace_back(VideoCore::ImageId{}, &make_null_desc());
             image_binding_entries.push_back(nullptr);
             binding_proxy_ok.push_back(false);
             image_descriptor_array_sizes.push_back(1);
@@ -2261,7 +2492,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                         "data_format={}, num_format={}",
                         tsharp.Address(), tsharp.pitch, tsharp.width, static_cast<u32>(data_fmt),
                         static_cast<u32>(num_fmt));
-            image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
+            image_bindings.emplace_back(VideoCore::ImageId{}, &make_null_desc());
             image_binding_entries.push_back(nullptr);
             binding_proxy_ok.push_back(false);
             image_descriptor_array_sizes.push_back(1);
@@ -2353,7 +2584,8 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         const auto& desc = *desc_ptr;
         bool is_storage = desc.type == VideoCore::TextureCache::BindingType::Storage;
         if (!image_id) {
-            image_infos.emplace_back(VK_NULL_HANDLE, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
+            image_infos.emplace_back(
+                runtime.GetNullImageInfo(desc.view_info.type, desc.view_info.format, is_storage));
         } else {
             if (auto& old_image = texture_cache.GetImage(image_id);
                 old_image.binding.needs_rebind) {
@@ -2387,18 +2619,38 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                     continue;
                 }
             }
-            // The image is either bound as storage in a separate descriptor or bound as render
-            // target in feedback loop. Depth images are excluded because they can't be bound as
-            // storage and feedback loop doesn't make sense for them
-            if ((binding.force_general || binding.is_target) && !image.info.props.is_depth) {
-                if (instance.IsAttachmentFeedbackLoopLayoutSupported() && image.binding.is_target) {
-                    barrier |= runtime.Transit(
-                        &image, vk::ImageLayout::eAttachmentFeedbackLoopOptimalEXT,
-                        vk::PipelineStageFlagBits2::eAllGraphics, vk::AccessFlagBits2::eShaderRead);
-                } else {
+            const auto sample_action = GpuCompat::ChooseTargetSampleAction(
+                instance.IsAttachmentFeedbackLoopLayoutSupported(), binding.is_target, is_storage,
+                binding.force_general, image.info.props.is_depth);
+            if (sample_action == GpuCompat::TargetSampleAction::SnapshotCopy) {
+                const vk::ImageView snapshot_view =
+                    feedback_snapshots->Capture(image, image_id, desc.view_info);
+                image.binding.sampled_snapshot = 1u;
+                image.usage.texture = 1u;
+                issue84_snapshot_used = true;
+                issue84_sample_layout = u32(vk::ImageLayout::eShaderReadOnlyOptimal);
+                if (FrameCapture::Active()) {
+                    FrameCapture::Sampled(image.info, false);
+                }
+                image_infos.emplace_back(VK_NULL_HANDLE, snapshot_view,
+                                         vk::ImageLayout::eShaderReadOnlyOptimal);
+                set_ok = false;
+                continue;
+            }
+            if (sample_action == GpuCompat::TargetSampleAction::FeedbackLoopLayout) {
+                barrier |= runtime.Transit(
+                    &image, vk::ImageLayout::eAttachmentFeedbackLoopOptimalEXT,
+                    vk::PipelineStageFlagBits2::eAllGraphics, vk::AccessFlagBits2::eShaderRead);
+            } else if (sample_action == GpuCompat::TargetSampleAction::StorageGeneral) {
+                if (binding.force_general || binding.is_target) {
                     barrier |= runtime.Transit(
                         &image, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eAllCommands,
                         vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
+                } else {
+                    barrier |= runtime.Transit(
+                        &image, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eAllCommands,
+                        vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
+                        desc.view_info.range);
                 }
             } else if (image.info.props.is_depth && binding.is_target &&
                        DcpAmdWaterFix::SharesDepthLayout(water_fix, true, depth_target_writes)) {
@@ -2406,19 +2658,12 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                                            vk::PipelineStageFlagBits2::eAllGraphics,
                                            vk::AccessFlagBits2::eShaderRead);
             } else {
-                if (is_storage) {
-                    barrier |= runtime.Transit(
-                        &image, vk::ImageLayout::eGeneral, vk::PipelineStageFlagBits2::eAllCommands,
-                        vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
-                        desc.view_info.range);
-                } else {
-                    const auto new_layout = image.info.props.is_depth
-                                                ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
-                                                : vk::ImageLayout::eShaderReadOnlyOptimal;
-                    barrier |= runtime.Transit(
-                        &image, new_layout, vk::PipelineStageFlagBits2::eAllCommands,
-                        vk::AccessFlagBits2::eShaderRead, desc.view_info.range);
-                }
+                const auto use = SampledUse(image);
+                barrier |= runtime.Transit(&image, use.layout, use.stages, use.access,
+                                           desc.view_info.range);
+            }
+            if (issue84_diag.Active() && binding.is_target) {
+                issue84_sample_layout = u32(image.backing->state.layout);
             }
             image.usage.storage |= is_storage;
             image.usage.texture |= !is_storage;
@@ -2588,7 +2833,10 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
     for (u32 i = 0; i < count; ++i) {
         const auto& entry = set.entries[i];
         if (!entry.id) {
-            image_infos.emplace_back(VK_NULL_HANDLE, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
+            const auto& tsharp = prepared->image_sharps[i];
+            image_infos.emplace_back(runtime.GetNullImageInfo(
+                tsharp.GetViewType(stage.images[i].is_array), NullImageFormat(tsharp.GetNumberFmt()),
+                false));
             continue;
         }
         texture_cache.MarkFound(entry.id);
@@ -2602,11 +2850,8 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
             ++proxy_samples;
             continue;
         }
-        const auto new_layout = image.info.props.is_depth
-                                    ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
-                                    : vk::ImageLayout::eShaderReadOnlyOptimal;
-        barrier |= runtime.Transit(&image, new_layout, vk::PipelineStageFlagBits2::eAllCommands,
-                                   vk::AccessFlagBits2::eShaderRead, entry.range);
+        const auto use = SampledUse(image);
+        barrier |= runtime.Transit(&image, use.layout, use.stages, use.access, entry.range);
         image_infos.emplace_back(VK_NULL_HANDLE, entry.view, image.backing->state.layout);
     }
     (void)first_image_idx;
@@ -2637,7 +2882,10 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
     if (memo_on) {
         signature = MakeBeginSignature(pipeline);
         const auto& regs = Regs();
-        bool usable = begin_memo.valid && scheduler.IsRenderingWith(begin_memo.state) &&
+        const bool same_pass =
+            scheduler.IsRenderingWith(begin_memo.state) ||
+            (scheduler.OpenPass() && begin_memo.joined_pass == scheduler.PassSerial());
+        bool usable = begin_memo.valid && same_pass &&
                       !regs.depth_render_control.depth_clear_enable &&
                       !regs.depth_render_control.stencil_clear_enable &&
                       signature == begin_memo.signature;
@@ -2672,6 +2920,65 @@ RenderState Rasterizer::BeginRendering(const GraphicsPipeline* pipeline) {
         }
     }
     return state;
+}
+
+PassMerge::ImageUse Rasterizer::SampledUse(const VideoCore::Image& image) const {
+    const bool is_depth = image.info.props.is_depth;
+    if (is_depth && instance.MergesPasses() &&
+        !(image.binding.is_target && depth_target_writes)) {
+        return PassMerge::SharedReadDepth();
+    }
+    return {is_depth ? vk::ImageLayout::eDepthStencilReadOnlyOptimal
+                     : vk::ImageLayout::eShaderReadOnlyOptimal,
+            vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eShaderRead};
+}
+
+void Rasterizer::JoinOpenPass(const GraphicsPipeline* pipeline, RenderState& state) {
+    begin_memo.joined_pass = 0;
+    const RenderState* open = scheduler.OpenPass();
+    if (!open || *open == state || !instance.IsUnusedAttachmentsSupported() ||
+        attachment_feedback_loop || push_data.scene_size != 0 ||
+        pipeline->GetGraphicsKey().num_samples != 1 ||
+        pass_images.serial != scheduler.PassSerial() ||
+        pass_images.generation != texture_cache.RegistryGeneration()) {
+        return;
+    }
+    const auto untouched = [&](u32 slot) {
+        const auto id = pass_images.ids[slot];
+        if (!id) {
+            return false;
+        }
+        const auto& image = texture_cache.GetImage(id);
+        const auto layout = slot == PassMerge::DepthSlot
+                                ? open->depth_stencil_attachment.image_layout
+                                : open->color_attachments[slot].image_layout;
+        return (!image.binding.is_bound || layout == PassMerge::SharedReadDepth().layout) &&
+               image.backing == pass_images.backings[slot] && image.backing->state.layout == layout;
+    };
+    if (PassMerge::CanJoin(*open, state, untouched)) {
+        state = *open;
+        begin_memo.joined_pass = scheduler.PassSerial();
+        DcpStats::draws_joined.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void Rasterizer::NotePassImages(const RenderState& state) {
+    if (!instance.MergesPasses() || pass_images.serial == scheduler.PassSerial()) {
+        return;
+    }
+    pass_images = {scheduler.PassSerial(), texture_cache.RegistryGeneration()};
+    const auto note = [&](u32 slot, VideoCore::ImageId id) {
+        if (id) {
+            pass_images.ids[slot] = id;
+            pass_images.backings[slot] = texture_cache.GetImage(id).backing;
+        }
+    };
+    for (u32 slot = 0; slot < state.num_color_attachments; ++slot) {
+        if (state.color_attachments[slot].image_view) {
+            note(slot, cb_descs[slot].first);
+        }
+    }
+    note(PassMerge::DepthSlot, db_desc.first);
 }
 
 void Rasterizer::CaptureWaterDiagLayouts(const GraphicsPipeline* pipeline) {
@@ -2753,6 +3060,148 @@ void Rasterizer::ReportWaterDiag(const GraphicsPipeline* pipeline) {
     }
 }
 
+void Rasterizer::FillIssue84PipelineSample(const GraphicsPipeline* pipeline,
+                                           DcpIssue84Diag::DrawInfo& info) const {
+    const auto& regs = Regs();
+    const auto& fetch = pipeline->GetFetchShader();
+    if (fetch) {
+        const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
+        info.num_vertex_attribs =
+            static_cast<u8>(std::min<std::size_t>(fetch->attributes.size(), 255));
+        for (u32 i = 0; i < info.num_vertex_attribs && i < DcpIssue84Diag::kMaxSampledAttribs;
+             ++i) {
+            const auto& attrib = fetch->attributes[i];
+            const auto buffer = attrib.GetSharp(vs_info);
+            info.vertex_attribs[i] = {
+                .data_format = static_cast<u8>(buffer.GetDataFmt()),
+                .num_format = static_cast<u8>(buffer.GetNumberFmt()),
+                .elements = attrib.num_elements,
+                .stride = static_cast<u16>(std::min<u32>(buffer.GetStride(), 0xffff)),
+            };
+        }
+    }
+    const u32 num_inputs =
+        std::min<u32>(regs.num_interp, static_cast<u32>(regs.ps_inputs.size()));
+    info.ps_inputs = static_cast<u8>(num_inputs);
+    for (u32 i = 0; i < num_inputs; ++i) {
+        if (regs.ps_inputs[i].flat_shade) {
+            ++info.ps_flat_inputs;
+        }
+    }
+    if (const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)]) {
+        info.ps_textures = static_cast<u8>(std::min<std::size_t>(ps->images.size(), 255));
+    }
+}
+
+void Rasterizer::ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_indexed,
+                                   u32 vertex_count, bool indirect) {
+    const u32 frame = DcpWaterDiag::Frame();
+    const u32 draw = issue84_diag.NextDraw(frame);
+    const auto& key = pipeline->GetGraphicsKey();
+    const auto& regs = Regs();
+    const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+
+    DcpIssue84Diag::DrawInfo info{};
+    info.frame = frame;
+    info.draw = draw;
+    info.vs_hash = pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash;
+    info.ps_hash = ps ? ps->pgm_hash : 0;
+    info.pipeline_hash = std::hash<GraphicsPipelineKey>{}(key);
+    info.prim_type = static_cast<u32>(key.prim_type);
+    info.vertex_count = vertex_count;
+    info.indexed = is_indexed;
+    info.indirect = indirect;
+    info.quad_route = static_cast<u8>(key.quad_list_triangles  ? QuadListRoute::Route::Triangles
+                                      : key.quad_list_geometry ? QuadListRoute::Route::Geometry
+                                                               : QuadListRoute::Route::Tessellation);
+    info.fixed_vertex_input = std::ranges::any_of(
+        key.vertex_buffer_formats, [](vk::Format format) { return format != vk::Format::eUndefined; });
+    info.provoking_last = key.provoking_vtx_last == AmdGpu::ProvokingVtxLast::Last;
+    info.first_use = issue84_diag.NotePipeline(info.pipeline_hash,
+                                               DcpIssue84Diag::IsTessEmulated(info.prim_type),
+                                               info.fixed_vertex_input);
+    if (info.first_use) {
+        FillIssue84PipelineSample(pipeline, info);
+        const auto depth = LiverpoolToVK::DepthFormat(key.z_format, key.stencil_format);
+        const bool depth_fallback =
+            depth != vk::Format::eUndefined &&
+            instance.GetSupportedFormat(depth, vk::FormatFeatureFlagBits2::eDepthStencilAttachment) !=
+                depth;
+        bool color_fallback = false;
+        bool color_unsupported = false;
+        for (u32 i = 0; i < key.num_color_attachments && i < AmdGpu::NUM_COLOR_BUFFERS; ++i) {
+            const auto& cb = key.color_buffers[i];
+            const auto format = LiverpoolToVK::SurfaceFormat(cb.data_format, cb.num_format);
+            const auto chosen =
+                instance.GetSupportedFormat(format, vk::FormatFeatureFlagBits2::eColorAttachment);
+            color_fallback |= chosen != format;
+            color_unsupported |=
+                !instance.IsFormatSupported(chosen, vk::FormatFeatureFlagBits2::eColorAttachment);
+        }
+        issue84_diag.NoteFormats(depth_fallback, color_fallback, color_unsupported);
+    }
+    info.num_render_targets = static_cast<u8>(key.num_color_attachments);
+    info.feedback_loop_supported = instance.IsAttachmentFeedbackLoopLayoutSupported();
+    info.snapshot_used = issue84_snapshot_used;
+    info.sample_layout = issue84_sample_layout;
+
+    for (u32 i = 0; i < key.num_color_attachments && i < AmdGpu::NUM_COLOR_BUFFERS; ++i) {
+        info.color_write_masks |= (static_cast<u32>(key.write_masks[i]) & 0xfu) << (i * 4);
+        if (key.blend_controls[i].enable) {
+            info.blend_enable_mask |= static_cast<u8>(1u << i);
+        }
+    }
+    if (key.num_color_attachments > 0) {
+        info.blend_cb0_src = static_cast<u8>(key.blend_controls[0].color_src_factor);
+        info.blend_cb0_dst = static_cast<u8>(key.blend_controls[0].color_dst_factor);
+        info.blend_cb0_op = static_cast<u8>(key.blend_controls[0].color_func);
+    }
+    const auto ds = GetEffectiveDepthStencilState(regs);
+    info.depth_stencil_bits = static_cast<u8>((ds.depth_test_enable ? 1u : 0u) |
+                                              (ds.depth_write_enable ? 2u : 0u) |
+                                              (ds.stencil_test_enable ? 4u : 0u) |
+                                              (ds.depth_bounds_enable ? 8u : 0u));
+
+    const u32 num_color = std::bit_width(key.mrt_mask);
+    for (u32 cb = 0; cb < num_color; ++cb) {
+        if (!cb_descs[cb].first) {
+            continue;
+        }
+        const auto& img = texture_cache.GetImage(cb_descs[cb].first);
+        if (img.binding.is_bound) {
+            info.target_layout = u32(img.backing->state.layout);
+            if (!img.binding.sampled_snapshot) {
+                info.hazard = DcpIssue84Diag::Hazard::Color;
+            }
+            break;
+        }
+    }
+    if (info.hazard == DcpIssue84Diag::Hazard::None && !info.snapshot_used && db_desc.first) {
+        const auto& depth_img = texture_cache.GetImage(db_desc.first);
+        if (depth_img.binding.is_bound && depth_target_writes) {
+            info.hazard = DcpIssue84Diag::Hazard::Depth;
+            info.target_layout = u32(depth_img.backing->state.layout);
+        }
+    }
+    if (info.target_layout == 0 && num_color > 0 && cb_descs[0].first) {
+        info.target_layout = u32(texture_cache.GetImage(cb_descs[0].first).backing->state.layout);
+    }
+
+    if (ps) {
+        info.interp_flat = ps->interp_summary.flat_count;
+        info.interp_smooth = ps->interp_summary.smooth_count;
+        info.interp_nopersp = ps->interp_summary.nopersp_count;
+        info.interp_centroid_or_sample = ps->interp_summary.centroid_or_sample_count;
+        info.interp_integer_fix = ps->interp_summary.integer_fix_count;
+        info.interp_flags = ps->interp_summary.flags;
+    }
+
+    issue84_diag.Observe(info, [](const char* line) {
+        std::printf("%s\n", line);
+        std::fflush(stdout);
+    });
+}
+
 RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     attachment_feedback_loop = false;
     const auto& regs = Regs();
@@ -2822,7 +3271,9 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
 
         if (reduced) {
             // The native image is resolved lazily when a shader/copy actually reads it.
-        } else if (image->binding.is_bound) {
+        } else if (GpuCompat::UsesFeedbackLoopAttachment(
+                       instance.IsAttachmentFeedbackLoopLayoutSupported(), image->binding.is_bound,
+                       image->binding.sampled_snapshot)) {
             ASSERT_MSG(!image->binding.force_general,
                        "Having image both as storage and render target is unsupported");
             runtime.FlushBarriers();
@@ -2874,7 +3325,8 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     if (auto image_id = db_desc.first; image_id) {
         auto& desc = db_desc.second;
         const auto htile_address = regs.depth_htile_data_base.GetAddress();
-        const auto& image_view = texture_cache.FindDepthTarget(image_id, desc);
+        const bool merge_passes = instance.MergesPasses();
+        const auto& image_view = texture_cache.FindDepthTarget(image_id, desc, merge_passes);
         auto& image = texture_cache.GetImage(image_id);
 
         const auto slice = image_view.info.range.base.layer;
@@ -2904,6 +3356,13 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
                                                  vk::PipelineStageFlagBits2::eLateFragmentTests,
                                              vk::AccessFlagBits2::eDepthStencilAttachmentWrite |
                                                  vk::AccessFlagBits2::eDepthStencilAttachmentRead);
+        } else if (const bool writes = depth_target_writes || is_depth_clear || is_stencil_clear;
+                   !reduced && merge_passes && !(writes && image.binding.is_bound)) {
+            const auto& now = image.backing->state;
+            const auto use = PassMerge::DepthTargetUse(has_stencil, writes, image.binding.is_bound,
+                                                       {now.layout, now.pl_stage, now.access_mask});
+            needs_barrier |=
+                runtime.Transit(&image, use.layout, use.stages, use.access, desc.view_info.range);
         } else if (!reduced) {
             needs_barrier |= runtime.Transit(&image, new_layout,
                                              vk::PipelineStageFlagBits2::eEarlyFragmentTests |
@@ -3174,7 +3633,7 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
 void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
     UpdateViewportScissorState();
     UpdateDepthStencilState();
-    UpdatePrimitiveState(is_indexed);
+    UpdatePrimitiveState(is_indexed, pipeline->GetGraphicsKey());
     UpdateRasterizationState();
     UpdateColorBlendingState(pipeline);
 
@@ -3182,6 +3641,8 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
     dynamic_state.CommitWith(instance.IsDepthBoundsSupported(),
                              instance.IsDynamicColorWriteMaskSupported(),
                              instance.IsAttachmentFeedbackLoopLayoutSupported(),
+                             instance.IsExtendedDynamicStateSupported(),
+                             instance.IsExtendedDynamicState2Supported(),
                              [&](auto&& command) { scheduler.Record(std::move(command)); });
 }
 
@@ -3224,7 +3685,8 @@ void Rasterizer::UpdateViewportScissorState() const {
     }
 
     const auto& vp_ctl = regs.viewport_control;
-    for (u32 i = 0; i < AmdGpu::NUM_VIEWPORTS; i++) {
+    const u32 max_viewports = std::max<u32>(1u, instance.GetMaxViewports());
+    for (u32 i = 0; i < AmdGpu::NUM_VIEWPORTS && viewports.size() < max_viewports; i++) {
         const auto& vp = regs.viewports[i];
         const auto& vp_d = regs.viewport_depths[i];
         if (vp.xscale == 0) {
@@ -3432,7 +3894,9 @@ void Rasterizer::UpdateDepthStencilState() const {
     }
 }
 
-void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
+void Rasterizer::UpdatePrimitiveState(const bool is_indexed, const GraphicsPipelineKey& key) const {
+    const bool quad_list_geometry = key.quad_list_geometry;
+    const bool quad_list_triangles = key.quad_list_triangles;
     const auto& regs = Regs();
     auto& dynamic_state = scheduler.GetDynamicState();
 
@@ -3444,16 +3908,20 @@ void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
                topology == vk::PrimitiveTopology::eLineListWithAdjacency ||
                topology == vk::PrimitiveTopology::eTriangleListWithAdjacency;
     };
-    const auto is_patch_list_topology = [](const AmdGpu::PrimitiveType type) {
+    const auto is_patch_list_topology = [=](const AmdGpu::PrimitiveType type) {
         // Quad and rect lists are emulated using tessellation.
         return type == AmdGpu::PrimitiveType::PatchPrimitive ||
-               type == AmdGpu::PrimitiveType::QuadList || type == AmdGpu::PrimitiveType::RectList;
+               (type == AmdGpu::PrimitiveType::QuadList && !quad_list_geometry &&
+                !quad_list_triangles) ||
+               type == AmdGpu::PrimitiveType::RectList;
     };
 
-    const auto prim_restart =
-        (regs.enable_primitive_restart & 1) != 0 &&
-        (instance.IsListRestartSupported() || !is_list_topology(regs.primitive_type)) &&
-        (instance.IsPatchListRestartSupported() || !is_patch_list_topology(regs.primitive_type));
+    // The triangles route resolves restart while converting the indices.
+    const auto prim_restart = QuadListRoute::PrimitiveRestart(
+        (regs.enable_primitive_restart & 1) != 0 && !quad_list_triangles,
+        quad_list_geometry || quad_list_triangles || is_list_topology(regs.primitive_type),
+        is_patch_list_topology(regs.primitive_type), instance.IsListRestartSupported(),
+        instance.IsPatchListRestartSupported());
     ASSERT_MSG(!is_indexed || !prim_restart || regs.primitive_restart_index == 0xFFFF ||
                    regs.primitive_restart_index == 0xFFFFFFFF,
                "Primitive restart index other than -1 is not supported yet");

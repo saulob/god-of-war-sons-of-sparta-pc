@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <string>
+#include <thread>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -36,6 +38,14 @@ constexpr Backend kEncoders[] = {
     {"libx264", AV_HWDEVICE_TYPE_NONE},
 };
 constexpr AVHWDeviceType kDecodeDevice = AV_HWDEVICE_TYPE_D3D11VA;
+#elif defined(__ANDROID__)
+// The device's MediaCodec H.264 encoder through the NDK, then x264 when no hardware encoder proves itself.
+constexpr Backend kEncoders[] = {
+    {"h264_mediacodec", AV_HWDEVICE_TYPE_NONE},
+    {"libx264", AV_HWDEVICE_TYPE_NONE},
+};
+// Not in the Android FFmpeg: the hardware attempt fails and guests decode in software, as before.
+constexpr AVHWDeviceType kDecodeDevice = AV_HWDEVICE_TYPE_VAAPI;
 #else
 constexpr Backend kEncoders[] = {
     {"h264_nvenc", AV_HWDEVICE_TYPE_NONE},
@@ -89,6 +99,13 @@ void LowLatencyOptions(AVCodecContext* context, const Backend& backend) {
         SetOption(context, "rc_mode", "CBR");
         SetOption(context, "profile", "high");
         SetOption(context, "async_depth", "1");
+    } else if (name == "h264_mediacodec") {
+        // NDK AMediaCodec (FFmpeg has no JavaVM here). VBR is the one rate mode every Android encoder must offer.
+        SetOption(context, "ndk_codec", "1");
+        SetOption(context, "bitrate_mode", "vbr");
+        SetOption(context, "operating_rate", std::to_string(context->framerate.num).c_str());
+        // FFmpeg's MediaCodec encoder ignores forced key frames; the interval (whole seconds) is the recovery point.
+        context->gop_size = context->framerate.num;
     } else if (name == "libx264") {
         // zerolatency: no lookahead, no B-frames, sliced threads that add no frame of delay.
         SetOption(context, "preset", "ultrafast");
@@ -103,6 +120,26 @@ bool HasNal(const std::vector<uint8_t>& data, int type) {
         if (data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 && (data[i + 3] & 0x1f) == type) return true;
     }
     return false;
+}
+
+// The SPS and PPS NAL units of an Annex B access unit, with their start codes.
+std::vector<uint8_t> ParameterSets(const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> sets;
+    size_t start = 0;
+    int type = -1;
+    const auto keep = [&](size_t end) {
+        if (type == 7 || type == 8) sets.insert(sets.end(), data.begin() + start, data.begin() + end);
+    };
+    for (size_t i = 0; i + 3 < data.size(); ++i) {
+        if (data[i] != 0 || data[i + 1] != 0 || data[i + 2] != 1) continue;
+        const size_t begin = i > 0 && data[i - 1] == 0 ? i - 1 : i;
+        keep(begin);
+        start = begin;
+        type = data[i + 3] & 0x1f;
+        i += 2;
+    }
+    keep(data.size());
+    return sets;
 }
 
 } // namespace
@@ -127,6 +164,8 @@ struct Encoder::Impl {
     std::string name;
     bool hardware = false;
     bool pending_key = false;
+    // How long Run waits for this frame's packet: MediaCodec output is only polled, never awaited, by FFmpeg.
+    double output_wait_ms = 0;
     std::vector<uint8_t> parameter_sets;
     std::vector<Attempt> attempts;
     int width = 0;
@@ -153,6 +192,7 @@ struct Encoder::Impl {
         name.clear();
         hardware = false;
         pending_key = false;
+        output_wait_ms = 0;
     }
 
     bool Start(const Backend& backend, std::string* why);
@@ -241,6 +281,7 @@ bool Encoder::Impl::Start(const Backend& backend, std::string* why) {
     if (context->extradata_size > 0) parameter_sets.assign(context->extradata, context->extradata + context->extradata_size);
     name = backend.name;
     hardware = !IsSoftware(backend);
+    output_wait_ms = name == "h264_mediacodec" ? 1000.0 / fps : 0.0;
     return true;
 }
 
@@ -297,8 +338,13 @@ bool Encoder::Impl::Run(const uint8_t* bgra, int stride, bool force_key, std::ve
         if (why) *why = ErrorText(result);
         return false;
     }
+    const size_t before = out.size();
     for (;;) {
         result = avcodec_receive_packet(context, packet);
+        if (result == AVERROR(EAGAIN) && out.size() == before && Millis(uploaded, Clock::now()) < output_wait_ms) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
         if (result == AVERROR(EAGAIN) || result == AVERROR_EOF) break;
         if (result < 0) {
             if (why) *why = ErrorText(result);
@@ -307,6 +353,8 @@ bool Encoder::Impl::Run(const uint8_t* bgra, int stride, bool force_key, std::ve
         EncodedPacket encoded;
         encoded.data.assign(packet->data, packet->data + packet->size);
         encoded.key = (packet->flags & AV_PKT_FLAG_KEY) != 0 || HasNal(encoded.data, 5);
+        // MediaCodec hands its SPS and PPS over once, ahead of the first frame: later key frames need them repeated.
+        if (parameter_sets.empty() && HasNal(encoded.data, 7)) parameter_sets = ParameterSets(encoded.data);
         if (encoded.key && !HasNal(encoded.data, 7) && !parameter_sets.empty()) {
             encoded.data.insert(encoded.data.begin(), parameter_sets.begin(), parameter_sets.end());
         }

@@ -11,8 +11,10 @@
 #include "log_scrubber.h"
 
 extern "C" {
+#include "cxx_exception_type.h"
 #include "runtime_log.h"
 int sos_crash_dump_path(char* out, size_t size, const char* log_path, int attempt);
+const char* sos_crash_code_name(uint32_t code);
 }
 
 #ifdef _WIN32
@@ -418,7 +420,329 @@ void TestScrubberPrivacy() {
     Check(scrubbed.find("Vulkan 1.3.280") != std::string::npos, "Vulkan version preserved");
 }
 
+// The Android log copies and the Bug Report hide the online identity token wherever a log line holds it.
+void TestScrubberIdentitySecret(const fs::path& dir) {
+    const fs::path user = dir / "identity-user";
+    fs::create_directories(user);
+    const std::string token(64, 'a');
+    Check(GatherPrivateFacts({}, user).secrets.empty() && !fs::exists(user / "sos_online_identity.ini"),
+          "no identity file: no secret, and none is created");
+    WriteFile(user / "sos_online_identity.ini", "; private\r\ntoken=" + token + "\r\n");
+    const PrivateFacts facts = GatherPrivateFacts({}, user);
+    Check(facts.secrets.size() == 1 && facts.secrets[0] == token, "the identity token is a secret");
+    const std::string scrubbed = ScrubText("[native] lobby hello " + token + " ok\n", facts);
+    Check(scrubbed.find(token) == std::string::npos && scrubbed.find("<secret>") != std::string::npos,
+          "the identity token is replaced in a log line");
+    WriteFile(user / "sos_online_identity.ini", "token=NOT-A-TOKEN\n");
+    Check(GatherPrivateFacts({}, user).secrets.empty(), "a damaged identity file adds no secret");
+}
+
 } // namespace
+
+unsigned char g_fake_memory[512];
+int ReadFakeMemory(uintptr_t address, void* out, size_t size) {
+    const uintptr_t base = reinterpret_cast<uintptr_t>(g_fake_memory);
+    if (address < base || address - base > sizeof(g_fake_memory) || size > sizeof(g_fake_memory) - (address - base)) return 0;
+    std::memcpy(out, reinterpret_cast<const void*>(address), size);
+    return 1;
+}
+
+// An uncaught C++ exception is reported with its type, and anything that is not libc++abi's layout is not.
+void TestCxxExceptionType() {
+    const uintptr_t base = reinterpret_cast<uintptr_t>(g_fake_memory), unwind = base + 0x100, type = base + 0x40, name = base + 0x80;
+    uint64_t exception_class = SOS_CXX_PRIMARY_CLASS;
+    const uintptr_t no_type = 0;
+    char text[16];
+    std::memset(g_fake_memory, 0, sizeof(g_fake_memory));
+    std::memcpy(g_fake_memory + 0x100, &exception_class, sizeof(exception_class));
+    std::memcpy(g_fake_memory + 0x100 - SOS_CXX_TYPE_BEFORE_UNWIND, &type, sizeof(type));
+    std::memcpy(g_fake_memory + 0x40 + sizeof(uintptr_t), &name, sizeof(name));
+    std::memcpy(g_fake_memory + 0x80, "St9bad_alloc", 13);
+    Check(sos_cxx_exception_type(unwind, ReadFakeMemory, text, sizeof(text)) && std::strcmp(text, "St9bad_alloc") == 0,
+          "C++ exception: std::bad_alloc is named");
+    Check(sos_cxx_exception_type(unwind, ReadFakeMemory, text, 8) && std::strcmp(text, "St9bad_") == 0,
+          "C++ exception: the name is cut to the buffer");
+    Check(!sos_cxx_exception_type(base + sizeof(g_fake_memory), ReadFakeMemory, text, sizeof(text)) && !text[0],
+          "C++ exception: unreadable memory names nothing");
+    g_fake_memory[0x83] = 0x01;
+    Check(!sos_cxx_exception_type(unwind, ReadFakeMemory, text, sizeof(text)) && !text[0], "C++ exception: a binary name is refused");
+    g_fake_memory[0x83] = 'b';
+    std::memcpy(g_fake_memory + 0x100 - SOS_CXX_TYPE_BEFORE_UNWIND, &no_type, sizeof(no_type));
+    Check(!sos_cxx_exception_type(unwind, ReadFakeMemory, text, sizeof(text)), "C++ exception: no type_info names nothing");
+    std::memcpy(g_fake_memory + 0x100 - SOS_CXX_TYPE_BEFORE_UNWIND, &type, sizeof(type));
+    exception_class |= 1; // a dependent exception (std::rethrow_exception) has another header
+    std::memcpy(g_fake_memory + 0x100, &exception_class, sizeof(exception_class));
+    Check(!sos_cxx_exception_type(unwind, ReadFakeMemory, text, sizeof(text)), "C++ exception: a dependent exception is not read");
+    Check(std::strcmp(sos_crash_code_name(SOS_CXX_EXCEPTION_CODE), "uncaught C++ exception") == 0,
+          "C++ exception: the crash line names the code");
+}
+
+std::string AndroidSession(const std::string& name, const std::string& body, const std::string& failed,
+                           const std::string& result) {
+    std::string log = "20:37:42.580 [session] game session " + name +
+                      ", build 20261215-231912-e211a28c+local, launcher log sos_android_004.log, started at 1797377862\n"
+                      "20:37:42.581 [device] Android 14 (API 34), security patch 2025-05-01\n"
+                      "20:37:42.700 [native] Runtime: Unity bootstrap entered\n" + body;
+    if (!failed.empty()) {
+        log += "20:38:16.067 [outcome] session: " + name + ", pid 32059, 33 s\n"
+               "20:38:16.067 [outcome] failed: " + failed + "\n"
+               "20:38:16.067 [outcome] result: " + result + "\n";
+    }
+    return log;
+}
+
+// Android game sessions (SessionOutcome.java's "[outcome]" lines) reach the Bug Report page.
+void TestAndroidSessions(const fs::path& dir) {
+    const fs::path logs = dir / "android_logs";
+    fs::create_directories(logs);
+    const std::time_t now = std::time(nullptr);
+    const std::string video_crash = "20:38:13.499 [native] [mov,mp4 @ 0x1] Found duplicated MOOV Atom. Skipped it\n"
+                                    "\nFATAL signal 0xb address 0x64de353000 pc 0x78aea13024\n"
+                                    "FEX guest fault: rip 0x801493bf4 (guest image+0x148bbf4, eboot.bin+0x148bbf4)\n";
+    WriteFile(logs / "sos_android_001.log", AndroidSession("sos_android_001.log", "", "no", "ended normally"));
+    WriteFile(logs / "sos_android_002.log",
+              AndroidSession("sos_android_002.log", "\nFATAL signal 0x4 address 0x8014 pc 0x8014\n", "yes",
+                             "native crash (SIGILL)"));
+    WriteFile(logs / "sos_android_003.log", AndroidSession("sos_android_003.log", "", "yes",
+                                                           "unknown (the launcher was not running when the game ended)"));
+    WriteFile(logs / "sos_android_004.log", "20:37:40.000 [session] launcher session sos_android_004.log\n");
+    WriteFile(logs / "sos_android_005.log", AndroidSession("sos_android_005.log", video_crash, "yes", "native crash (SIGSEGV)") +
+                                                "20:38:16.067 [outcome] crash thread: shadPS4:AvContr (tid 32192)\n");
+    WriteFile(logs / "sos_android_006.log", AndroidSession("sos_android_006.log", "", "no",
+                                                           "closed by the user (force stop or recent apps)"));
+    WriteFile(logs / "sos_android_007.log", AndroidSession("sos_android_007.log", "20:39:00.000 [native] still running\n", "", ""));
+    WriteFile(logs / "sos_android_008.log", AndroidSession("sos_android_008.log", "", "yes", "not responding (ANR)"));
+    WriteFile(logs / "sos_android_009.log", AndroidSession("sos_android_009.log", "", "yes", "ended by the system for low memory"));
+    WriteFile(logs / "notes.log", "not a session\n");
+    for (int i = 1; i <= 9; ++i) {
+        char name[32];
+        std::snprintf(name, sizeof(name), "sos_android_%03d.log", i);
+        SetWriteTimeOffset(logs / name, -600 + i * 10);
+    }
+    SetWriteTimeOffset(logs / "sos_android_005.log", -5);
+
+    Check(IsGameLogName("sos_android_005.log") && IsGameLogName("sons_of_sparta_005.log") &&
+              !IsGameLogName("sos_android_5.log") && !IsGameLogName("notes.log"),
+          "Android session logs are Bug Report logs");
+    Check(DumpNameOf("sos_android_005.log").empty(), "an Android log never pairs with a desktop dump");
+
+    const std::vector<GameLog> found = FindGameLogs(logs, logs / "sos_android_004.log", 10, now);
+    const auto find = [&](const std::string& name) -> const GameLog* {
+        for (const GameLog& log : found) if (log.name == name) return &log;
+        return nullptr;
+    };
+    Check(found.size() == 9, "every Android session is listed, the running launcher log too (" + std::to_string(found.size()) + ")");
+    const GameLog* segv = find("sos_android_005.log");
+    const GameLog* sigill = find("sos_android_002.log");
+    const GameLog* lost = find("sos_android_003.log");
+    const GameLog* normal = find("sos_android_001.log");
+    const GameLog* user = find("sos_android_006.log");
+    const GameLog* partial = find("sos_android_007.log");
+    const GameLog* anr = find("sos_android_008.log");
+    const GameLog* low_memory = find("sos_android_009.log");
+    Check(segv && segv->failed && segv->outcome == "native crash (SIGSEGV)" && segv->Crashed(),
+          "a SIGSEGV during a video is a crash with its outcome");
+    Check(sigill && sigill->failed && sigill->outcome == "native crash (SIGILL)" && sigill->Crashed(),
+          "a SIGILL before the first frame is a crash");
+    Check(lost && lost->failed && !lost->Crashed(), "a death with no result recovered after a launcher restart is failed");
+    Check(normal && !normal->failed && !normal->Crashed(), "a normal exit asks for no report");
+    Check(user && !user->failed && user->outcome.starts_with("closed by the user"), "closing the game is not a failure");
+    Check(partial && !partial->failed && partial->outcome.empty(), "a session without its end yet is not flagged");
+    Check(anr && anr->failed && !anr->Crashed() && low_memory && low_memory->failed && !low_memory->Crashed(),
+          "an ANR and a system kill are failures, told apart from crashes");
+    const size_t chosen = DefaultGameLog(found);
+    Check(chosen < found.size() && found[chosen].name == "sos_android_005.log",
+          "the newest failed session is the report's default log");
+
+    const SessionEnd none = ReadSessionEnd("20:00:00.000 [native] no end\n");
+    const SessionEnd twice = ReadSessionEnd(" [outcome] failed: no\n [outcome] result: ended normally\n"
+                                            " [outcome] failed: yes\r\n [outcome] result: native crash (SIGSEGV)\r\n");
+    Check(!none.recorded && twice.recorded && twice.failed && twice.result == "native crash (SIGSEGV)",
+          "the last outcome block decides, CRLF too");
+
+    if (segv) {
+        const auto package = BuildBugReportPackage("The game closed while the intro video played.", *segv, SampleFacts(),
+                                                   PrivateFacts{}, true, now);
+        Check(package.has_value(), "a report builds from the Android crash session");
+        if (package) {
+            const std::string& text = package->Value("log_text");
+            Check(package->Value("crash_detected") == "yes", "the Android report says a crash was detected");
+            Check(text.find("eboot.bin+0x148bbf4") != std::string::npos && text.find("shadPS4:AvContr") != std::string::npos &&
+                      text.find("[outcome] result: native crash (SIGSEGV)") != std::string::npos,
+                  "the report keeps the signal, thread, module and RVA");
+            Check(!package->crash_dump.has_value(), "no desktop dump is attached to an Android report");
+        }
+    }
+
+    std::string big = "20:37:42.580 [session] game session sos_android_010.log, build x\n"
+                      "20:37:42.581 [device] device: motorola motorola edge 30\n"
+                      "20:37:43.000 [native] performance hints: automatic, enabled=1 available=1 android_api=34 preferred_rate_ns=-1\n";
+    while (big.size() < 120 * 1024) big += "20:37:50.000 [native] filler line for a long session\n";
+    big += "AvPlayer stats: h264 software 1920x1080 30.00 fps | 5.0 s: decoded 29.8/s, shown 29.6/s\n";
+    big += "20:37:54.000 [native] android_performance_hints: enabled=1 available=1 support=no active=0 errors=0\n";
+    big += "Performance timeline: GPU ready 1.1; video 1 started 16.8\n";
+    for (int window = 1; window <= 9; ++window) big += "Performance: last 30 s: window " + std::to_string(window) + "\n";
+    while (big.size() < 300 * 1024) big += "20:37:55.000 [native] filler line for a long session\n";
+    big += "\nFATAL signal 0xb address 0x1 pc 0x2\n20:38:16.067 [outcome] failed: yes\n20:38:16.067 [outcome] result: native crash (SIGSEGV)\n";
+    WriteFile(logs / "sos_android_010.log", big);
+    for (const GameLog& log : FindGameLogs(logs, {}, 10, now)) {
+        if (log.name != "sos_android_010.log") continue;
+        const auto package = BuildBugReportPackage("Long session crashed at the end.", log, SampleFacts(), PrivateFacts{}, false, now);
+        Check(package && package->Value("log_text").find("[device] device: motorola") != std::string::npos &&
+                  package->Value("log_text").find("[outcome] result: native crash") != std::string::npos &&
+                  package->Value("log_text").find("AvPlayer stats: h264 software 1920x1080") != std::string::npos &&
+                  package->Value("log_text").find("performance hints: automatic, enabled=1") != std::string::npos &&
+                  package->Value("log_text").find("android_performance_hints: enabled=1 available=1 support=no") != std::string::npos &&
+                  package->Value("log_text").size() <= kMostLogBytes,
+              "a clipped Android log keeps its session facts, its latest video and performance hint lines and its end");
+        const std::string text = package ? package->Value("log_text") : "";
+        const size_t fourth = text.find("Performance: last 30 s: window 4\n"), ninth = text.find("Performance: last 30 s: window 9\n");
+        Check(fourth != std::string::npos && ninth != std::string::npos && fourth < ninth &&
+                  text.find("Performance: last 30 s: window 3\n") == std::string::npos &&
+                  text.find("Performance timeline: GPU ready 1.1; video 1 started 16.8\n") != std::string::npos,
+              "it also keeps the startup times and the newest six performance windows, oldest first");
+    }
+}
+
+bool Has(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+
+// The report of a long desktop session kept only its end, without the GPU, driver and Vulkan profile it ran on.
+void TestDesktopSessionFacts(const fs::path& dir) {
+    const fs::path logs = dir / "desktop_facts";
+    fs::create_directories(logs);
+    const std::time_t now = std::time(nullptr);
+    const std::string build = "[build]\nProject: sons_of_sparta\nBuild: not a fact of the game session\n";
+    const std::string run =
+        "\n[run] 2026-12-10T10:37:28\nBuild: God of War: Sons of Sparta (USA) 1.01\n"
+        "Settings: God of War: Sons of Sparta PC v" SOS_PORT_VERSION ", Windows x64, game build CUSA57767 1.01 USA\n"
+        "Settings: Online play on, online name SomePlayer, lobby listing on\nCPU: Example 8-Core Processor\n"
+        "Display: render resolution 2560x1440 (1440p), aspect ratio 16:9 Original\nRenderer: selected vulkan, active Vulkan\n"
+        "Stage: module registration started +11408 ms\nGPU: selected Example GPU 8GB\n"
+        "GPU: Vulkan device Example GPU 8GB (Example 1.2.3, Vulkan 1.3.280)\n"
+        "GPU: Vulkan compatibility: profile=vulkan13 requested=auto\n"
+        "GPU: vertex input static (Qualcomm Adreno X2-45 Windows driver), device 0x5143:0x1, driver id 8 version 0x1\n"
+        "Issue84 diag: active vendor=0x5143 device=0x1 vertex_input=static\n"
+        "Issue84 diag [tess-rect-quad] f=200 d=3 topo=QuadList\n"
+        "Issue84 summary f=300 draws=9000 fixed_vertex_input_draws=8990\nIssue84 summary f=1200 draws=36000\n"
+        "Pipeline creation: failure 1 (game, retried with the warm-up paused): pipeline 0x1: ErrorUnknown\n"
+        "GPU [Render.Vulkan] <Warning> vk_instance.cpp:480 operator(): Extension VK_AMD_gcn_shader unavailable.\n"
+        "GPU: Vulkan device extensions: VK_KHR_swapchain, VK_KHR_push_descriptor\n"
+        "Swapchain: images requested 3, got 3 (surface min 2, max 8), Fifo, default count, extent 1920x1080\n";
+    const std::string end = "GPU device lost: first submission\nSTOP: GPU library assertion failed (see GPU log above)\n";
+
+    const std::string facts = SessionFacts(run);
+    Check(Has(facts, "Build: God of War") && Has(facts, "PC v" SOS_PORT_VERSION ", Windows x64") && Has(facts, "CPU: Example") &&
+              Has(facts, "Renderer: selected vulkan") && Has(facts, "Display: render resolution 2560x1440") &&
+              Has(facts, "GPU: Vulkan device Example GPU 8GB (Example 1.2.3") && Has(facts, "profile=vulkan13") &&
+              Has(facts, "Swapchain: images requested 3"),
+          "a desktop session's facts name its build, hardware, driver and display");
+    Check(Has(facts, "GPU: vertex input static (Qualcomm") && Has(facts, "Issue84 diag: active vendor=0x5143") &&
+              Has(facts, "fixed_vertex_input_draws=8990") && Has(facts, "Pipeline creation: failure 1 "),
+          "the vertex input route, its first counters and a pipeline failure are facts");
+    Check(!Has(facts, "device extensions") && !Has(facts, "<Warning>") && !Has(facts, "[tess-rect-quad]") &&
+              !Has(facts, "f=1200") && !Has(facts, "SomePlayer") && !Has(facts, "Stage: "),
+          "events, extension lists and the online name are not");
+
+    std::string text = build + run;
+    for (int i = 0; text.size() < 300 * 1024; ++i) text += "Runtime: filler line " + std::to_string(i) + "\n";
+    WriteFile(logs / "sons_of_sparta_078.log", text + end);
+    WriteFile(logs / "sons_of_sparta_079.log", build + run + end);
+    const std::vector<GameLog> found = FindGameLogs(logs, {}, 10, now);
+    Check(found.size() == 2, "both desktop logs are listed");
+    for (const GameLog& log : found) {
+        const auto package = BuildBugReportPackage("The game closed during play.", log, SampleFacts(), PrivateFacts{}, false, now);
+        Check(package.has_value(), "a report builds from " + log.name);
+        if (!package) continue;
+        const std::string& sent = package->Value("log_text");
+        if (log.name == "sons_of_sparta_078.log") {
+            Check(sent.size() <= kMostLogBytes && sent.starts_with("== session facts from the start of the log ==\nBuild: God of War") &&
+                      Has(sent, "GPU: Vulkan device Example GPU 8GB") && Has(sent, "== end of the log ==\n") &&
+                      Has(sent, "STOP: GPU library assertion failed"),
+                  "a clipped desktop log keeps its session facts and its end");
+        } else {
+            Check(!Has(sent, "== session facts") && Has(sent, "GPU: Vulkan device extensions: "),
+                  "a log that fits is sent whole, without a facts block");
+        }
+    }
+}
+
+void AppendFile(const fs::path& path, const std::string& content) {
+    std::ofstream out(path, std::ios::binary | std::ios::app);
+    out << content;
+}
+
+// The Bug Report page left open while sessions end: what it lists after each change of the log folder.
+void TestLogWatch(const fs::path& dir) {
+    const fs::path logs = dir / "watch_logs";
+    fs::create_directories(logs);
+    const std::time_t now = std::time(nullptr);
+    const fs::path launcher = logs / "sos_android_020.log";
+    WriteFile(launcher, "20:37:40.000 [session] launcher session sos_android_020.log\n");
+    WriteFile(logs / "sos_android_021.log", AndroidSession("sos_android_021.log", "", "no", "ended normally"));
+    SetWriteTimeOffset(logs / "sos_android_021.log", -300);
+    const fs::path running = logs / "sos_android_022.log";
+    WriteFile(running, AndroidSession("sos_android_022.log", "20:39:00.000 [native] video playing\n", "", ""));
+    SetWriteTimeOffset(running, -60);
+
+    const LogFolderStamp opened = StampLogFolder(logs, launcher);
+    std::vector<GameLog> shown = FindGameLogs(logs, launcher, 10, now);
+    size_t selected = DefaultGameLog(shown);
+    Check(opened.size() == 2 && selected < shown.size() && shown[selected].name == "sos_android_022.log",
+          "watch: the launcher's own log is not stamped; the newest game session is the default");
+
+    AppendFile(launcher, "20:40:00.000 [launcher] page drawn\n");
+    Check(StampLogFolder(logs, launcher) == opened, "watch: the running launcher log changing does not read the logs again");
+
+    // The game dies before its first frame; the launcher appends the outcome after the page is already open.
+    AppendFile(running, "\nFATAL signal 0x4 address 0x8014 pc 0x8014\n20:41:00.000 [outcome] failed: yes\n"
+                        "20:41:00.000 [outcome] result: native crash (SIGILL)\n");
+    SetWriteTimeOffset(running, -30);
+    const LogFolderStamp ended = StampLogFolder(logs, launcher);
+    Check(ended != opened, "watch: an outcome added to a session log changes the folder stamp");
+    std::vector<GameLog> after = FindGameLogs(logs, launcher, 10, now);
+    Check(HasNewFailedSession(shown, after), "watch: the session that just failed is new to the page");
+    size_t reselected = ReselectGameLog(shown, selected, false, after);
+    Check(reselected < after.size() && after[reselected].name == "sos_android_022.log" && after[reselected].failed &&
+              after[reselected].outcome == "native crash (SIGILL)",
+          "watch: without a choice of the player the failed session is selected, with its outcome");
+    Check(!HasNewFailedSession(after, FindGameLogs(logs, launcher, 10, now)), "watch: the same failure is not new twice");
+
+    // The player picked the normal session; a second crash must not take that choice away.
+    shown = after;
+    selected = 0;
+    for (size_t i = 0; i < shown.size(); ++i) if (shown[i].name == "sos_android_021.log") selected = i;
+    WriteFile(logs / "sos_android_023.log", AndroidSession("sos_android_023.log", "", "yes", "native crash (SIGSEGV)"));
+    SetWriteTimeOffset(logs / "sos_android_023.log", -10);
+    Check(StampLogFolder(logs, launcher) != ended, "watch: a new session log changes the folder stamp");
+    after = FindGameLogs(logs, launcher, 10, now);
+    reselected = ReselectGameLog(shown, selected, true, after);
+    Check(HasNewFailedSession(shown, after) && reselected < after.size() && after[reselected].name == "sos_android_021.log",
+          "watch: a second crash is noticed and the player's own choice stays selected");
+    Check(after[ReselectGameLog(shown, selected, false, after)].name == "sos_android_023.log",
+          "watch: consecutive crashes: the newest failed session is the default");
+    Check(after.size() == 4, "watch: every session is listed once (" + std::to_string(after.size()) + ")");
+
+    // The chosen log is gone: back to the default.
+    shown = after;
+    fs::remove(logs / "sos_android_021.log");
+    after = FindGameLogs(logs, launcher, 10, now);
+    reselected = ReselectGameLog(shown, reselected, true, after);
+    Check(reselected < after.size() && after[reselected].name == "sos_android_023.log",
+          "watch: a chosen log that disappeared falls back to the default");
+
+    // A normal exit and a close by the user ask for no report.
+    shown = after;
+    WriteFile(logs / "sos_android_024.log", AndroidSession("sos_android_024.log", "", "no", "ended normally"));
+    WriteFile(logs / "sos_android_025.log", AndroidSession("sos_android_025.log", "", "no",
+                                                           "closed by the user (force stop or recent apps)"));
+    after = FindGameLogs(logs, launcher, 10, now);
+    Check(!HasNewFailedSession(shown, after), "watch: a normal exit or a close by the user is not a new failure");
+
+    // A desktop crash: the dump that appears beside the log is noticed too.
+    const LogFolderStamp before_dump = StampLogFolder(logs, launcher);
+    WriteMinidump(logs / "sons_of_sparta_007.dmp", 4096);
+    Check(StampLogFolder(logs, launcher) != before_dump, "watch: a crash dump written after the log changes the stamp");
+}
 
 int main() {
     const fs::path temp = fs::temp_directory_path() / ("sos_crash_dump_tests_" + std::to_string(std::time(nullptr)));
@@ -430,6 +754,11 @@ int main() {
     TestDeviceLostDiagnostics();
     TestGpuTraceSummary(temp);
     TestScrubberPrivacy();
+    TestScrubberIdentitySecret(temp);
+    TestCxxExceptionType();
+    TestAndroidSessions(temp);
+    TestDesktopSessionFacts(temp);
+    TestLogWatch(temp);
     std::error_code ec;
     fs::remove_all(temp, ec);
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

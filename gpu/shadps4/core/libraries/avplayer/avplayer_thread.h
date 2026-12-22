@@ -10,8 +10,23 @@
 #include <utility>
 
 extern "C" void runtime_thread_attach_host(const char* name);
+extern "C" void runtime_thread_detach_host(void);
 
 namespace Libraries::AvPlayer {
+
+// Released on the worker itself after its body returns, whatever way it ends: the guest TLS and guest CPU state of a
+// worker would otherwise outlive it.
+class HostAttachment {
+public:
+    explicit HostAttachment(const char* name) {
+        runtime_thread_attach_host(name);
+    }
+    ~HostAttachment() {
+        runtime_thread_detach_host();
+    }
+    HostAttachment(const HostAttachment&) = delete;
+    HostAttachment& operator=(const HostAttachment&) = delete;
+};
 
 // The player's worker threads call the game's event, memory and file callbacks, so each one gets a guest TCB first.
 class GuestThread {
@@ -26,7 +41,7 @@ public:
         std::lock_guard lock(mutex);
         released = false;
         thread = std::jthread([func = std::move(func)](std::stop_token stop) {
-            runtime_thread_attach_host("AvPlayer");
+            HostAttachment attachment("AvPlayer");
             func(stop);
         });
         stop_source = thread.get_stop_source();

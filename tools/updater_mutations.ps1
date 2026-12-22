@@ -111,6 +111,16 @@ $UpdaterMutations = @(
         @{ Old = 'kWindowsPackageSuffix = "-windows-x64.zip"'; New = 'kWindowsPackageSuffix = "-win64.zip"' }) },
     @{ Name = 'the temporary folder is swept while the controller is created'; File = $ctl; Test = 'network'; Edits = @(
         @{ Old = 'UpdateController::UpdateController(UpdateConfig config) : config_(std::move(config)) {'; New = 'UpdateController::UpdateController(UpdateConfig config) : config_(std::move(config)) { StaleWorkspaceSweep sweep(config_, task_);' }) },
+    @{ Name = 'a cloud folder counts as a link'; File = 'launcher\updater\update_paths.cpp'; Test = 'unit'; Edits = @(
+        @{ Old = 'return IsReparseTagNameSurrogate(data.dwReserved0);'; New = 'return true;' }) },
+    @{ Name = 'a workspace held for a moment is given up at once'; File = 'launcher\updater\update_paths.cpp'; Test = 'unit'; Edits = @(
+        @{ Old = 'constexpr int kRetries = 20;'; New = 'constexpr int kRetries = 0;' }) },
+    @{ Name = 'the workspace is kept when the launcher closes'; File = $ctl; Test = 'network'; Edits = @(
+        @{ Old = 'if (enabled && !path.empty()) {'; New = 'if (false) {' }) },
+    @{ Name = 'the workspace is handed over before the helper runs'; File = $ctl; Test = 'network'; Edits = @(
+        @{ Old = 'if (!WriteUpdateJob(job_file, job, error)) {'; New = 'cleanup_.enabled = false; if (!WriteUpdateJob(job_file, job, error)) {' }) },
+    @{ Name = 'a failed download keeps its workspace'; File = $ctl; Test = 'network'; Edits = @(
+        @{ Old = 'if (!workspace_.empty() && !RemoveUpdateFolder(workspace_)) {'; New = 'if (false) {' }) },
     @{ Name = 'the AppImage check uses another name'; File = 'launcher\updater\update_paths.cpp'; Test = 'unit'; Edits = @(
         @{ Old = 'constexpr std::string_view kSuffix = sos::kLinuxPackageSuffix;'; New = 'constexpr std::string_view kSuffix = "-x86.AppImage";' }) }
 )

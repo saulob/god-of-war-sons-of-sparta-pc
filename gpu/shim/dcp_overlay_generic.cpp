@@ -19,8 +19,10 @@
 
 #include <SDL3/SDL.h>
 #include "dcp_overlay_box.h"
+#include "dcp_present.h"
 #include "dcp_startup_overlay.h"
 #include "dcp_settings.h"
+#include "dcp_stream_codec.h"
 #include "dcp_trophy_overlay.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -40,8 +42,12 @@ extern "C" void runtime_pad_suppress(uint32_t buttons, unsigned milliseconds);
 #include "dcp_renderer.h"
 #include "imgui_impl_gles3.h"
 #endif
+#include "video_core/renderer_vulkan/vk_compat_device.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#ifdef __ANDROID__
+#include "android_locale.h"
+#endif
 
 namespace DcpOverlay {
 
@@ -125,12 +131,25 @@ struct Panel {
     float size;
 };
 
+// The screen's safe area (cutout and rounded corners), in pixels of a view of safe_view's size.
+std::mutex safe_mutex;
+DcpOverlayBox::Insets safe_insets{};
+ImVec2 safe_view{};
+
 Panel PlacePanel(const char* text, int corner, const Panel* after = nullptr) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float size = ImGui::GetFontSize() * DcpSettings::Get().overlay_scale / 100.0f;
+    const float size =
+        ImGui::GetFontSize() * DcpSettings::Get().overlay_scale / 100.0f * DcpOverlayBox::kSizing.panel_scale;
     const ImVec2 text_size = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
-    const DcpOverlayBox::Rect work{viewport->WorkPos.x, viewport->WorkPos.y, viewport->WorkPos.x + viewport->WorkSize.x,
-                                   viewport->WorkPos.y + viewport->WorkSize.y};
+    DcpOverlayBox::Insets insets;
+    {
+        std::scoped_lock lock{safe_mutex};
+        insets = DcpOverlayBox::ScaleInsets(safe_insets, safe_view.x, safe_view.y, viewport->Size.x, viewport->Size.y);
+    }
+    const DcpOverlayBox::Rect work = DcpOverlayBox::Inset(
+        {viewport->WorkPos.x, viewport->WorkPos.y, viewport->WorkPos.x + viewport->WorkSize.x,
+         viewport->WorkPos.y + viewport->WorkSize.y},
+        insets, size * DcpOverlayBox::kSizing.corner_margin);
     return {after ? DcpOverlayBox::StackAfter(after->box, corner, text_size.x, text_size.y, size, work)
                   : DcpOverlayBox::Place(corner, text_size.x, text_size.y, size, work), size};
 }
@@ -172,14 +191,14 @@ void LoadingScreen() {
                      ImGuiWindowFlags_NoFocusOnAppearing);
     const u32 done = loading_done, total = loading_total;
     ImGui::SetWindowFontScale(1.6f);
-    ImGui::TextUnformatted(total ? "Loading shader cache..." : "Preparing graphics...");
+    ImGui::TextUnformatted(sos::Tr(total ? "Loading shader cache..." : "Preparing graphics..."));
     ImGui::SetWindowFontScale(1.0f);
     if (total) {
         char count[64];
         std::snprintf(count, sizeof(count), "%u / %u (%u%%)", done, total, u32(u64(done) * 100 / total));
         ImGui::ProgressBar(float(done) / float(total), ImVec2(-1.0f, 0.0f), count);
     }
-    ImGui::TextDisabled("The first start after an update takes longer.");
+    ImGui::TextDisabled("%s", sos::Tr("The first start after an update takes longer."));
     ImGui::End();
 }
 
@@ -193,7 +212,7 @@ void BackgroundLoading() {
     ImGui::Begin("##background_loading", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
                      ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
-    ImGui::TextDisabled("Loading shader cache %u%%", u32(u64(done) * 100 / total));
+    ImGui::TextDisabled(sos::Tr("Loading shader cache %u%%"), u32(u64(done) * 100 / total));
     ImGui::End();
 }
 
@@ -390,8 +409,9 @@ void CheatMenu() {
     const float width = em * 20.0f;
     const float right = io.DisplaySize.x - margin;
     const bool fps_shown = DcpSettings::Get().show_fps && frame_ms_avg > 0.0f;
-    const float top = sos::cheats::MenuTop(margin, fps_shown, fps_shown ? FpsBox() : sos::cheats::Box{},
-                                           right - width, right, io.DisplaySize.y);
+    const float top = std::max(sos::cheats::MenuTop(margin, fps_shown, fps_shown ? FpsBox() : sos::cheats::Box{},
+                                                    right - width, right, io.DisplaySize.y),
+                               io.DisplaySize.y * DcpOverlayBox::kSizing.menu_top);
     ImGui::SetNextWindowPos(ImVec2(right, top), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
     ImGui::SetNextWindowSize(ImVec2(width, 0.0f), ImGuiCond_Always);
     ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, std::max(io.DisplaySize.y - top - margin, em)));
@@ -771,6 +791,11 @@ menu::Frame GatherInput() {
 
 void TryInvite(const sos::online::Snapshot& snapshot, const sos::online::Friend& friend_entry) {
     if (!FriendActionable(snapshot, friend_entry)) return;
+    // Hosting streams the host's game; a build without a video encoder (the Android package) can only join.
+    if (DcpStreamCodec::EncoderCandidates().empty()) {
+        online_error = sos::Tr("This build cannot host: it has no video encoder. Join a friend's session instead.");
+        return;
+    }
     online_outcome_seen = snapshot.invite_outcome.generation;
     if (runtime_online_invite(friend_entry.player.c_str())) {
         online_inviting = friend_entry.player;
@@ -815,7 +840,7 @@ Modal BuildModal(const sos::online::Snapshot& snapshot, const std::vector<sos::o
     case OnlineDialog::Incoming: {
         const sos::online::Invite* invite = FindInvite(snapshot, incoming_id);
         modal.title = sos::Tr("PIT INVITATION");
-        modal.subtitle = (invite ? invite->host_name : std::string()) + sos::Tr(" invited you to The Pit");
+        modal.subtitle = sos::TrValue((invite ? invite->host_name : std::string()) + " invited you to The Pit");
         if (runtime_online_local_game_in_progress()) {
             modal.notes.push_back(sos::Tr("Accepting returns your game to the title screen."));
             modal.warning = sos::Tr("Unsaved progress will be lost.");
@@ -841,11 +866,11 @@ Modal BuildModal(const sos::online::Snapshot& snapshot, const std::vector<sos::o
     case OnlineDialog::Session: {
         modal.title = sos::Tr("ONLINE SESSION");
         if (session_confirm_leave) {
-            modal.subtitle = sos::Tr("Disconnect from ") + HostName(snapshot) + sos::Tr("'s game?");
+            modal.subtitle = sos::TrValue("Disconnect from " + HostName(snapshot) + "'s game?");
             modal.rows = {{sos::Tr("Disconnect"), "", true}, {sos::Tr("Cancel"), "", true}};
             modal.hints = menu::FooterHints(device, sos::Tr("Choose"), sos::Tr("Cancel"));
         } else {
-            modal.subtitle = sos::Tr("Playing in ") + HostName(snapshot) + sos::Tr("'s game");
+            modal.subtitle = sos::TrValue("Playing in " + HostName(snapshot) + "'s game");
             modal.rows = {{sos::Tr("Continue Playing"), "", true}, {sos::Tr("Disconnect"), "", true}};
             modal.hints = menu::FooterHints(device, sos::Tr("Choose"), sos::Tr("Back"));
         }
@@ -931,7 +956,7 @@ void OnlinePopup(const sos::online::Snapshot& snapshot) {
             return;
         }
         if (snapshot.invite_outcome.generation != online_outcome_seen) {
-            online_error = FriendName(snapshot, online_inviting) + sos::Tr(" cannot be invited");
+            online_error = sos::TrValue(FriendName(snapshot, online_inviting) + " cannot be invited");
             online_inviting.clear();
         }
     }
@@ -1007,7 +1032,7 @@ void OpenWantedDialog(SosOnlineGuestPhase phase) {
 void OnlineBanners() {
     std::string text;
     if (!online_open && GuestReadyShown() && sos_pit_online_state() == SOS_PIT_SELECTING) {
-        text = guest_ready_name + sos::Tr(" connected. Select Two Challengers to begin");
+        text = sos::TrValue(guest_ready_name + " connected. Select Two Challengers to begin");
     } else if (!online_open && runtime_online_can_invite()) {
         text = menu::InviteHintText(InviteGlyph(), KeyLabel(DcpSettings::Get().online_menu_key));
     }
@@ -1112,7 +1137,7 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
     ImGuiIO& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(float(width), float(height));
     io.DeltaTime = last_interval_ms > 0.0f && last_interval_ms < 1000.0f ? last_interval_ms / 1000.0f : 1.0f / 60.0f;
-    const float scale = std::max(float(height) / 1080.0f, 0.75f);
+    const float scale = std::max(float(height) / 1080.0f, 0.75f) * DcpOverlayBox::kSizing.ui_scale;
     if (std::abs(scale - base_scale) > 0.01f) ApplyScale(scale);
     DcpTrophyOverlay::PrepareTextures();
     frame_panels.clear();
@@ -1170,14 +1195,14 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     CreateImGuiContext();
     const vk::Instance vk_instance = instance.GetInstance();
     ImGui_ImplVulkan_LoadFunctions(
-        instance.ApiVersion(),
+        instance.EffectiveApiVersion(),
         [](const char* name, void* user) {
             return VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr(*static_cast<const vk::Instance*>(user), name);
         },
         const_cast<vk::Instance*>(&vk_instance));
     const VkFormat color_format = static_cast<VkFormat>(format);
     ImGui_ImplVulkan_InitInfo info{};
-    info.ApiVersion = instance.ApiVersion();
+    info.ApiVersion = instance.EffectiveApiVersion();
     info.Instance = vk_instance;
     info.PhysicalDevice = instance.GetPhysicalDevice();
     info.Device = instance.GetDevice();
@@ -1186,12 +1211,20 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     info.DescriptorPoolSize = 16;
     info.MinImageCount = std::max(image_count, 2u);
     info.ImageCount = std::max(image_count, 2u);
-    info.UseDynamicRendering = true;
-    info.PipelineInfoMain.PipelineRenderingCreateInfo = {
-        .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
-        .colorAttachmentCount = 1,
-        .pColorAttachmentFormats = &color_format,
-    };
+    // ImGui creates its pipeline outside the dispatcher, so the render pass fallback hands it the pass.
+    const Vulkan::Compat::Runtime* compat = Vulkan::Compat::Active();
+    const vk::RenderPass render_pass =
+        compat ? compat->CompatibleRenderPass(std::span{&format, 1}, vk::Format::eUndefined) : vk::RenderPass{};
+    info.UseDynamicRendering = !render_pass;
+    if (render_pass) {
+        info.PipelineInfoMain.RenderPass = render_pass;
+    } else {
+        info.PipelineInfoMain.PipelineRenderingCreateInfo = {
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO_KHR,
+            .colorAttachmentCount = 1,
+            .pColorAttachmentFormats = &color_format,
+        };
+    }
     if (!ImGui_ImplVulkan_Init(&info)) {
         std::printf("Overlay: ImGui Vulkan backend init failed\n");
         ImGui::DestroyContext();
@@ -1367,12 +1400,36 @@ void LogPresent() {
 }
 u64 PresentedFrames() { return presented_frames.load(std::memory_order_relaxed); }
 
-void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
+// imgui_mutex held, after ImGui::Render: turns the display-oriented draw data into the pre-rotated image's space.
+static void OrientDrawData(ImDrawData* data, vk::Extent2D extent, vk::Extent2D display, u32 pre_transform) {
+    if (pre_transform == DcpPresent::kTransformIdentity || !DcpPresent::IsPlainRotation(pre_transform)) {
+        return;
+    }
+    const DcpPresent::Size size{display.width, display.height};
+    const auto orient = [&](float x, float y) { return DcpPresent::OrientPoint({x, y}, size, pre_transform); };
+    for (ImDrawList* list : data->CmdLists) {
+        for (ImDrawVert& vertex : list->VtxBuffer) {
+            const DcpPresent::PointF p = orient(vertex.pos.x, vertex.pos.y);
+            vertex.pos = ImVec2(p.x, p.y);
+        }
+        for (ImDrawCmd& cmd : list->CmdBuffer) {
+            const DcpPresent::PointF a = orient(cmd.ClipRect.x, cmd.ClipRect.y);
+            const DcpPresent::PointF b = orient(cmd.ClipRect.z, cmd.ClipRect.w);
+            cmd.ClipRect = ImVec4(std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
+        }
+    }
+    data->DisplayPos = ImVec2(0.0f, 0.0f);
+    data->DisplaySize = ImVec2(float(extent.width), float(extent.height));
+}
+
+void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent, vk::Extent2D display,
+            u32 pre_transform) {
     if (!BeginPresent()) {
         return;
     }
     std::scoped_lock lock{imgui_mutex};
-    BuildFrame(extent.width, extent.height, ImGui_ImplVulkan_NewFrame);
+    BuildFrame(display.width, display.height, ImGui_ImplVulkan_NewFrame);
+    OrientDrawData(ImGui::GetDrawData(), extent, display, pre_transform);
     const vk::RenderingAttachmentInfo attachment{
         .imageView = view,
         .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
@@ -1409,6 +1466,28 @@ void RenderOpenGL(u32 width, u32 height) {
 }
 
 void SetDisplayScale(float) {}
+void ApplyUiLanguage(const std::string& saved) {
+    std::string language, country;
+#ifdef __ANDROID__
+    SosSystemLocale(language, country);
+#else
+    int count = 0;
+    SDL_Locale** locales = SDL_GetPreferredLocales(&count);
+    if (locales && count > 0) {
+        language = locales[0]->language ? locales[0]->language : "";
+        country = locales[0]->country ? locales[0]->country : "";
+    }
+    SDL_free(locales);
+#endif
+    sos::SetUiLanguage(saved, language, country);
+    std::printf("Port language: %s (%s, system %s-%s)\n", sos::UiPortuguese() ? "pt-BR" : "en",
+                saved.empty() ? sos::kUiLanguageDefault : saved.c_str(), language.c_str(), country.c_str());
+}
+void SetSafeArea(float left, float top, float right, float bottom, float view_width, float view_height) {
+    std::scoped_lock lock{safe_mutex};
+    safe_insets = {std::max(left, 0.0f), std::max(top, 0.0f), std::max(right, 0.0f), std::max(bottom, 0.0f)};
+    safe_view = ImVec2(view_width, view_height);
+}
 bool CapturesInput() { return cheat_open || online_open; }
 
 void SetContentRegion(float x0, float y0, float x1, float y1) {

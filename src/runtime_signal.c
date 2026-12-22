@@ -2,6 +2,7 @@
  * delivery. A signal queued for a thread is delivered on that thread: Windows interrupts it with a special user APC. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "sos_guest_call.h"
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
@@ -63,6 +64,7 @@ _Static_assert(__builtin_offsetof(Ucontext, mcontext.rsp) == 0xf8, "guest handle
 typedef void (ABI *ExceptionHandler)(int32_t, void *);
 typedef void (ABI *SigactionHandler)(int32_t, Siginfo *, Ucontext *);
 typedef void (ABI *SignalHandler)(int32_t);
+static ABI void exception_trampoline(int32_t sig, Siginfo *info, Ucontext *context);
 
 static Sigaction actions[MAX_SIG];
 static ExceptionHandler exception_callbacks[MAX_SIG];
@@ -108,12 +110,13 @@ static int consume(RuntimeThreadSignals *t, int sig) {
 
 static void import_context(Ucontext *uc, void *native) {
 #ifdef _WIN32
+    if (!native) return;
     const CONTEXT *c = native;
     Mcontext *m = &uc->mcontext;
     m->r8 = c->R8; m->r9 = c->R9; m->r10 = c->R10; m->r11 = c->R11; m->r12 = c->R12; m->r13 = c->R13;
     m->r14 = c->R14; m->r15 = c->R15; m->rdi = c->Rdi; m->rsi = c->Rsi; m->rbp = c->Rbp; m->rbx = c->Rbx;
     m->rdx = c->Rdx; m->rax = c->Rax; m->rcx = c->Rcx; m->rsp = c->Rsp; m->rip = c->Rip; m->rflags = c->EFlags;
-#else
+#elif defined(__x86_64__)
     if (!native) return;
     const ucontext_t *c = native;
     const greg_t *g = c->uc_mcontext.gregs;
@@ -123,16 +126,29 @@ static void import_context(Ucontext *uc, void *native) {
     m->rdi = (uint64_t)g[REG_RDI]; m->rsi = (uint64_t)g[REG_RSI]; m->rbp = (uint64_t)g[REG_RBP]; m->rbx = (uint64_t)g[REG_RBX];
     m->rdx = (uint64_t)g[REG_RDX]; m->rax = (uint64_t)g[REG_RAX]; m->rcx = (uint64_t)g[REG_RCX]; m->rsp = (uint64_t)g[REG_RSP];
     m->rip = (uint64_t)g[REG_RIP]; m->rflags = (uint64_t)g[REG_EFL];
+#else
+    /* Emulating backend (ARM64 + FEX): the host context is the translator's, never guest registers. Handlers see the
+     * guest's own state at the host call that delivers the signal. */
+    (void)native;
+    GuestContext g;
+    if (!guest_context_get(&g)) return;
+    Mcontext *m = &uc->mcontext;
+    m->r8 = g.gpr[GUEST_R8]; m->r9 = g.gpr[GUEST_R9]; m->r10 = g.gpr[GUEST_R10]; m->r11 = g.gpr[GUEST_R11];
+    m->r12 = g.gpr[GUEST_R12]; m->r13 = g.gpr[GUEST_R13]; m->r14 = g.gpr[GUEST_R14]; m->r15 = g.gpr[GUEST_R15];
+    m->rdi = g.gpr[GUEST_RDI]; m->rsi = g.gpr[GUEST_RSI]; m->rbp = g.gpr[GUEST_RBP]; m->rbx = g.gpr[GUEST_RBX];
+    m->rdx = g.gpr[GUEST_RDX]; m->rax = g.gpr[GUEST_RAX]; m->rcx = g.gpr[GUEST_RCX]; m->rsp = g.gpr[GUEST_RSP];
+    m->rip = g.rip;
 #endif
 }
 static void export_context(const Ucontext *uc, void *native) {
 #ifdef _WIN32
+    if (!native) return;
     CONTEXT *c = native;
     const Mcontext *m = &uc->mcontext;
     c->R8 = m->r8; c->R9 = m->r9; c->R10 = m->r10; c->R11 = m->r11; c->R12 = m->r12; c->R13 = m->r13;
     c->R14 = m->r14; c->R15 = m->r15; c->Rdi = m->rdi; c->Rsi = m->rsi; c->Rbp = m->rbp; c->Rbx = m->rbx;
     c->Rdx = m->rdx; c->Rax = m->rax; c->Rcx = m->rcx; c->Rsp = m->rsp; c->Rip = m->rip;
-#else
+#elif defined(__x86_64__)
     if (!native) return;
     ucontext_t *c = native;
     greg_t *g = c->uc_mcontext.gregs;
@@ -142,6 +158,17 @@ static void export_context(const Ucontext *uc, void *native) {
     g[REG_RDI] = (greg_t)m->rdi; g[REG_RSI] = (greg_t)m->rsi; g[REG_RBP] = (greg_t)m->rbp; g[REG_RBX] = (greg_t)m->rbx;
     g[REG_RDX] = (greg_t)m->rdx; g[REG_RAX] = (greg_t)m->rax; g[REG_RCX] = (greg_t)m->rcx; g[REG_RSP] = (greg_t)m->rsp;
     g[REG_RIP] = (greg_t)m->rip;
+#else
+    (void)native;
+    GuestContext g;
+    if (!guest_context_get(&g)) return;
+    const Mcontext *m = &uc->mcontext;
+    g.gpr[GUEST_R8] = m->r8; g.gpr[GUEST_R9] = m->r9; g.gpr[GUEST_R10] = m->r10; g.gpr[GUEST_R11] = m->r11;
+    g.gpr[GUEST_R12] = m->r12; g.gpr[GUEST_R13] = m->r13; g.gpr[GUEST_R14] = m->r14; g.gpr[GUEST_R15] = m->r15;
+    g.gpr[GUEST_RDI] = m->rdi; g.gpr[GUEST_RSI] = m->rsi; g.gpr[GUEST_RBP] = m->rbp; g.gpr[GUEST_RBX] = m->rbx;
+    g.gpr[GUEST_RDX] = m->rdx; g.gpr[GUEST_RAX] = m->rax; g.gpr[GUEST_RCX] = m->rcx; g.gpr[GUEST_RSP] = m->rsp;
+    g.rip = m->rip;
+    guest_context_set(&g);
 #endif
 }
 
@@ -164,14 +191,15 @@ static void dispatch(RuntimeThreadSignals *t, int sig, Siginfo *info, Ucontext *
     if (!(action.flags & GUEST_SA_NODEFER)) now.bits[(sig - 1) >> 5] |= 1u << ((sig - 1) & 31);
     write_mask(t, &now);
     if (action.flags & GUEST_SA_RESETHAND) memset(&actions[sig - 1], 0, sizeof(actions[sig - 1]));
-    if (action.flags & GUEST_SA_SIGINFO) ((SigactionHandler)action.handler)(sig, info, uc);
-    else ((SignalHandler)action.handler)(sig);
+    if (action.handler == (uintptr_t)exception_trampoline) exception_trampoline(sig, info, uc);
+    else if (action.flags & GUEST_SA_SIGINFO)
+        SOS_GUEST_CALL_INTS(action.handler, (uint64_t)sig, SOS_GUEST_ARG(info), SOS_GUEST_ARG(uc));
+    else SOS_GUEST_CALL_INTS(action.handler, (uint64_t)sig);
     write_mask(t, &old);
     __atomic_add_fetch(&returned, 1, __ATOMIC_RELAXED);
     if (__atomic_load_n(&t->in_sigsuspend, __ATOMIC_ACQUIRE)) __atomic_store_n(&t->suspend_interrupted, 1, __ATOMIC_RELEASE);
 }
 
-/* Runs every deliverable signal of the calling thread; `native` is the interrupted host context, if any. */
 /* Runs every deliverable signal of the calling thread. `native` is its host context: interrupted (written back after
  * the handlers, which may change it) or captured at a delivery point (`resume` 0: only reported to the handlers). */
 static void dispatch_pending(void *native, int resume) {
@@ -179,7 +207,7 @@ static void dispatch_pending(void *native, int resume) {
     if (!t) return;
     Ucontext uc;
     memset(&uc, 0, sizeof(uc));
-    if (native) import_context(&uc, native);
+    import_context(&uc, native);
     read_mask(t, &uc.sigmask);
     Siginfo info;
     memset(&info, 0, sizeof(info));
@@ -191,7 +219,7 @@ static void dispatch_pending(void *native, int resume) {
         info.signo = sig;
         dispatch(t, sig, &info, &uc);
     }
-    if (native && resume) export_context(&uc, native);
+    if (resume) export_context(&uc, native);
 }
 
 int runtime_signal_deliverable(void) {
@@ -206,9 +234,11 @@ void runtime_signal_deliver_pending(void) {
     memset(&context, 0, sizeof(context));
     RtlCaptureContext(&context);
     dispatch_pending(&context, 0);
-#else
+#elif defined(__x86_64__)
     ucontext_t context;
     dispatch_pending(getcontext(&context) == 0 ? &context : NULL, 0);
+#else
+    dispatch_pending(NULL, 0);
 #endif
 }
 
@@ -236,10 +266,20 @@ static LONG queue_apc(void *native) {
 }
 #else
 static int preempt_signal_num(void) { return SIGRTMIN + 1; }
+static uintptr_t interrupted_guest_pc(const ucontext_t *uc) {
+#if defined(__x86_64__)
+    return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
+#else
+    /* Translated guest code runs from the translator's code buffers, never at a guest address, and its guest state is
+     * not safe to touch mid-block: the thread takes its signals at the next delivery point. */
+    (void)uc;
+    return 0;
+#endif
+}
 static void posix_preempt_handler(int sig, siginfo_t *si, void *uc_void) {
     (void)sig; (void)si;
     ucontext_t *uc = (ucontext_t *)uc_void;
-    if (!uc || !runtime_is_guest_code((uintptr_t)uc->uc_mcontext.gregs[REG_RIP])) {
+    if (!uc || !runtime_is_guest_code(interrupted_guest_pc(uc))) {
         __atomic_add_fetch(&apcs_in_host, 1, __ATOMIC_RELAXED);
         return;
     }
@@ -454,7 +494,7 @@ static ABI int32_t sig_raise(int sig) {
 static ABI void exception_trampoline(int32_t sig, Siginfo *info, Ucontext *context) {
     (void)info;
     ExceptionHandler callback = exception_callbacks[sig - 1];
-    if (callback) callback(sig, context);
+    if (callback) SOS_GUEST_CALL_INTS(callback, (uint64_t)sig, SOS_GUEST_ARG(context));
 }
 static int exception_signal_allowed(int32_t sig) {
     return sig == SIG_HUP || sig == SIG_ILL || sig == SIG_FPE || sig == SIG_BUS || sig == SIG_SEGV || sig == SIG_USR1;

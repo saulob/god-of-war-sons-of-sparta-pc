@@ -17,7 +17,11 @@ extern "C" {
 #define SOS_EXIT_GAME_STUB_BYTES (4 * SOS_EXIT_GAME_STUB_SLOT)
 #define SOS_EXIT_GAME_LANGUAGE_COUNT 23
 
+#if defined(__x86_64__) || defined(_M_X64)
 #define SOS_EXIT_GAME_SYSV __attribute__((sysv_abi))
+#else
+#define SOS_EXIT_GAME_SYSV
+#endif
 
 typedef struct {
     uint32_t begin, end;
@@ -63,6 +67,8 @@ int sos_exit_game_install(uint8_t *image, uint64_t size, const char *build_key, 
 void sos_exit_game_arm(const uint8_t *image, const char *build_key, SosExitGameHostHandler host_exit);
 void sos_exit_game_arm_with(const SosExitGameSite *site, const SosExitGameBindings *bindings,
                             SosExitGameHostHandler host_exit);
+/* Called once, when the game builds its title menu. */
+void sos_exit_game_set_title_handler(void (*title)(void));
 void sos_exit_game_reset(void);
 int sos_exit_game_requested(void);
 

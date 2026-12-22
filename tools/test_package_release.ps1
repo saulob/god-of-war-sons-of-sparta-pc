@@ -7,6 +7,7 @@ param()
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
+. (Join-Path $PSScriptRoot '_test_links.ps1')
 . (Join-Path $PSScriptRoot '_stage_zip.ps1')
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
@@ -16,9 +17,7 @@ function Check([bool]$Ok, [string]$Name) {
     else { Write-Host "  [fail] $Name" -ForegroundColor Red; $failures.Add($Name) }
 }
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_package_release_' + [guid]::NewGuid().ToString('N'))
+$temp = New-SosTestDirectory 'package_release'
 $shell = (Get-Process -Id $PID).Path
 $version = '9.8.7'
 $stem = "SonsOfSpartaPC-v$version-windows-x64"
@@ -68,8 +67,12 @@ function Invoke-Release([string]$Project, [int]$TestsExit, [int]$PackageExit, [s
     $env:SOS_STUB_PACKAGE = "$PackageExit"
     if ($WithoutPrograms) { $env:SOS_STUB_STAGE = '0' }
     if ($FailVerify) { $env:SOS_STUB_VERIFY = '1' }
-    $output = (& $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Project 'tools\package-release.ps1') @Arguments 2>&1 | Out-String)
-    $code = $LASTEXITCODE
+    $savedPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = (& $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Project 'tools\package-release.ps1') @Arguments 2>&1 | Out-String)
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $savedPreference }
     Remove-Item Env:\SOS_STUB_TESTS, Env:\SOS_STUB_PACKAGE, Env:\SOS_STUB_STAGE, Env:\SOS_STUB_VERIFY -ErrorAction SilentlyContinue
     $ran = if (Test-Path -LiteralPath (Join-Path $Project 'ran.txt')) { @(Get-Content -LiteralPath (Join-Path $Project 'ran.txt')) } else { @() }
     return [pscustomobject]@{ Code = $code; Output = $output; Ran = $ran }
@@ -157,7 +160,7 @@ try {
     Write-Step 'The release-notes template'
     $template = Get-Content -LiteralPath (Join-Path $root 'packaging\release-notes.md') -Raw -Encoding UTF8
     function Get-Section([string]$Title) { return [regex]::Match($template, '(?ms)^## ' + [regex]::Escape($Title) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value }
-    Check ($template.StartsWith('# God of War: Sons of Sparta PC v@VERSION@ - Exclusive Online Co-op, Leaderboards and Trophies')) 'the title is the port name, the version and the headline features'
+    Check ($template.StartsWith('# God of War: Sons of Sparta PC v@VERSION@ - Android (Experimental), Online Co-op, Leaderboards and Trophies')) 'the title is the port name, the version and the headline features'
     Check ($template -match 'unofficial PC port' -and $template -match 'not affiliated with or endorsed by Sony Interactive Entertainment, Santa Monica Studio') 'it calls the port unofficial and names who it is not affiliated with'
     $released = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw), 'project\(sons_of_sparta_pc VERSION (\d+\.\d+\.\d+)').Groups[1].Value
     Check ($released -ne '' -and $template -notmatch '(?i)first release') "the notes do not present v$released as the first release"
@@ -199,18 +202,18 @@ try {
     $reportIds = @([regex]::Matches($reports, '(?m)^\| \*\*(SOS-[A-Z0-9]{6})\*\* \|') | ForEach-Object { $_.Groups[1].Value })
     Check ($reportIds.Count -gt 0 -and $reports -match 'do not have public URLs unless the same problem also has a GitHub Issue' -and $reports -notmatch 'https://[^)]*SOS-') "Bug Report IDs are listed without public URLs ($($reportIds -join ', '))"
     function Get-ReportRow([string]$Id) { return [regex]::Match($reports, '(?m)^\| \*\*' + $Id + '\*\* \|.*$').Value }
-    Check ((Get-ReportRow 'SOS-QWGKYT') -match 'awaiting confirmation' -and (Get-ReportRow 'SOS-QWGKYT') -match '1\.00 and 1\.01') 'SOS-QWGKYT is a fix awaiting confirmation, reproduced and corrected on both builds'
-    Check (((Get-ReportRow 'SOS-8RNBA6'), (Get-ReportRow 'SOS-76NZYH') | Where-Object { $_ -match 'Root cause not proven' -and $_ -match 'no fix claimed' }).Count -eq 2) 'SOS-8RNBA6 and SOS-76NZYH have expanded diagnostics, no proven cause and no claimed fix'
-    Check ((Get-ReportRow 'SOS-FMMSGD') -match 'issues/9' -and (Get-ReportRow 'SOS-FMMSGD') -match 'Not confirmed' -and (Get-ReportRow 'SOS-EW84CR') -match 'issues/2' -and (Get-ReportRow 'SOS-EW84CR') -match 'Not confirmed') 'the Intel reports link their public Issues and are not confirmed'
+    Check ((Get-ReportRow 'SOS-QWGKYT') -match 'Candidate fix, awaiting player confirmation' -and (Get-ReportRow 'SOS-QWGKYT') -match '1\.00 and 1\.01') 'SOS-QWGKYT is a candidate fix awaiting player confirmation, reproduced and corrected on both builds'
+    Check (@((Get-ReportRow 'SOS-8RNBA6'), (Get-ReportRow 'SOS-76NZYH') | Where-Object { $_ -match 'root cause is not proven' -and $_ -match 'no fix is claimed' }).Count -eq 2) 'SOS-8RNBA6 and SOS-76NZYH have expanded diagnostics, no proven cause and no claimed fix'
+    Check ((Get-ReportRow 'SOS-FMMSGD') -match 'issues/9' -and (Get-ReportRow 'SOS-FMMSGD') -match 'Candidate fix, awaiting player confirmation\*\* on physical Intel hardware' -and (Get-ReportRow 'SOS-EW84CR') -match 'issues/2' -and (Get-ReportRow 'SOS-EW84CR') -match 'Candidate fix, awaiting player confirmation\*\* on physical Intel hardware') 'the Intel reports link their public Issues and are not confirmed'
     Check ($reports -match 'SOS-PN7DW2' -and $reports -match 'no fix or confirmation is claimed') 'the private SOS-PN7DW2 is acknowledged without a public URL or a claim'
     $issues = Get-Section 'GitHub Issues Addressed'
     function Get-IssueRow([int]$Number) { return [regex]::Match($issues, '(?m)^\| \[#' + $Number + '\]\(https://github\.com/saulob/god-of-war-sons-of-sparta-pc/issues/' + $Number + '\).*$').Value }
     Check (@(1..10 | Where-Object { (Get-IssueRow $_) -eq '' }).Count -eq 0) 'every known Issue from #1 to #10 has a row'
-    Check ((Get-IssueRow 2) -match 'awaiting validation on physical Intel hardware' -and (Get-IssueRow 9) -match 'awaiting validation on physical Intel hardware' -and (Get-IssueRow 2) -notmatch '\*\*(Fixed|Closed)\*\*' -and (Get-IssueRow 9) -notmatch '\*\*(Fixed|Closed)\*\*') 'Issues #2 and #9 await validation on physical Intel hardware and are not claimed fixed'
-    Check ((Get-IssueRow 10) -match '\*\*Open\*\*' -and (Get-IssueRow 10) -match 'not addressed' -and (Get-IssueRow 10) -match 'Waiting for') 'Issue #10 is open, not addressed and waiting for the player'
+    Check ((Get-IssueRow 2) -match 'no confirmation on physical Intel hardware yet' -and (Get-IssueRow 9) -match 'no confirmation on physical Intel hardware yet' -and (Get-IssueRow 2) -notmatch '\*\*(Fixed|Closed)\*\*' -and (Get-IssueRow 9) -notmatch '\*\*(Fixed|Closed)\*\*') 'Issues #2 and #9 await validation on physical Intel hardware and are not claimed fixed'
+    Check ((Get-IssueRow 10) -match '\*\*Open\*\*' -and (Get-IssueRow 10) -match 'not addressed' -and (Get-IssueRow 10) -match 'Awaiting additional information') 'Issue #10 is open, not addressed and waiting for the player'
     Check ((Get-IssueRow 4) -match '\*\*not fixed\*\*' -and (Get-IssueRow 3) -match 'not implemented') 'Issues #3 and #4 are not claimed as addressed'
     Check ((Get-IssueRow 7) -match '\*\*Partially addressed\*\*' -and (Get-IssueRow 7) -match 'not implemented') 'Issue #7 (cheats) is only partially addressed'
-    Check (((5, 6, 8) | Where-Object { (Get-IssueRow $_) -match '\*\*Closed\*\*' -and (Get-IssueRow $_) -match 'issue author confirmed' }).Count -eq 3) 'Issues #5, #6 and #8 are closed with the confirmation of their authors'
+    Check (@((5, 6, 8) | Where-Object { (Get-IssueRow $_) -match '\*\*Closed\*\*' -and (Get-IssueRow $_) -match 'issue author confirmed' }).Count -eq 3) 'Issues #5, #6 and #8 are closed with the confirmation of their authors'
     Check (@((1, 2, 3, 4, 9, 10) | Where-Object { (Get-IssueRow $_) -match '(?i)confirmed the fix|reporter[- ]confirmed|confirmed by the reporter' }).Count -eq 0 -and (Get-IssueRow 1) -match 'No confirmation') 'no open Issue claims a confirmation'
     $builds = Get-Section 'Supported Game Builds'
     Check ($builds -match 'CUSA57767` USA \*\*1\.00\*\*' -and $builds -match 'CUSA57767` USA \*\*1\.01\*\*' -and $builds -match 'port version' -and $builds -match 'game build') 'the supported builds are named and kept apart from the port version'
@@ -416,11 +419,11 @@ exit 0
     New-Item -ItemType Directory -Force -Path $linkTarget | Out-Null
     Set-Content -LiteralPath (Join-Path $linkTarget 'keep.txt') -Value 'keep'
     $linked = Join-Path $dist "$stem-symbols"
-    New-Item -ItemType Junction -Path $linked -Target $linkTarget | Out-Null
-    $linkRefused = $false
-    try { Remove-ReleaseCandidate $dist $linked $stem } catch { $linkRefused = $true }
-    Check ($linkRefused -and (Test-Path -LiteralPath (Join-Path $linkTarget 'keep.txt'))) 'a link that carries a candidate name is refused and its target is untouched'
-    (Get-Item -LiteralPath $linked -Force).Delete()
+    Use-SosTestJunction $linked $linkTarget {
+        $linkRefused = $false
+        try { Remove-ReleaseCandidate $dist $linked $stem } catch { $linkRefused = $true }
+        Check ($linkRefused -and (Test-Path -LiteralPath (Join-Path $linkTarget 'keep.txt'))) 'a link that carries a candidate name is refused and its target is untouched'
+    }
     Remove-ReleaseCandidate $dist (Join-Path $dist $stem) $stem
     Check (-not (Test-Path -LiteralPath (Join-Path $dist $stem)) -and (Test-Path -LiteralPath (Join-Path $dist 'steam-artwork\capsule.png'))) 'the stage is removed and the artwork stays'
 
@@ -449,7 +452,7 @@ exit 0
     }
     Check ($security -notmatch 'build\\package' -and $security -match 'PENDING' -and $security -match 'not a guarantee') 'RELEASE_SECURITY.md has no build\package path and keeps PENDING and the no-guarantee wording'
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 
 Write-Host ''

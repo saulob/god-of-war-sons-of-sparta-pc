@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 
 #include "sos_resolution_sites.h"
 #include "trg/settings.h"
@@ -30,6 +32,28 @@ int sos_aspect_index(const char *key) {
     for (int i = 0; key && i < SOS_ASPECT_COUNT; ++i)
         if (!std::strcmp(key, sos_aspect_ratios[i].key)) return i;
     return 0;
+}
+
+int sos_aspect_is_auto(const char *key) { return key && !std::strcmp(key, SOS_ASPECT_AUTO_KEY); }
+
+int sos_aspect_closest(int width, int height) {
+    int best = 0;
+    double least = 0.0;
+    if (width <= 0 || height <= 0) return 0;
+    for (int i = 0; i < SOS_ASPECT_COUNT; ++i) {
+        const double shape = double(sos_aspect_ratios[i].width) / sos_aspect_ratios[i].height;
+        const double ratio = double(width) / height / shape, apart = ratio > 1.0 ? ratio : 1.0 / ratio;
+        if (i && apart >= least) continue;
+        best = i;
+        least = apart;
+    }
+    return best;
+}
+
+int sos_aspect_resolve(const char *key, int display_width, int display_height) {
+    if (!sos_aspect_is_auto(key)) return sos_aspect_index(key);
+    if (display_width < display_height) std::swap(display_width, display_height);
+    return sos_aspect_closest(display_width, display_height);
 }
 
 } // extern "C"
@@ -194,11 +218,28 @@ int sos_apply_render_target(unsigned char *image, uint64_t image_size, const Sos
 }
 
 SosRenderTarget sos_render_target_from_settings(const char *settings_file, int supported, int *resolution, int *aspect) {
+    return sos_render_target_for_display(settings_file, supported, 0, 0, resolution, aspect);
+}
+
+int sos_aspect_auto_from_settings(const char *settings_file, int supported) {
+    if (!supported || !settings_file || !*settings_file) return 0;
+    const trg::TextFileSettings settings{std::string(settings_file)};
+    return sos_aspect_is_auto(settings.Get("aspect_ratio", "16:9").c_str());
+}
+
+int sos_monitor_from_settings(const char *settings_file) {
+    if (!settings_file || !*settings_file) return 1;
+    const trg::TextFileSettings settings{std::string(settings_file)};
+    return std::max(1, std::atoi(settings.Get("monitor", "1").c_str()));
+}
+
+SosRenderTarget sos_render_target_for_display(const char *settings_file, int supported, int display_width,
+                                              int display_height, int *resolution, int *aspect) {
     int resolution_index = 0, aspect_index = 0;
     if (supported && settings_file && *settings_file) {
         const trg::TextFileSettings settings{std::string(settings_file)};
         resolution_index = sos_resolution_index(settings.Get("render_resolution", "native").c_str());
-        aspect_index = sos_aspect_index(settings.Get("aspect_ratio", "16:9").c_str());
+        aspect_index = sos_aspect_resolve(settings.Get("aspect_ratio", "16:9").c_str(), display_width, display_height);
     }
     if (resolution) *resolution = resolution_index;
     if (aspect) *aspect = aspect_index;

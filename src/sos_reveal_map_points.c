@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "guest_cpu.h"
+
 typedef struct { float x, y, z; } Vector3;
 typedef struct { int32_t x, y; } Vector2Int;
 typedef struct { float r, g, b, a; } Color;
@@ -50,6 +52,71 @@ static const PointBuild *guest_build;
 #define SOS_MAP_POINT_ADDRESS(method) (guest_image + guest_build->methods[method].begin)
 #endif
 #define GAME(kind, method) ((kind)SOS_MAP_POINT_ADDRESS(method))
+#if defined(__x86_64__) || defined(_M_X64)
+#define CALL(kind, method, ...) GAME(kind, method)(__VA_ARGS__)
+#else
+/* ARM64: the game's IL2CPP methods run under FEX; each signature marshals its SysV registers by hand. */
+#define CALL(kind, method, ...) call_##kind((uintptr_t)SOS_MAP_POINT_ADDRESS(method), __VA_ARGS__)
+#define ARG(x) ((uint64_t)(uintptr_t)(x))
+static uint64_t call_ints(uintptr_t fn, const uint64_t *ints, unsigned count) { return guest_call(fn, ints, count); }
+static void *call_Get(uintptr_t fn, void *a, const void *m) { return (void *)(uintptr_t)call_ints(fn, (uint64_t[]){ARG(a), ARG(m)}, 2); }
+static void *call_GetStatic(uintptr_t fn, const void *m) { return (void *)(uintptr_t)call_ints(fn, (uint64_t[]){ARG(m)}, 1); }
+static bool call_GetBool(uintptr_t fn, void *a, const void *m) { return (call_ints(fn, (uint64_t[]){ARG(a), ARG(m)}, 2) & 0xff) != 0; }
+static int32_t call_GetId(uintptr_t fn, void *a, const void *m) { return (int32_t)call_ints(fn, (uint64_t[]){ARG(a), ARG(m)}, 2); }
+static void *call_FindId(uintptr_t fn, int32_t id, const void *m) {
+    return (void *)(uintptr_t)call_ints(fn, (uint64_t[]){(uint64_t)(int64_t)id, ARG(m)}, 2);
+}
+static void *call_FindMarker(uintptr_t fn, void *a, void *b, const void *m) {
+    return (void *)(uintptr_t)call_ints(fn, (uint64_t[]){ARG(a), ARG(b), ARG(m)}, 3);
+}
+static bool call_HasFlag(uintptr_t fn, void *a, void *b, const void *m) {
+    return (call_ints(fn, (uint64_t[]){ARG(a), ARG(b), ARG(m)}, 3) & 0xff) != 0;
+}
+static void call_ObjectAction(uintptr_t fn, void *a, void *b, const void *m) { call_ints(fn, (uint64_t[]){ARG(a), ARG(b), ARG(m)}, 3); }
+static void call_Destroy(uintptr_t fn, void *a, const void *m) { call_ints(fn, (uint64_t[]){ARG(a), ARG(m)}, 2); }
+static void call_SetActive(uintptr_t fn, void *a, bool on, const void *m) { call_ints(fn, (uint64_t[]){ARG(a), on ? 1u : 0u, ARG(m)}, 3); }
+/* Structs of floats: two per xmm register, so Vector3 and Color take xmm0 and xmm1. */
+static Vector3 call_GetPosition(uintptr_t fn, void *a, void *b, const void *m) {
+    uint64_t xmm[2];
+    guest_call_full(fn, (uint64_t[]){ARG(a), ARG(b), ARG(m)}, 3, NULL, 0, xmm);
+    Vector3 v;
+    memcpy(&v.x, &xmm[0], 8);
+    memcpy(&v.z, &xmm[1], 4);
+    return v;
+}
+static Vector2Int call_ToTile(uintptr_t fn, void *a, Vector3 p, const void *m) {
+    uint64_t xmm[2] = {0, 0};
+    memcpy(&xmm[0], &p.x, 8);
+    memcpy(&xmm[1], &p.z, 4);
+    const uint64_t rax = guest_call_full(fn, (uint64_t[]){ARG(a), ARG(m)}, 2, xmm, 2, NULL);
+    Vector2Int tile;
+    memcpy(&tile, &rax, sizeof(tile));
+    return tile;
+}
+static bool call_ValidTile(uintptr_t fn, void *a, Vector2Int tile, bool flag, const void *m) {
+    uint64_t packed;
+    memcpy(&packed, &tile, sizeof(packed));
+    return (call_ints(fn, (uint64_t[]){ARG(a), packed, flag ? 1u : 0u, ARG(m)}, 4) & 0xff) != 0;
+}
+static void *call_Place(uintptr_t fn, void *a, Vector3 p, const void *m) {
+    uint64_t xmm[2] = {0, 0};
+    memcpy(&xmm[0], &p.x, 8);
+    memcpy(&xmm[1], &p.z, 4);
+    return (void *)(uintptr_t)guest_call_full(fn, (uint64_t[]){ARG(a), ARG(m)}, 2, xmm, 2, NULL);
+}
+static Color call_GetColor(uintptr_t fn, void *a, const void *m) {
+    uint64_t xmm[2];
+    guest_call_full(fn, (uint64_t[]){ARG(a), ARG(m)}, 2, NULL, 0, xmm);
+    Color c;
+    memcpy(&c, xmm, sizeof(c));
+    return c;
+}
+static void call_SetColor(uintptr_t fn, void *a, Color c, const void *m) {
+    uint64_t xmm[2];
+    memcpy(xmm, &c, sizeof(c));
+    guest_call_full(fn, (uint64_t[]){ARG(a), ARG(m)}, 2, xmm, 2, NULL);
+}
+#endif
 
 enum {
     kNativeObject = 0x10, kMenuTracker = 0x120, kMenuMarkers = 0x150, kMenuTravel = 0x160,
@@ -129,17 +196,17 @@ static void count_authored(void *tracker, PointSummary *summary) {
 }
 
 static void *locate(int32_t id) {
-    void *object = GAME(FindId, kFindId)(id, NULL);
+    void *object = CALL(FindId, kFindId, id, NULL);
     return live(object) ? object : NULL;
 }
 
 static void destroy_preview(void *manager, void *marker, void *object) {
     if (!live(object)) return;
-    GAME(SetActive, kSetActive)(object, false, NULL);
+    CALL(SetActive, kSetActive, object, false, NULL);
     if (marker && field(manager, kManagerTileHandler)) {
-        GAME(ObjectAction, kRemoveMarker)(manager, marker, NULL);
+        CALL(ObjectAction, kRemoveMarker, manager, marker, NULL);
     }
-    GAME(Destroy, kDestroy)(object, NULL);
+    CALL(Destroy, kDestroy, object, NULL);
 }
 
 static void forget_preview(void *manager, size_t index) {
@@ -147,7 +214,7 @@ static void forget_preview(void *manager, size_t index) {
     previews.entries[index] = previews.entries[--previews.count];
     void *marker = locate(entry.marker);
     if (marker && !field(marker, kMarkerData)) {
-        destroy_preview(manager, marker, GAME(Get, kGetObject)(marker, NULL));
+        destroy_preview(manager, marker, CALL(Get, kGetObject, marker, NULL));
     }
 }
 
@@ -160,24 +227,24 @@ static size_t find_preview(int32_t point) {
 
 static void dim_sprite(void *sprite) {
     if (!live(sprite)) return;
-    Color color = GAME(GetColor, kGetColor)(sprite, NULL);
+    Color color = CALL(GetColor, kGetColor, sprite, NULL);
     color.a *= 0.55f;
-    GAME(SetColor, kSetColor)(sprite, color, NULL);
+    CALL(SetColor, kSetColor, sprite, color, NULL);
 }
 
 static int32_t place_preview(void *manager, void *handler, int32_t kind, Vector3 position) {
     Capture capture = {handler, NULL};
     preview_capture = &capture;
-    void *object = GAME(Place, kind == kTemple ? kPlaceTemple : kPlaceSave)(manager, position, NULL);
+    void *object = CALL(Place, kind == kTemple ? kPlaceTemple : kPlaceSave, manager, position, NULL);
     preview_capture = NULL;
     if (!live(object)) return 0;
     void *marker = capture.marker;
-    if (!live(marker) || field(marker, kMarkerData) || GAME(Get, kGetObject)(marker, NULL) != object) {
+    if (!live(marker) || field(marker, kMarkerData) || CALL(Get, kGetObject, marker, NULL) != object) {
         destroy_preview(manager, NULL, object);
         previews.factory_failed = true;
         return 0;
     }
-    const int32_t id = GAME(GetId, kGetId)(marker, NULL);
+    const int32_t id = CALL(GetId, kGetId, marker, NULL);
     if (!id) {
         destroy_preview(manager, marker, object);
         return 0;
@@ -207,7 +274,7 @@ static void report_pending(const char *reason) {
 }
 
 static void open_points(void *menu) {
-    if (!live(menu) || !GAME(GetBool, kGetMap)(menu, NULL)) return;
+    if (!live(menu) || !CALL(GetBool, kGetMap, menu, NULL)) return;
     void *manager = field(menu, kMenuMarkers);
     void *travel = field(menu, kMenuTravel);
     void *handler = field(manager, kTravelHandler);
@@ -216,21 +283,21 @@ static void open_points(void *menu) {
         report_pending("marker manager not ready");
         return;
     }
-    void *map = GAME(Get, kGetTilemap)(travel, NULL);
+    void *map = CALL(Get, kGetTilemap, travel, NULL);
     if (!live(map) || !*((const uint8_t *)map + kMapInitialized)) {
         report_pending("tilemap not ready");
         return;
     }
-    void *player = GAME(GetStatic, kGetPlayer)(NULL);
-    void *flags = live(player) ? GAME(Get, kGetFlags)(player, NULL) : NULL;
+    void *player = CALL(GetStatic, kGetPlayer, NULL);
+    void *flags = live(player) ? CALL(Get, kGetFlags, player, NULL) : NULL;
     if (!flags) {
         report_pending("player flags not available");
         return;
     }
     void *tracker = field(menu, kMenuTracker);
-    if (tracker) GAME(ObjectAction, kValidateAuthored)(tracker, player, NULL);
+    if (tracker) CALL(ObjectAction, kValidateAuthored, tracker, player, NULL);
 
-    const int32_t owner = GAME(GetId, kGetId)(manager, NULL);
+    const int32_t owner = CALL(GetId, kGetId, manager, NULL);
     if (!owner) return;
     if (previews.manager != owner) {
         void *old_manager = previews.count ? locate(previews.manager) : NULL;
@@ -238,7 +305,7 @@ static void open_points(void *menu) {
         memset(&previews, 0, sizeof(previews));
         previews.manager = owner;
     }
-    void *catalog = GAME(Get, kGetPoints)(travel, NULL);
+    void *catalog = CALL(Get, kGetPoints, travel, NULL);
     if (!live(catalog)) {
         report_pending("travel catalog not ready");
         return;
@@ -258,7 +325,7 @@ static void open_points(void *menu) {
     for (size_t i = 0; i < previews.count; ++i) previews.entries[i].keep = false;
     for (int32_t i = 0; i < count; ++i) {
         void *point = field(items, kArrayData + (size_t)i * sizeof(void *));
-        const int32_t id = live(point) ? GAME(GetId, kGetId)(point, NULL) : 0;
+        const int32_t id = live(point) ? CALL(GetId, kGetId, point, NULL) : 0;
         const int32_t kind = id ? number(point, kDestination) : -1;
         if (kind < 0 || kind >= kCategoryCount) { ++summary.invalid; continue; }
         ++summary.kind[kind].catalog;
@@ -267,18 +334,18 @@ static void open_points(void *menu) {
         if (duplicate) { ++summary.duplicates; continue; }
         seen[unique++] = id;
         size_t at = find_preview(id);
-        void *vanilla = GAME(FindMarker, kGetMarker)(handler, point, NULL);
+        void *vanilla = CALL(FindMarker, kGetMarker, handler, point, NULL);
         if (live(vanilla)) {
             ++summary.kind[kind].available;
             continue;
         }
         void *flag = field(point, kPointFlag);
-        void *flag_id = live(flag) ? GAME(Get, kFlagId)(flag, NULL) : NULL;
+        void *flag_id = live(flag) ? CALL(Get, kFlagId, flag, NULL) : NULL;
         if (!flag_id) { ++summary.invalid; continue; }
-        if (GAME(HasFlag, kHasFlag)(flags, flag_id, NULL)) { ++summary.awaiting_original; continue; }
-        Vector3 position = GAME(GetPosition, kGetPosition)(travel, point, NULL);
+        if (CALL(HasFlag, kHasFlag, flags, flag_id, NULL)) { ++summary.awaiting_original; continue; }
+        Vector3 position = CALL(GetPosition, kGetPosition, travel, point, NULL);
         if (!isfinite(position.x) || !isfinite(position.y) || !isfinite(position.z) ||
-            !GAME(ValidTile, kValidTile)(map, GAME(ToTile, kToTile)(map, position, NULL), false, NULL)) {
+            !CALL(ValidTile, kValidTile, map, CALL(ToTile, kToTile, map, position, NULL), false, NULL)) {
             ++summary.invalid;
             continue;
         }
@@ -320,7 +387,7 @@ static int SOS_CHEAT_SYSV after_close(SosCheatContext *ctx, SosCheatVector *vect
     (void)vectors;
     if (rebuilding || !previews.count) return 0;
     void *manager = field((void *)(uintptr_t)ctx->rdi, kMenuMarkers);
-    if (live(manager) && GAME(GetId, kGetId)(manager, NULL) == previews.manager) {
+    if (live(manager) && CALL(GetId, kGetId, manager, NULL) == previews.manager) {
         rebuilding = true;
         while (previews.count) forget_preview(manager, previews.count - 1);
         rebuilding = false;
@@ -333,8 +400,8 @@ static int SOS_CHEAT_SYSV before_add(SosCheatContext *ctx, SosCheatVector *vecto
     if (rebuilding || !previews.count) return 0;
     void *manager = field((void *)(uintptr_t)ctx->rdi, kTravelMarkers);
     void *point = (void *)(uintptr_t)ctx->rsi;
-    if (live(manager) && live(point) && GAME(GetId, kGetId)(manager, NULL) == previews.manager) {
-        const size_t at = find_preview(GAME(GetId, kGetId)(point, NULL));
+    if (live(manager) && live(point) && CALL(GetId, kGetId, manager, NULL) == previews.manager) {
+        const size_t at = find_preview(CALL(GetId, kGetId, point, NULL));
         if (at < previews.count) {
             rebuilding = true;
             forget_preview(manager, at);

@@ -17,6 +17,8 @@ namespace {
 std::string PlatformName() {
 #if defined(_WIN32)
     return "Windows";
+#elif defined(__ANDROID__)
+    return "Android";
 #else
     std::FILE* file = std::fopen("/sys/devices/virtual/dmi/id/product_name", "rb");
     if (!file) return "Linux";

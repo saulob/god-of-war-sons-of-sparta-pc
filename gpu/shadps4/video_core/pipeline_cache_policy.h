@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -230,6 +231,47 @@ inline std::string_view ToString(StoreVerdict verdict) {
     return "unknown";
 }
 
+/// The Vulkan driver a process really loaded. Two Turnip or PanVK builds report the same vendor,
+/// device and driver ids, so the package and its library take part too.
+struct DriverCacheIdentity {
+    std::string driver_key; // "system", "bundled:turnip", "extra:panvk-kbase", "custom:<id>"
+    std::string package_version;
+    std::string library_sha256;
+    std::uint32_t vendor_id{};
+    std::uint32_t device_id{};
+    std::uint32_t driver_id{};
+    std::uint32_t driver_version{};
+    std::string device_name;
+    std::array<std::uint8_t, 16> pipeline_cache_uuid{};
+};
+
+/// The cache folder suffix of one loaded driver: a readable key and a digest of everything a
+/// compatible cache depends on, so another driver, version or library never opens it.
+inline std::string DriverCacheNamespace(const DriverCacheIdentity& identity) {
+    std::vector<std::uint8_t> bytes;
+    const auto text = [&bytes](std::string_view value) {
+        Detail::Append(bytes, std::uint32_t(value.size()));
+        bytes.insert(bytes.end(), value.begin(), value.end());
+    };
+    text(identity.driver_key.empty() ? "system" : identity.driver_key);
+    text(identity.package_version);
+    text(identity.library_sha256);
+    Detail::Append(bytes, identity.vendor_id);
+    Detail::Append(bytes, identity.device_id);
+    Detail::Append(bytes, identity.driver_id);
+    Detail::Append(bytes, identity.driver_version);
+    text(identity.device_name);
+    bytes.insert(bytes.end(), identity.pipeline_cache_uuid.begin(), identity.pipeline_cache_uuid.end());
+    std::string key;
+    for (const char c : identity.driver_key.empty() ? std::string("system") : identity.driver_key) {
+        const bool keep = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+        if (key.size() < 40) key += keep ? c : (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : '-';
+    }
+    char digest[17];
+    std::snprintf(digest, sizeof(digest), "%016llx", static_cast<unsigned long long>(Fnv1a(bytes)));
+    return "-drv-" + key + "-" + digest;
+}
+
 /// Reuse: as it is. Adopt: kept, with this build's identity written over the legacy one. Create:
 /// an empty store is only filled. Rebuild: cleared, because it is not provably this build's.
 enum class StoreAction { Reuse, Adopt, Create, Rebuild };
@@ -397,6 +439,42 @@ constexpr FailureAction OnPipelineFailure(PipelineOrigin origin, bool game_retri
     return game_retried ? FailureAction::Fatal : FailureAction::RetryWithWarmUpPaused;
 }
 
+constexpr std::uint32_t kMaxFailureLines = 8;
+constexpr std::size_t kMaxFailureDetail = 240;
+
+/// The log line of the `count`th failed creation of a session, which bug reports keep; empty past the limit.
+inline std::string FailureLine(std::uint32_t count, FailureAction action, std::string_view detail) {
+    if (count == 0 || count > kMaxFailureLines) {
+        return {};
+    }
+    std::string line = "Pipeline creation: failure " + std::to_string(count);
+    switch (action) {
+    case FailureAction::DropCachedEntry:
+        line += " (warm-up, left to the game): ";
+        break;
+    case FailureAction::RetryWithWarmUpPaused:
+        line += " (game, retried with the warm-up paused): ";
+        break;
+    case FailureAction::Fatal:
+        line += " (game, fatal): ";
+        break;
+    }
+    for (const char c : detail.substr(0, kMaxFailureDetail)) {
+        line += c == '\n' || c == '\r' ? ' ' : c;
+    }
+    return line;
+}
+
+/// Prints FailureLine once per failure, from any thread.
+inline void ReportFailure(FailureAction action, std::string_view detail) {
+    static std::atomic<std::uint32_t> count{0};
+    const std::string line = FailureLine(count.fetch_add(1) + 1, action, detail);
+    if (!line.empty()) {
+        std::printf("%s\n", line.c_str());
+        std::fflush(stdout);
+    }
+}
+
 /// What a failed warm-up build leads to: never fatal. The cached entry is dropped and left to the
 /// game; the build mode turns serial only when the failed build was not alone.
 struct WarmupFailure {
@@ -417,7 +495,9 @@ auto BuildGamePipeline(BuildGate& gate, Make&& make, Pause&& pause_warmup, Fatal
             const BuildGate::Slot slot{gate, BuildGate::Kind::Game};
             return make();
         } catch (const BuildFailed& error) {
-            if (OnPipelineFailure(PipelineOrigin::Game, retried) == FailureAction::Fatal) {
+            const FailureAction action = OnPipelineFailure(PipelineOrigin::Game, retried);
+            ReportFailure(action, error.what());
+            if (action == FailureAction::Fatal) {
                 fatal(error);
                 throw;
             }

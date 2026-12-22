@@ -24,6 +24,36 @@ struct PackageResult {
     bool ok() const { return code == kOk; }
 };
 
+struct WriteChunkStats {
+    uint64_t syscalls = 0;
+    uint64_t syscall_ns = 0;
+};
+
+// Calls `write_fn(ptr, remaining, err)` until `size` bytes are written or a non-retryable error occurs.
+bool WriteAllWith(const uint8_t* data, size_t size,
+                  const std::function<int64_t(const uint8_t*, size_t, int&)>& write_fn,
+                  WriteChunkStats* stats = nullptr, int* out_err = nullptr, bool retry_eintr = true);
+
+// Direct OS sequential file writer (POSIX open/write on Linux/Android, Win32 CreateFileW/WriteFile on Windows).
+class InstallFileWriter {
+public:
+    InstallFileWriter();
+    ~InstallFileWriter();
+    InstallFileWriter(const InstallFileWriter&) = delete;
+    InstallFileWriter& operator=(const InstallFileWriter&) = delete;
+
+    bool Open(const std::filesystem::path& path, std::string* error = nullptr);
+    bool Write(const uint8_t* data, size_t size, WriteChunkStats* stats = nullptr, std::string* error = nullptr);
+    bool Flush(uint64_t* elapsed_ns = nullptr, std::string* error = nullptr);
+    bool Sync(uint64_t* elapsed_ns = nullptr, std::string* error = nullptr);
+    bool Close(uint64_t* elapsed_ns = nullptr, std::string* error = nullptr);
+    bool IsOpen() const;
+
+private:
+    struct Handle;
+    std::unique_ptr<Handle> handle_;
+};
+
 struct PackageFile {
     std::string path;
     uint64_t size = 0;
@@ -38,6 +68,12 @@ public:
 
     // The header, the entry table and param.sfo.
     PackageResult Open(const std::filesystem::path& path);
+#ifndef _WIN32
+    // Open for a package only reachable through an open descriptor (an Android document): read with pread, never
+    // reopened by path, since reopening /proc/self/fd/N of a picked document fails with EACCES. The descriptor is
+    // duplicated, so the caller may close its own; `name` stands for the package in messages.
+    PackageResult OpenDescriptor(int fd, const std::string& name);
+#endif
     // The keys and the inner file system's file list. Packages encrypted for a console are kUnsupported.
     PackageResult LoadFiles();
     // The metadata entries into sce_sys, then every file of the package, into `out`. `progress` returns false to
@@ -59,6 +95,8 @@ public:
     size_t file_count() const;
 
 private:
+    PackageResult ReadHeader(const std::string& name);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

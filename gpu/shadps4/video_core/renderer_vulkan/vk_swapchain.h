@@ -41,6 +41,14 @@ public:
     /// the recreation replaces it.
     bool SurfaceHasArea() const;
 
+#ifdef __ANDROID__
+    /// The activity replaced or destroyed the surface this swapchain uses.
+    bool SurfaceReplaced() const;
+
+    /// Destroys the swapchain and its surface; the next Create binds the window's current one. Present thread only.
+    void ReleaseSurface();
+#endif
+
     /// Acquires the next image in the swapchain.
     bool AcquireNextImage();
 
@@ -87,6 +95,15 @@ public:
         return extent;
     }
 
+    /// Upright display-oriented extent (differs from GetExtent() on 90/270 Android pre-rotation).
+    vk::Extent2D GetDisplayExtent() const {
+        return display_extent.width && display_extent.height ? display_extent : extent;
+    }
+
+    vk::SurfaceTransformFlagBitsKHR GetTransform() const {
+        return transform;
+    }
+
     bool NeedsRecreation() const {
         return health.NeedsRecreation();
     }
@@ -116,6 +133,10 @@ public:
 private:
     DcpPresent::SurfaceState QuerySurface() const;
     void ReplaceSurface();
+#ifdef __ANDROID__
+    bool BindSurface();
+    u32 surface_generation = 0;
+#endif
 
     /// Selects the best available swapchain image format
     void FindPresentFormat();
@@ -135,6 +156,7 @@ private:
     /// Creates the image acquired and present ready semaphores
     void RefreshSemaphores();
 
+    DcpPresent::SwapResult FilterSuboptimal(DcpPresent::SwapResult kind) const;
     void LogImages();
     void LogCreation();
 
@@ -156,6 +178,7 @@ private:
     vk::PresentModeKHR present_mode;
     bool vsync = true; ///< the setting present_mode was chosen for
     vk::Extent2D extent;
+    vk::Extent2D display_extent;
     vk::SurfaceTransformFlagBitsKHR transform;
     vk::CompositeAlphaFlagBitsKHR composite_alpha;
     std::vector<vk::Image> images;

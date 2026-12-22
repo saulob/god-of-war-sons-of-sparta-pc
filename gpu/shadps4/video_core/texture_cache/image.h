@@ -10,11 +10,13 @@
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/page_ownership.h"
+#include "video_core/texture_cache/view_formats.h"
 
 #include <atomic>
 #include <deque>
 #include <memory>
 #include <optional>
+#include <span>
 #include <boost/container/small_vector.hpp>
 #include <boost/container/static_vector.hpp>
 
@@ -70,7 +72,8 @@ struct UniqueImage {
         return *this;
     }
 
-    void Create(const vk::ImageCreateInfo& image_ci);
+    /// `view_formats` is declared to the driver when it is not empty.
+    void Create(const vk::ImageCreateInfo& image_ci, std::span<const vk::Format> view_formats = {});
 
     void Destroy();
 
@@ -117,6 +120,14 @@ struct Image {
         return backing->image.size_bytes;
     }
 
+    vk::Format GetHostFormat() const noexcept {
+        return backing ? backing->image.image_ci.format : info.pixel_format;
+    }
+
+    bool IsBcDecompressed() const noexcept {
+        return info.props.is_block && backing && backing->image.image_ci.format != info.pixel_format;
+    }
+
     bool IsTracked() {
         return track_addr != 0 && track_addr_end != 0;
     }
@@ -137,6 +148,9 @@ struct Image {
 
     ImageView& FindView(const ImageViewInfo& view_info, bool ensure_guest_samples = true);
 
+    /// Whether the backing was created for views of this format and use.
+    bool BackingAllows(vk::Format view_format, bool storage) const;
+
     using Barriers = boost::container::small_vector<vk::ImageMemoryBarrier2, 32>;
     void GetBarriers(Barriers& out_barriers, vk::ImageLayout dst_layout, vk::AccessFlags2 dst_mask,
                      vk::PipelineStageFlags2 dst_stage,
@@ -152,6 +166,7 @@ public:
         u32 is_target : 1;
         u32 needs_rebind : 1;
         u32 force_general : 1;
+        u32 sampled_snapshot : 1;
     } binding{};
     struct {
         u32 texture : 1;
@@ -191,7 +206,8 @@ public:
     vk::ImageAspectFlags aspect_mask = vk::ImageAspectFlagBits::eColor;
     vk::SampleCountFlags supported_samples = vk::SampleCountFlagBits::e1;
 
-    vk::ImageUsageFlags usage_flags;
+    vk::ImageUsageFlags usage_flags; ///< what views may ask for; the backing may lack storage
+    ViewFormats view_formats;
     vk::FormatFeatureFlags2 format_features;
     struct State {
         vk::PipelineStageFlags2 pl_stage = vk::PipelineStageFlagBits2::eAllCommands;

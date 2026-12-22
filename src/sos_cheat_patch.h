@@ -69,7 +69,11 @@ enum {
 #define SOS_CHEAT_ATOMIC_BLOCK 16u
 #define SOS_CHEAT_STUB_SIZE 512u
 #define SOS_CHEAT_STUB_BYTES (SOS_CHEAT_SITE_COUNT * SOS_CHEAT_STUB_SIZE)
+#if defined(__x86_64__) || defined(_M_X64)
 #define SOS_CHEAT_SYSV __attribute__((sysv_abi))
+#else
+#define SOS_CHEAT_SYSV
+#endif
 
 typedef struct {
     uint32_t begin, end;

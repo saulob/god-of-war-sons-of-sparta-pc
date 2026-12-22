@@ -8,10 +8,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_bug_report_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'bug_report'
 
 $serverProcess = $null
 try {
@@ -19,7 +16,7 @@ try {
 
     # 1. Worker, protocol and admin tests on the production server/lobby sources.
     $workerDir = Join-Path $root 'server\lobby'
-    $nodeOut = & node --test (Join-Path $workerDir 'test\incidents.test.js') (Join-Path $workerDir 'test\admin.test.js') (Join-Path $workerDir 'test\worker.test.js') 2>&1
+    $nodeOut = Invoke-SosScratchTemp $temp { & node --test (Join-Path $workerDir 'test\incidents.test.js') (Join-Path $workerDir 'test\admin.test.js') (Join-Path $workerDir 'test\worker.test.js') 2>&1 }
     $nodeCode = $LASTEXITCODE
     $nodeOut | ForEach-Object { Write-Host $_ }
     if ($nodeCode -ne 0) { $result = 1 }
@@ -47,7 +44,7 @@ try {
             $result = 1
         }
     }
-    $endpointHits = @(Get-ChildItem -LiteralPath (Join-Path $root 'launcher'), (Join-Path $root 'src') -Recurse -File -Include '*.cpp', '*.h' |
+    $endpointHits = @(Get-ChildItem -LiteralPath (Join-Path $root 'launcher'), (Join-Path $root 'src') -Recurse -File | Where-Object { $_.Extension -in '.cpp', '.h' } |
         Select-String -SimpleMatch 'sons-of-sparta-bug-report.saulobenigno.workers.dev/ws')
     if ($endpointHits.Count -eq 1 -and $endpointHits[0].Path -match 'bug_report_link\.cpp$') {
         Write-Host '  [pass] the production endpoint is defined in exactly one client source'
@@ -95,7 +92,7 @@ try {
     }
 
     $unitExe = Link-Test 'bug_report_tests'
-    $unitOut = & $unitExe 2>&1
+    $unitOut = Invoke-SosScratchTemp $temp { & $unitExe 2>&1 }
     $unitCode = $LASTEXITCODE
     $unitOut | ForEach-Object { Write-Host $_ }
     if ($unitCode -ne 0) { $result = 1 }
@@ -129,7 +126,7 @@ try {
         throw "local bug-report server did not start: $($serverProcess.StandardError.ReadToEnd())"
     }
 
-    $uploadOut = & $uploadExe ($listening + '/ws') 2>&1
+    $uploadOut = Invoke-SosScratchTemp $temp { & $uploadExe ($listening + '/ws') 2>&1 }
     $uploadCode = $LASTEXITCODE
     $uploadOut | ForEach-Object { Write-Host $_ }
     if ($uploadCode -ne 0) { $result = 1 }
@@ -155,7 +152,7 @@ try {
         $work = Join-Path $temp ('mut_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
         Copy-Item -LiteralPath $workerDir -Destination $work -Recurse -Force
         Edit-WorkspaceText (Join-Path $work $mutation.File) $mutation.Old $mutation.New
-        $mutOut = & node --test (Join-Path $work 'test\incidents.test.js') (Join-Path $work 'test\admin.test.js') (Join-Path $work 'test\worker.test.js') 2>&1
+        $mutOut = Invoke-SosScratchTemp $temp { & node --test (Join-Path $work 'test\incidents.test.js') (Join-Path $work 'test\admin.test.js') (Join-Path $work 'test\worker.test.js') 2>&1 }
         if ($LASTEXITCODE -eq 0) {
             Write-Host "  [fail] mutation '$($mutation.Name)' was not detected"
             $result = 1
@@ -169,6 +166,7 @@ try {
 } finally {
     if ($serverProcess -and -not $serverProcess.HasExited) {
         try { $serverProcess.Kill() } catch { $null = $_ }
+        $null = $serverProcess.WaitForExit(10000)
     }
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }

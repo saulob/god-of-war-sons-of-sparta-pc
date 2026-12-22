@@ -8,7 +8,9 @@
 
 #include "common/assert.h"
 #include "dcp_graphics.h"
+#include "dcp_switch.h"
 #include "core/emulator_settings.h"
+#include "video_core/renderer_vulkan/vk_host_shader.h"
 #include "video_core/host_shaders/smaa_blend_frag.h"
 #include "video_core/host_shaders/smaa_blend_vert.h"
 #include "video_core/host_shaders/smaa_edges_frag.h"
@@ -36,7 +38,9 @@ constexpr vk::ImageSubresourceRange ColorRange = {
     .layerCount = 1,
 };
 
-constexpr vk::Format ColorFormat = vk::Format::eR16G16B16A16Sfloat;
+/// The stages that read SMAA's result: the post process pass and FSR.
+constexpr vk::PipelineStageFlags2 OutputReaders =
+    vk::PipelineStageFlagBits2::eFragmentShader | vk::PipelineStageFlagBits2::eComputeShader;
 
 struct SmaaConstants {
     float rt_metrics[4];
@@ -66,9 +70,9 @@ void PipelineBarrier(vk::CommandBuffer cmdbuf, std::initializer_list<vk::ImageMe
     });
 }
 
-/// The target is about to be written again: previous frames read it in any stage.
-vk::ImageMemoryBarrier2 ToAttachment(vk::Image image) {
-    return Barrier(image, vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eNone,
+/// The target is about to be written again: previous frames read it in `readers`.
+vk::ImageMemoryBarrier2 ToAttachment(vk::Image image, vk::PipelineStageFlags2 readers) {
+    return Barrier(image, readers, vk::AccessFlagBits2::eNone,
                    vk::PipelineStageFlagBits2::eColorAttachmentOutput,
                    vk::AccessFlagBits2::eColorAttachmentWrite, vk::ImageLayout::eUndefined,
                    vk::ImageLayout::eColorAttachmentOptimal);
@@ -205,12 +209,20 @@ void SmaaPass::Create(vk::Device device_, VmaAllocator allocator_) {
         .pushConstantRangeCount = 1,
         .pPushConstantRanges = &push_constants,
     }));
-    pipelines[0] = MakeGraphicsPipeline(device, *pipeline_layout, SMAA_EDGES_VERT, SMAA_EDGES_FRAG,
+    pipelines[0] = MakeGraphicsPipeline(device, *pipeline_layout, HOST_SHADER(SMAA_EDGES_VERT), HOST_SHADER(SMAA_EDGES_FRAG),
                                         vk::Format::eR8G8Unorm, "smaa edges");
-    pipelines[1] = MakeGraphicsPipeline(device, *pipeline_layout, SMAA_WEIGHTS_VERT,
-                                        SMAA_WEIGHTS_FRAG, vk::Format::eR8G8B8A8Unorm, "smaa weights");
-    pipelines[2] = MakeGraphicsPipeline(device, *pipeline_layout, SMAA_BLEND_VERT, SMAA_BLEND_FRAG,
-                                        ColorFormat, "smaa blend");
+    pipelines[1] = MakeGraphicsPipeline(device, *pipeline_layout, HOST_SHADER(SMAA_WEIGHTS_VERT),
+                                        HOST_SHADER(SMAA_WEIGHTS_FRAG), vk::Format::eR8G8B8A8Unorm, "smaa weights");
+    compact_output = DcpSwitch::OnAndroid("SOS_SMAA_COMPACT", "debug.sos.smaa_compact");
+    if (!compact_output) {
+        CreateBlendPipeline(SmaaOutputFormat({}, false));
+    }
+}
+
+void SmaaPass::CreateBlendPipeline(vk::Format format) {
+    pipelines[2] = MakeGraphicsPipeline(device, *pipeline_layout, HOST_SHADER(SMAA_BLEND_VERT), HOST_SHADER(SMAA_BLEND_FRAG),
+                                        format, "smaa blend");
+    output_format = format;
 }
 
 void SmaaPass::CreateTarget(Target& target, vk::Format format, vk::Extent2D size,
@@ -299,7 +311,8 @@ void SmaaPass::Draw(vk::CommandBuffer cmdbuf, u32 pass, Target& target, vk::Exte
     const vk::RenderingAttachmentInfo attachment{
         .imageView = *target.view,
         .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
-        .loadOp = vk::AttachmentLoadOp::eClear, // edge detection discards edgeless pixels
+        // Edge detection discards edgeless pixels; the other passes write every pixel.
+        .loadOp = pass == 0 ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eDontCare,
         .storeOp = vk::AttachmentStoreOp::eStore,
     };
     std::array<vk::WriteDescriptorSet, 3> writes{};
@@ -340,12 +353,19 @@ void SmaaPass::Draw(vk::CommandBuffer cmdbuf, u32 pass, Target& target, vk::Exte
 }
 
 vk::ImageView SmaaPass::Render(vk::CommandBuffer cmdbuf, Scheduler& scheduler, vk::ImageView input,
-                               vk::Extent2D size, bool input_linear) {
+                               vk::Format input_format, vk::Extent2D size, bool input_linear) {
     if (EmulatorSettings.IsVkHostMarkersEnabled() && Vulkan::DebugLabelsAvailable()) {
         cmdbuf.beginDebugUtilsLabelEXT(vk::DebugUtilsLabelEXT{.pLabelName = "Host/SMAA"});
     }
     if (!lookup_ready) {
         UploadLookupTextures(cmdbuf, scheduler);
+    }
+    if (const auto format = SmaaOutputFormat(input_format, compact_output); format != output_format) {
+        if (pipelines[2]) {
+            DeferDestroy(scheduler, std::move(pipelines[2]));
+        }
+        CreateBlendPipeline(format);
+        cur_size = vk::Extent2D{};
     }
     if (DcpGraphics::TargetsStale(cur_size.width, cur_size.height, size.width, size.height)) {
         if (edges.image) {
@@ -353,7 +373,7 @@ vk::ImageView SmaaPass::Render(vk::CommandBuffer cmdbuf, Scheduler& scheduler, v
         }
         CreateTarget(edges, vk::Format::eR8G8Unorm, size, "SMAA edges");
         CreateTarget(weights, vk::Format::eR8G8B8A8Unorm, size, "SMAA weights");
-        CreateTarget(output, ColorFormat, size, "SMAA output");
+        CreateTarget(output, output_format, size, "SMAA output");
         cur_size = size;
     }
     const auto sampled = [](vk::Sampler sampler, vk::ImageView view) {
@@ -361,19 +381,19 @@ vk::ImageView SmaaPass::Render(vk::CommandBuffer cmdbuf, Scheduler& scheduler, v
                                        .imageView = view,
                                        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal};
     };
-    PipelineBarrier(cmdbuf, {ToAttachment(edges.image)});
+    PipelineBarrier(cmdbuf, {ToAttachment(edges.image, vk::PipelineStageFlagBits2::eFragmentShader)});
     Draw(cmdbuf, 0, edges, size, {sampled(*linear_sampler, input)}, input_linear);
     PipelineBarrier(cmdbuf, {AttachmentToRead(edges.image, vk::PipelineStageFlagBits2::eFragmentShader),
-                             ToAttachment(weights.image)});
+                             ToAttachment(weights.image, vk::PipelineStageFlagBits2::eFragmentShader)});
     Draw(cmdbuf, 1, weights, size,
          {sampled(*linear_sampler, *edges.view), sampled(*linear_sampler, *area.view),
           sampled(*point_sampler, *search.view)},
          input_linear);
     PipelineBarrier(cmdbuf, {AttachmentToRead(weights.image, vk::PipelineStageFlagBits2::eFragmentShader),
-                             ToAttachment(output.image)});
+                             ToAttachment(output.image, OutputReaders)});
     Draw(cmdbuf, 2, output, size,
          {sampled(*linear_sampler, input), sampled(*linear_sampler, *weights.view)}, input_linear);
-    PipelineBarrier(cmdbuf, {AttachmentToRead(output.image, vk::PipelineStageFlagBits2::eAllCommands)});
+    PipelineBarrier(cmdbuf, {AttachmentToRead(output.image, OutputReaders)});
     if (EmulatorSettings.IsVkHostMarkersEnabled() && Vulkan::DebugLabelsAvailable()) {
         cmdbuf.endDebugUtilsLabelEXT();
     }

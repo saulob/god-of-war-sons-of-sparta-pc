@@ -28,6 +28,8 @@ inline constexpr char kWindowWidthKey[] = "window_width";
 inline constexpr char kWindowHeightKey[] = "window_height";
 inline constexpr char kMonitorKey[] = "monitor";
 inline constexpr char kVSyncKey[] = "vsync";
+// Quad Rendering (Android): the Vulkan route for quad lists; default and tessellation are the same route.
+inline constexpr char kQuadListRouteKey[] = "quad_list_route";
 inline constexpr char kPresentationKey[] = "presentation";
 inline constexpr char kUpscaleKey[] = "fsr1";
 inline constexpr char kSharpenKey[] = "rcas";
@@ -55,6 +57,8 @@ inline constexpr char kRevealFullMapKey[] = "reveal_full_map";
 inline constexpr char kSkipDialogueKey[] = "skip_dialogue";
 // Keeps the run log of normal sessions; crash logs are kept whatever it says.
 inline constexpr char kDetailedLoggingKey[] = "detailed_logging";
+// The port's own language: system, english or brazilian_portuguese (localization/ui_text.h).
+inline constexpr char kLauncherLanguageKey[] = "launcher_language";
 // Windows, on: Play starts the game as a separate process that overlay programs can attach to (game_process.h).
 inline constexpr char kAllowOverlayProgramsKey[] = "allow_overlay_programs";
 // Online play: Off by default. The game reads the same keys (src/runtime_online.cpp).

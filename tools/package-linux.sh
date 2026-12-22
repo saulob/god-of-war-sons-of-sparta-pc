@@ -5,6 +5,7 @@
 # Pinned-licence FFmpeg verification, forbidden-file & local-path scanning, pinned appimagetool 1.9.1 and
 # reviewed static musl type-2 runtime SHA-256, and headless --appimage-extract round-trip verification.
 set -euo pipefail
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project gow --config release -- bash "$0" "$@"
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 die() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -306,7 +307,8 @@ check_appdir() {
 echo "==> Verifying AppDir"
 check_appdir "$appdir"
 
-# Locate pinned appimagetool 1.9.1 and reviewed static musl type-2 runtime
+# Locate pinned appimagetool 1.9.1 and reviewed static musl type-2 runtime (build/appimage, then the UbuntuBuild shared
+# UB_DL_CACHE / UB_RUNTIME_STORE, then the sibling project caches)
 locate_by_sha() {
     local expected=$1
     shift
@@ -324,13 +326,21 @@ locate_by_sha() {
 
 appimagetool=$(locate_by_sha "$APPIMAGETOOL_SHA256" \
     "$root/build/appimage/appimagetool-1.9.1-x86_64.AppImage" \
+    ${UB_DL_CACHE:+"$UB_DL_CACHE/$APPIMAGETOOL_SHA256"} \
     "$HOME/.cache/alienation-pc-build/build/appimage/appimagetool-1.9.1-x86_64.AppImage" \
     "$HOME/.cache/13-sentinels-aegis-rim-pc-build/build/appimage/appimagetool-1.9.1-x86_64.AppImage" \
     "$HOME/.cache/dragons-crown-pro-pc-build/build/appimage/appimagetool-1.9.1-x86_64.AppImage" || true)
 [[ -n $appimagetool ]] || die "Pinned appimagetool 1.9.1 (SHA-256 $APPIMAGETOOL_SHA256) not found"
+if [[ ! -x $appimagetool ]]; then
+    tool_copy="$root/build/appimage/appimagetool-1.9.1-x86_64.AppImage"
+    [[ $appimagetool == "$tool_copy" ]] || install -m 0755 -- "$appimagetool" "$tool_copy"
+    chmod +x "$tool_copy"
+    appimagetool=$tool_copy
+fi
 
 runtime_bin=$(locate_by_sha "$RUNTIME_SHA256" \
     "$root/build/appimage/runtime-sos-x86_64" \
+    ${UB_RUNTIME_STORE:+"$UB_RUNTIME_STORE/$RUNTIME_SHA256/runtime-x86_64"} \
     "$HOME/.cache/alienation-pc-build/build/appimage/runtime-aln-x86_64" \
     "$HOME/.cache/13-sentinels-aegis-rim-pc-build/build/appimage/runtime-tsr-x86_64" \
     "$HOME/.cache/dragons-crown-pro-pc-build/build/appimage/runtime-dcp-x86_64" || true)

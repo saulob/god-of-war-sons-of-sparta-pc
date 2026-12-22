@@ -2,7 +2,7 @@
 # stdio, drains the log thread and ends by the signal itself (never _exit or exit, which would hide the signal from the
 # parent and suppress the system's core dump), installs SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGABRT again after the
 # launcher, and leaves SIGTERM/SIGINT to SDL. The behaviour test (crashing child processes: segv, bus, ill, fpe, abort,
-# raised, nested, recovered, concurrent, SIGHUP) needs a POSIX host; on Windows it runs under WSL when gcc is there and
+# raised, nested, recovered, concurrent, SIGHUP) needs a POSIX host; on Windows it runs under WSL when a compiler is there and
 # otherwise reports as not applicable. Mutated copies of fault_signal_posix.c must fail it. No game, no window.
 [CmdletBinding()]
 param()
@@ -68,34 +68,25 @@ Report 'no SA_RESETHAND (recoverable faults come back) and no alternate stack (G
     -not $module.Contains('sigaltstack('))
 Report 'the module is built into the Linux loader' ($cmake.Contains('src/runtime_log_posix.c src/runtime_session_log.c src/fault_signal_posix.c'))
 
-$wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-$posixHost = $false
 function Convert-ToWslPath([string]$Path) {
-    $converted = & wsl.exe -e wslpath -a ($Path.Replace('\', '/')) 2>$null
+    $converted = & wsl.exe -d UbuntuBuild -e wslpath -a ($Path.Replace('\', '/')) 2>$null
     if ($LASTEXITCODE -ne 0) { return $null }
     return ($converted | Select-Object -First 1).Trim()
 }
-if ($wsl) {
-    $probe = & wsl.exe -e sh -c 'command -v gcc >/dev/null 2>&1 && echo gcc' 2>$null
-    $posixHost = ($probe -join '').Trim() -eq 'gcc'
-}
-if (-not $posixHost) {
-    Write-Host '  [n/a]  crashing child processes: this host has no POSIX environment with gcc (not applicable, not a failure)'
+if (-not (Test-WslCompiler)) {
+    Write-Host '  [n/a]  crashing child processes: this host has no WSL with a C compiler (not applicable, not a failure)'
     exit $failures
 }
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_fault_signal_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'fault_signal'
 try {
     $sources = @('src/fault_signal.h', 'src/fault_signal_posix.c', 'src/runtime_log.h', 'src/runtime_log_posix.c',
         'src/runtime_session_log.c', 'src/startup_phase.h', 'src/startup_phase.c')
     $testWsl = Convert-ToWslPath (Join-Path $root 'tests\fault_signal_tests.c')
     function Invoke-Posix([string]$Dir, [string]$Name) {
         $dirWsl = Convert-ToWslPath $Dir
-        $script = "set -e; cd '$dirWsl'; gcc -std=gnu11 -Wall -Wextra -Werror -pthread -I src '$testWsl' src/fault_signal_posix.c src/runtime_log_posix.c src/runtime_session_log.c src/startup_phase.c -o '/tmp/$Name' || exit 97; set +e; '/tmp/$Name'; code=`$?; rm -f '/tmp/$Name'; exit `$code"
-        $output = & wsl.exe -e sh -c $script 2>&1
+        $script = $script:WslCompilers + "set -e; cd '$dirWsl'; `$GCC -std=gnu11 -Wall -Wextra -Werror -pthread -I src '$testWsl' src/fault_signal_posix.c src/runtime_log_posix.c src/runtime_session_log.c src/startup_phase.c -o '/tmp/$Name' || exit 97; set +e; '/tmp/$Name'; code=`$?; rm -f '/tmp/$Name'; exit `$code"
+        $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
         return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($output) }
     }
     $name = 'sos_fault_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -129,6 +120,6 @@ try {
     }
     Write-Host "fault-signal mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $failures

@@ -8,18 +8,37 @@
   The game is installed from the launcher (Play page, Install game...), as in a release.
   Every run writes one new log (never overwritten): build\logs\build\build_NNN.log for a build alone, or with -Run the
   session log build\logs\sons_of_sparta_NNN.log, which holds the [build] section and then the loader's [run] lines.
+.PARAMETER Windows
+  The Windows build as one step of a report, with the platforms below. Alone it is the default build.
+.PARAMETER Linux
+  The Linux build in the WSL distribution UbuntuBuild (tools/build.sh, with its own incremental caches). Nothing to install or
+  open by hand: the distribution, the repository path and the arguments are resolved here.
+.PARAMETER Android
+  The signed ARM64 Release with FEX and the video core (tools\build-android.ps1 -Configuration Release -Fex -Gpu -RequireSigned
+  -NoDist) and the checks of its APK. A missing prerequisite or signing key blocks it with the reason; there is no unsigned fallback.
+.PARAMETER All
+  Windows, Linux and Android in one run and one report. The checks of every host dependency run first.
+.PARAMETER FailFast
+  With a platform switch: the platforms after the first failed one are reported BLOCKED instead of built.
 .PARAMETER Run
   After building, starts the game and returns its exit code. The launcher opens first when its rules say so.
 .PARAMETER Clean
-  Deletes build\cmake first (the installed game, the boot images and the logs are kept).
+  Deletes build\cmake first (the installed game, the boot images and the logs are kept). With -Linux, also cleans the Linux build.
+  Android builds are always incremental.
 .PARAMETER CheckImports
   With -Run, runs the headless import diagnostic instead of the game and prints the complete unresolved-import inventory.
 .PARAMETER TimeoutSeconds
   Diagnostic: kills the loader after this many seconds (and skips the launcher).
 .PARAMETER LoaderArgs
   Extra arguments for sons_of_sparta.exe (with -Run).
+.PARAMETER Verbose
+  Prints every build line in the terminal. Without it (and without -Run) the terminal shows one progress area and a
+  report; the complete output is under build\logs\validation (latest\summary.txt, latest\validation.log).
 .EXAMPLE
   .\tools\build.ps1
+  .\tools\build.ps1 -Linux
+  .\tools\build.ps1 -Android
+  .\tools\build.ps1 -All
   .\tools\build.ps1 -Run
   .\tools\build.ps1 -Run -CheckImports
 #>
@@ -28,11 +47,35 @@ param(
     [switch]$Run,
     [switch]$Clean,
     [switch]$CheckImports,
+    [switch]$Windows,
+    [switch]$Linux,
+    [switch]$Android,
+    [switch]$All,
+    [switch]$FailFast,
     [int]$TimeoutSeconds = 0,
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$LoaderArgs = @()
 )
 
 . (Join-Path $PSScriptRoot '_common.ps1')
+$showVerbose = [bool]($PSBoundParameters.ContainsKey('Verbose') -and $PSBoundParameters['Verbose'])
+$VerbosePreference = 'SilentlyContinue'
+if ($FailFast -and -not ($Windows -or $Linux -or $Android -or $All)) { Stop-Tool '-FailFast applies with -Windows, -Linux, -Android or -All' }
+if ($Windows -or $Linux -or $Android -or $All) {
+    if ($Run -or $CheckImports -or $TimeoutSeconds -or $LoaderArgs.Count) { Stop-Tool '-Windows, -Linux, -Android and -All only build: they do not combine with -Run, -CheckImports, -TimeoutSeconds or loader arguments' }
+    if ($Clean -and $Android -and -not ($All -or $Windows -or $Linux)) { Stop-Tool '-Clean applies to the Windows and Linux builds; Android builds are incremental' }
+    . (Join-Path $PSScriptRoot '_validation.ps1')
+    . (Join-Path $PSScriptRoot '_validation_project.ps1')
+    $context = New-ProjectValidationContext $script:RepoRoot $false
+    $context.FailFast = [bool]$FailFast
+    $spec = @{ Mode = 'build'; Windows = [bool]($All -or $Windows); Linux = [bool]($All -or $Linux); Android = [bool]($All -or $Android)
+               Clean = [bool]$Clean; Full = $false; Filter = @()
+               Command = ((@('build.ps1') + @(ConvertTo-ScriptArguments $PSBoundParameters)) -join ' ') }
+    exit (Invoke-PlatformRun $context $spec $showVerbose)
+}
+if (-not ($env:SOS_VALIDATION_CHILD -or $env:CI -or $showVerbose -or $Run -or $CheckImports)) {
+    . (Join-Path $PSScriptRoot '_validation.ps1')
+    exit (Invoke-CompactScript $PSCommandPath $PSBoundParameters 'Windows build (RelWithDebInfo)' 'Windows build' 'WINDOWS' 'windows-build.log' $false $true)
+}
 . (Join-Path $PSScriptRoot 'build_game.ps1')
 $config = 'RelWithDebInfo'
 $root = $script:RepoRoot
@@ -124,7 +167,7 @@ catch {
     Stop-Tool $_.Exception.Message
 }
 Close-BuildLog 0
-if (-not $Run) { return }
+if (-not $Run) { exit 0 }
 
 $running = @(Get-Process sons_of_sparta -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $loader })
 if ($running.Count -gt 0) {

@@ -85,6 +85,12 @@ typedef struct {
 void sos_prepare_controller_icons(const char* app0, const char* image_dir, const char* user_dir, int prompt_style,
                                   int build_supported, SosControllerIcons* icons);
 
+/* 1 while sos_prepare_controller_icons makes copies; done and total count the bytes it reads, writes and compares (total 0:
+ * not measured yet). Any thread may call it. */
+int sos_controller_icons_progress(unsigned long long* done, unsigned long long* total);
+/* Stops a running or later preparation of this process at its next block; nothing is kept and the next start prepares again. */
+void sos_controller_icons_cancel(void);
+
 typedef struct {
     const char* label;
     const char* title_id;

@@ -31,6 +31,7 @@
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/renderdoc.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "dcp_adpf_thread.h"
 
 namespace AmdGpu {
 
@@ -111,6 +112,7 @@ void Liverpool::ProcessCommands() {
 
 void Liverpool::Process(std::stop_token stoken) {
     Common::SetCurrentThreadName("shadPS4:GpuCommandProcessor");
+    [[maybe_unused]] DcpAdpf::FrameThread adpf_thread;
 #ifndef _WIN32
     if (clockid_t clock; pthread_getcpuclockid(pthread_self(), &clock) == 0) {
         DcpStats::gpu_thread_clock.store(static_cast<int>(clock));
@@ -124,12 +126,23 @@ void Liverpool::Process(std::stop_token stoken) {
 #endif
 
     const auto& device_lost = Common::DeviceLost::Global();
+    bool started = false; // the first submission: the renderer is complete
     while (!Common::DeviceLost::ShouldStop(device_lost, stoken)) {
         {
             const auto idle_start = std::chrono::steady_clock::now();
             std::unique_lock lk{submit_mutex};
-            Common::CondvarWait(submit_cv, lk, stoken,
-                                [this] { return num_commands || num_submits || submit_done; });
+            const auto woken = [this] { return num_commands || num_submits || submit_done; };
+            while (started && rasterizer && !woken() && !stoken.stop_requested()) {
+                lk.unlock();
+                const bool more = rasterizer->PumpIdle();
+                lk.lock();
+                if (!more) {
+                    break;
+                }
+                submit_cv.wait_for(lk, std::chrono::milliseconds(10), woken);
+            }
+            Common::CondvarWait(submit_cv, lk, stoken, woken);
+            started = true;
             DcpStats::gpu_idle_ns.fetch_add(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - idle_start).count(),
@@ -1441,8 +1454,10 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
     if (draw_prep) {
         draw_prep->EndSubmission();
     }
-    if (seq != NoSeq && DcpStats::enabled) {
+    if (seq != NoSeq) {
         DcpStats::submissions.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (seq != NoSeq && DcpStats::enabled) {
 #ifndef _WIN32 // dcp: per-thread rusage statistics are Linux-only
         if (rusage usage{}; getrusage(RUSAGE_THREAD, &usage) == 0) {
             DcpStats::gpu_user_us.store(u64(usage.ru_utime.tv_sec) * 1000000 + usage.ru_utime.tv_usec,

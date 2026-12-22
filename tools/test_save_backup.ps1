@@ -9,10 +9,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_save_backup_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'save_backup'
 $result = 0
 
 function Set-SaveFolder([string]$Name) {
@@ -32,7 +29,7 @@ try {
     $compat = Join-Path $root 'src\compat_win.c'
 
     $exe = Join-Path $temp 'save_backup_tests.exe'
-    & $clang @flags $test $saveSource $compat '-lbcrypt' '-pthread' '-o' $exe
+    $null = Invoke-ClangBuild $clang (@($flags) + @($test, $saveSource, $compat, '-lbcrypt', '-pthread', '-o', $exe)) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the save backup test' }
     Set-SaveFolder 'user'
     $run = Invoke-TimedProgram $exe 120
@@ -63,11 +60,11 @@ try {
         Edit-WorkspaceText $copy $mutation.Old $mutation.New
         $mutatedExe = Join-Path $work 'save_backup_tests.exe'
         Set-SaveFolder (Join-Path $name 'user')
-        $build = { & $clang @flags '-w' $test $copy $compat '-lbcrypt' '-pthread' '-o' $mutatedExe }
+        $build = { $null = Invoke-ClangBuild $clang (@($flags) + @('-w', $test, $copy, $compat, '-lbcrypt', '-pthread', '-o', $mutatedExe)) @($work) }
         if (Test-MutationDetected $mutation.Name $build $mutatedExe) { $detected++ } else { $result = 1 }
     }
     Write-Host "save backup mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

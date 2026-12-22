@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <utility>
 #include "video_core/amdgpu/regs_depth.h"
 #include "video_core/amdgpu/resource.h"
 #include "video_core/renderer_vulkan/vk_common.h"
@@ -51,6 +52,11 @@ struct ImageView {
 
     ImageView(ImageView&&) = default;
     ImageView& operator=(ImageView&&) = default;
+
+    /// The host format and aspect a view of `image` is created with.
+    static std::pair<vk::Format, vk::ImageAspectFlags> Resolve(const Vulkan::Instance& instance,
+                                                               const ImageViewInfo& info,
+                                                               const Image& image);
 
     ImageViewInfo info;
     vk::Format format{};

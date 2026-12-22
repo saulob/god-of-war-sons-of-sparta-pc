@@ -8,6 +8,7 @@
 #include <type_traits>
 
 #include "runtime_online.h"
+#include "sos_guest_call.h"
 #include "sos_pit_online_sites.h"
 
 namespace {
@@ -31,8 +32,8 @@ constexpr size_t kManagerFader = 0x108, kFaderRoot = 0x18;
 // IL2CPP methods are SysV and take a trailing MethodInfo*, which these non-generic methods ignore.
 template <typename Return, typename... Args>
 Return Call(int function, Args... args) {
-    using Native = Return (SOS_CHEAT_SYSV *)(Args..., const void*);
-    return reinterpret_cast<Native>(g_image + g_build->functions[function].begin)(args..., nullptr);
+    return sos_guest::Invoke<Return, Args..., const void*>(
+        g_image + g_build->functions[function].begin, args..., nullptr);
 }
 
 template <typename T>
@@ -253,7 +254,7 @@ int sos_pit_online_install(uint8_t* image, uint64_t size, const char* build_key,
         return hooks;
     };
     if (!runtime_online_play_enabled()) return report("online play is off");
-    if (!__builtin_cpu_supports("avx")) return report("AVX is required for the Pit lifecycle hooks");
+    if (!sos_guest_avx()) return report("AVX is required for the Pit lifecycle hooks");
     const SosPitOnlineBuild* build = nullptr;
     for (const auto* candidate : kPitOnlineBuilds) {
         if (build_key && std::strcmp(build_key, candidate->build) == 0) build = candidate;

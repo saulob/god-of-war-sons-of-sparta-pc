@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "controller_prompts_sites.h"
+#include "sos_guest_call.h"
 
 typedef struct {
     const char *build;
@@ -216,7 +217,7 @@ void sos_prompt_hook_arm(int style, const char *build_key) {
 }
 
 /* Called from the hooked method's stub on the game thread, with the InputOverseer in rdi. */
-__attribute__((sysv_abi)) void sos_prompt_hook_handler(uint8_t *overseer) {
+SOS_PROMPT_HOOK_SYSV void sos_prompt_hook_handler(uint8_t *overseer) {
     if (!overseer) return;
     int32_t device, used;
     memcpy(&device, overseer + g_hook.input_device, sizeof(device));
@@ -252,7 +253,11 @@ int sos_prompt_hook_install(uint8_t *image, uint64_t size, const char *build_key
         snprintf(message, message_size, "not applied: no room for the stub within reach of the image");
         return 0;
     }
-    const uint64_t handler = (uint64_t)(uintptr_t)sos_prompt_hook_handler;
+    const uint64_t handler = sos_guest_handler((const void *)sos_prompt_hook_handler, "prompt hook");
+    if (!handler) {
+        snprintf(message, message_size, "not applied: the guest CPU cannot call the handler");
+        return 0;
+    }
     uint8_t *at = stub;
     memcpy(at, kStubHead, sizeof(kStubHead));
     at += sizeof(kStubHead);

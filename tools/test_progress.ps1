@@ -259,7 +259,7 @@ Equal ((Get-SlowestGroups $tie 3 | ForEach-Object { $_.Name }) -join ',') 'group
 
 # Machine-readable output stays outside the reporter
 $runner = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'test.ps1')
-foreach ($marker in "Write-Host '    PASS'", 'Write-Host "    FAIL: $($result.Reason)"', 'Write-Host "    SKIPPED: $($result.Reason)"', 'Write-Host "Failed: $failed"', 'Write-Step (') {
+foreach ($marker in "Write-Host '    PASS'", 'Write-Host "    FAIL: $($Result.Reason)"', 'Write-Host "    SKIPPED: $($Result.Reason)"', 'Write-Host "Failed: $failed"', 'Write-Step (') {
     Check ($runner.Contains($marker)) "runner still prints $marker"
 }
 Check ($runner.IndexOf('Write-Host "Failed: $failed"') -gt $runner.IndexOf('Format-TimingSummary')) 'Failed line stays last'
@@ -364,6 +364,78 @@ Check ($frames[8] -match 'checks 500,000 / 1,000,000') 'real check progress stil
 if ($Show) { $frames }
 Complete-ProgressGroup $r 'PASS' 12
 Clear-ProgressLine $r
+
+# Groups that run beside each other (tools\test.ps1 -TestJobs)
+$sink = New-Capture
+$b = New-Reporter (Names 6) $false 15 $sink
+$b.Jobs = 3
+Start-ProgressBackground $b 'group-1' 0
+Start-ProgressBackground $b 'group-2' 0
+Start-ProgressBackground $b 'group-3' 0
+Check (Test-ProgressActive $b) 'groups running in the background count as running'
+Equal (Get-ProgressActive $b) 'group-1, group-2, group-3' 'the running groups are all named'
+$block = @(Format-ProgressBlock $b 1)
+Equal $block[1] 'group-1, group-2, group-3' 'the block names every running group'
+Check ($block[2] -match 'Running: 3' -and $block[2] -match 'ETA: calculating') 'the block counts the running groups and has no ETA before two groups ended'
+Complete-ProgressBackground $b 'group-2' 'PASS' 10
+Equal $b.Done 1 'a finished background group is counted once'
+Equal $b.Background.Count 2 'and leaves the running list'
+Check ($null -eq (Get-ProgressEta $b 10)) 'still no ETA with one group done under several jobs'
+Complete-ProgressBackground $b 'group-1' 'FAIL' 20 5
+Complete-ProgressBackground $b 'group-1' 'PASS' 21
+Equal $b.Done 2 'ending a group twice counts it once'
+$eta = Get-ProgressEta $b 20
+Check ($null -ne $eta -and $eta -ge 0) 'the ETA appears after two groups'
+$one = New-Reporter (Names 6) $false 15 (New-Capture)
+$four = New-Reporter (Names 6) $false 15 (New-Capture)
+$four.Jobs = 3
+foreach ($pair in @(@($one, 1), @($four, 3))) {
+    $reporter = $pair[0]
+    Finish $reporter 'PASS' 0 10
+    Finish $reporter 'PASS' 10 20
+}
+Check ((Get-ProgressEta $four 20) -lt (Get-ProgressEta $one 20)) 'the ETA of several jobs is shorter than the sequential one'
+$null = Update-Progress $b 40 -Force
+Check ($sink[-1] -match '^RUNNING group-3 \|') 'the heartbeat names the groups still running'
+Complete-ProgressBackground $b 'group-3' 'SKIPPED' 41
+Check ($b.Results[-1].State -eq 'SKIPPED' -and @(Get-SlowestGroups $b 3 | Where-Object { $_.Name -eq 'group-3' }).Count -eq 0) 'a skipped background group is not among the slowest'
+
+# ETA from the history of each group still to do, with reused results.
+$h = New-Reporter @('a', 'b', 'c', 'd')
+$h.Jobs = 2
+$h.Estimates = @{ a = 100.0; b = 50.0; c = 30.0; d = 20.0 }
+Equal ([Math]::Round((Get-ProgressEta $h 0))) 100 'ETA from history: half the total of two jobs, never below the longest group'
+Add-ProgressReused $h 'b' 'CACHED' 0
+Equal $h.Done 1 'a reused group is done at once'
+Equal $h.Cached 1 'a cached group is counted'
+Start-ProgressBackground $h 'a' 0
+$h.EtaShown = $null
+Equal ([Math]::Round((Get-ProgressEta $h 60))) 45 'ETA from history: the running group counts what is left of its estimate'
+$h.EtaShown = $null
+Equal ([Math]::Round((Get-ProgressEta $h 200))) 38 'ETA from history: a group past its estimate counts a quarter of it'
+Check ($h.Results[0].State -eq 'CACHED' -and @(Get-SlowestGroups $h 3).Count -eq 0) 'a cached group is not among the slowest'
+$alone = New-Reporter @('a', 'z')
+$alone.Jobs = 2
+$alone.Estimates = @{ a = 40.0; z = 30.0 }
+$alone.Alone['z'] = $true
+Equal ([Math]::Round((Get-ProgressEta $alone 0))) 70 'ETA from history: a group that runs alone adds to the others'
+$allReused = New-Reporter @('a', 'b')
+$allReused.Estimates = @{ a = 40.0; b = 30.0 }
+Add-ProgressReused $allReused 'a' 'CACHED' 0
+Add-ProgressReused $allReused 'b' 'REUSED' 0
+Equal ([Math]::Round((Get-ProgressEta $allReused 0))) 0 'ETA from history: nothing is left when every group was reused'
+Check ($allReused.Cached -eq 1 -and $allReused.Reused -eq 1) 'reused results are counted by origin'
+$mixed = New-Reporter @('a', 'b', 'c')
+$mixed.Jobs = 2
+Add-ProgressReused $mixed 'a' 'CACHED' 0
+Finish $mixed 'PASS' 0 20
+Check ($null -eq (Get-ProgressEta $mixed 20) -or (Get-ProgressEta $mixed 20) -ge 0) 'without a history the average of the groups that ran is used and cached ones are left out'
+$hb = New-Reporter @('a', 'b', 'c')
+$hb.Jobs = 2
+$hb.Estimates = @{ a = 40.0; b = 30.0; c = 10.0 }
+Add-ProgressReused $hb 'c' 'CACHED' 0
+Start-ProgressBackground $hb 'a' 0
+Check ((Format-HeartbeatDetail $hb 20) -match '^running 1, longest 0m 20s \| reused 1 \(cached 1\) \| ETA ') 'the heartbeat shows the longest running group and what was reused'
 
 if ($failures) { Write-Host "progress reporter tests failed: $failures of $checks checks"; exit 1 }
 Write-Host "progress reporter tests passed: $checks checks"

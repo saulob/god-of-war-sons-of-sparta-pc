@@ -14,6 +14,7 @@
 
 #include "game_files.h"
 #include "game_process.h"
+#include "localization/ui_text.h"
 #include "sos_cheats.h"
 #include "sos_keys.h"
 #include "sos_launcher.h"
@@ -36,6 +37,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {kWindowHeightKey, "1080"},
     {kMonitorKey, "1"},
     {kVSyncKey, "1"},
+    {kQuadListRouteKey, "default"},
     {kPresentationKey, kDefaultPresentation},
     {kUpscaleKey, "0"},
     {kSharpenKey, "1"},
@@ -63,6 +65,7 @@ constexpr ManagedSetting kBaseSettings[] = {
     {cheats::kMultipliers[1].key, "1"},
     {cheats::kMultipliers[2].key, "1"},
     {kDetailedLoggingKey, "1"},
+    {kLauncherLanguageKey, kUiLanguageDefault},
     {kAllowOverlayProgramsKey, "0"},
     {kOnlineEnabledKey, "0"},
     {kOnlineNameKey, "Player"},
@@ -160,15 +163,21 @@ bool IsValidSetting(std::string_view key, std::string_view value) {
     if (key == kControllerPromptsKey) {
         return sos_prompt_style_parse(std::string(value).c_str(), nullptr) != 0;
     }
+    if (key == kLauncherLanguageKey) {
+        return one_of({kUiLanguageSystem, kUiLanguageEnglish, kUiLanguagePortugueseBrazil});
+    }
     if (key == kDisplayModeKey) {
         return one_of({"windowed", "borderless"});
+    }
+    if (key == kQuadListRouteKey) {
+        return one_of({"default", "tessellation", "geometry", "triangles"});
     }
     if (key == kRenderResolutionKey) {
         return std::any_of(std::begin(sos_resolutions), std::end(sos_resolutions),
                            [&](const SosResolution& resolution) { return value == resolution.key; });
     }
     if (key == kAspectRatioKey) {
-        return std::any_of(std::begin(sos_aspect_ratios), std::end(sos_aspect_ratios),
+        return value == SOS_ASPECT_AUTO_KEY || std::any_of(std::begin(sos_aspect_ratios), std::end(sos_aspect_ratios),
                            [&](const SosAspectRatio& aspect) { return value == aspect.key; });
     }
     if (key == kAnisotropyKey) {
@@ -366,6 +375,10 @@ const char* OnOff(bool on) { return on ? "on" : "off"; }
 
 #ifdef _WIN32
 constexpr char kPlatform[] = "Windows x64";
+#elif defined(__ANDROID__) && defined(__aarch64__)
+constexpr char kPlatform[] = "Android ARM64";
+#elif defined(__ANDROID__)
+constexpr char kPlatform[] = "Android x86-64";
 #else
 constexpr char kPlatform[] = "Linux x86-64";
 #endif

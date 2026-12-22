@@ -4,16 +4,22 @@
 #
 #   tools/build-ffmpeg.sh PREFIX [WORK]     WORK keeps the downloaded tarball (default: a temporary folder)
 #   tools/build-ffmpeg.sh --check PREFIX    fails unless PREFIX holds that build
+#   tools/build-ffmpeg.sh --preflight       fails, naming what to install, unless the host can build it; installs nothing
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 die() { echo "ERROR: $*" >&2; exit 1; }
 to_unix() { if command -v cygpath >/dev/null; then cygpath -u "$1"; else printf '%s' "$1"; fi; }
 
-check_only=0
+check_only=0 preflight_only=0
 if [[ ${1:-} == --check ]]; then check_only=1; shift; fi
-prefix=$(to_unix "${1:?usage: tools/build-ffmpeg.sh [--check] PREFIX [WORK]}")
-[[ $prefix == /* ]] || die "PREFIX must be an absolute path: $prefix"
-prefix=$(realpath -m -- "$prefix")
+if [[ ${1:-} == --preflight ]]; then preflight_only=1; shift; fi
+if ((preflight_only)); then
+    prefix=/preflight
+else
+    prefix=$(to_unix "${1:?usage: tools/build-ffmpeg.sh [--check|--preflight] PREFIX [WORK]}")
+    [[ $prefix == /* ]] || die "PREFIX must be an absolute path: $prefix"
+    prefix=$(realpath -m -- "$prefix")
+fi
 pin=$root/gpu/ffmpeg.txt
 field() { awk -v key="$1" '{ gsub(/\r/, "") } $1 == key { $1 = ""; sub(/^ /, ""); print }' "$pin"; }
 version=$(field version) url=$(field url) sha256=$(field sha256) license=$(field license)
@@ -28,6 +34,41 @@ case $(uname -s) in
 esac
 cc=${CC:-clang}
 read -r -a options <<<"$(field configure) $(field "$platform")"
+
+# Everything the build needs from the host, reported together before anything is downloaded or compiled.
+preflight() {
+    local tool package missing=() packages=()
+    for tool in curl tar xz make nasm sha256sum "$cc"; do
+        command -v "$tool" >/dev/null && continue
+        missing+=("$tool")
+        case $tool in
+            xz) package=xz-utils ;;
+            sha256sum) package=coreutils ;;
+            clang) package=clang ;;
+            *) package=$tool ;;
+        esac
+        packages+=("$package")
+    done
+    if grep -qE 'https://\S+\.tar\.bz2( |$)' "$pin" && ! command -v bzip2 >/dev/null; then
+        missing+=(bzip2) packages+=(bzip2)
+    fi
+    if [[ $platform == linux ]]; then
+        if ! command -v pkg-config >/dev/null; then
+            missing+=(pkg-config) packages+=(pkg-config)
+        elif [[ " ${options[*]} " == *" --enable-vaapi "* ]] && ! pkg-config --exists 'libva >= 1.0.0' libva-drm; then
+            missing+=("libva and libva-drm development files (pkg-config)") packages+=(libva-dev)
+        fi
+    fi
+    ((${#missing[@]} == 0)) && return 0
+    echo "ERROR: the FFmpeg build is missing: ${missing[*]}" >&2
+    echo "Install it, for example on Debian or Ubuntu: sudo apt install ${packages[*]}" >&2
+    exit 1
+}
+if ((preflight_only)); then
+    preflight
+    echo "FFmpeg $version build tools are present"
+    exit 0
+fi
 
 stamp=$prefix/share/licenses/ffmpeg/dcp-build.stamp
 libraries=$prefix/share/licenses/ffmpeg/dcp-libs.sha256
@@ -48,9 +89,7 @@ fi
 if [[ -e $prefix && ! -f $stamp ]] && { [[ ! -d $prefix ]] || [[ -n $(ls -A -- "$prefix") ]]; }; then
     die "$prefix holds files tools/build-ffmpeg.sh did not install"
 fi
-for tool in curl tar xz make nasm sha256sum "$cc"; do
-    command -v "$tool" >/dev/null || die "Missing $tool"
-done
+preflight
 
 if [[ -n ${2:-} ]]; then
     work=$(to_unix "$2")
@@ -62,11 +101,19 @@ else
 fi
 fetch() { # url sha256 file
     if ! echo "$2  $3" | sha256sum -c --status - 2>/dev/null; then
-        echo "Fetching $1"
-        curl -fsSL --retry 3 -o "$3.part" "$1"
+        local cached=${UB_DL_CACHE:+$UB_DL_CACHE/$2}
+        if [[ -n $cached && -f $cached ]] && echo "$2  $cached" | sha256sum -c --status - 2>/dev/null; then
+            cp -f -- "$cached" "$3.part"
+        else
+            echo "Fetching $1"
+            curl -fsSL --retry 3 -o "$3.part" "$1"
+        fi
         echo "$2  $3.part" | sha256sum -c --status - ||
             { rm -f "$3.part"; die "$1 does not match the SHA-256 in gpu/ffmpeg.txt"; }
         mv -f "$3.part" "$3"
+        if [[ -n $cached && ! -f $cached ]]; then
+            { mkdir -p -- "$UB_DL_CACHE" && cp -f -- "$3" "$cached.part.$$" && mv -f -- "$cached.part.$$" "$cached"; } || true
+        fi
     fi
 }
 tarball=$work/ffmpeg-$version.tar.xz

@@ -26,10 +26,15 @@ typedef struct {
 #define DCP_GPU_FEATURE_SKIP_INTRO (1u << 5)
 /* 1 when a video core is linked in, 0 for the stub. */
 int dcpgpu_available(void);
+/* The pixel size of the display the game will use (the Monitor setting, 1-based; the Android surface), before
+ * dcpgpu_init; 0 when it cannot be measured. */
+int dcpgpu_display_size(int monitor, int *width, int *height);
 /* Registers kernel event queues (needed with or without graphics). */
 void dcpgpu_register_kernel(void);
 /* Creates window, renderer and GPU command processor; 0 on success. */
 int dcpgpu_init(const DcpGpuConfig *config);
+/* Why the last dcpgpu_init failed (Vulkan profile, missing features), or "". */
+const char *dcpgpu_last_error(void);
 /* Function for an imported NID ("NID#lib"), or 0 when the video core does not provide it. */
 uintptr_t dcpgpu_resolve(const char *scoped_nid);
 /* A compact one-line summary of the first-frame stages, for the STOP/crash report. */
@@ -38,6 +43,41 @@ void dcpgpu_first_frame_summary(char *out, size_t size);
  * on one line (src/runtime_stall.c). */
 void dcpgpu_frame_counts(uint64_t *flips, uint64_t *presents);
 void dcpgpu_progress_summary(char *out, size_t size);
+
+typedef struct {
+    uint64_t draw_calls;
+    uint64_t shaders_translated;
+    uint64_t pipelines_created;
+    uint64_t texture_uploads;
+    uint64_t bc_uploads;
+    uint64_t guest_non_black_samples;
+    uint64_t final_non_black_samples;
+    /* The non-black counters sample only while the opt-in pixel diagnostics (SOS_PIXEL_DIAG=1) run. */
+    int pixel_diag_enabled;
+} DcpGpuDiagCounters;
+/* Frame times cover the game frames presented since the last call (one caller); everything else counts from the start. */
+#define DCP_GPU_PASS_ENDS 11 /* DcpStats::PassEnd, named in runtime_performance.c */
+#define DCP_GPU_REFRESH_STEPS 5
+typedef struct {
+    uint64_t frames;
+    double mean_ms, median_ms, p95_ms, p99_ms, max_ms;
+    uint64_t refreshes[DCP_GPU_REFRESH_STEPS]; /* frames shown for 1, 2, 3, 4 and more refreshes at 60 Hz */
+    uint64_t draws, dispatches, submissions, passes, pass_ends[DCP_GPU_PASS_ENDS];
+    uint64_t passes_reopened, draws_joined; /* passes with the targets of the one before; draws that kept a pass open */
+    uint64_t gpu_wait_ns, frame_wait_ns;    /* threads blocked on the GPU, and the part that waits for the frame before */
+    uint64_t drain_wait_ns, idle_ns;        /* the command thread waiting for draw recording, and for the game */
+    uint64_t gpu_time_ns, smaa_time_ns, gpu_time_frames; /* GPU time of the frames that were measured */
+    uint64_t command_cpu_ns, draw_cpu_ns, recorder_cpu_ns; /* CPU time of the GPU threads, 0 when unknown */
+    uint64_t device_memory, device_memory_free, device_memory_limit; /* bytes held, the part free for new images, and the
+                                                                        use at which images are evicted; 0 before the first check */
+    uint64_t images_evicted, images_returned, images_recreated;
+} DcpGpuPerformance;
+/* 1 while the game screen is hidden and the game waits. */
+int dcpgpu_paused(void);
+void dcpgpu_performance(DcpGpuPerformance *out);
+/* Where the pixel diagnostics write their PNGs, named after the session log's number; callable before dcpgpu_init. */
+void dcpgpu_set_diag_dir(const char *dir, const char *session_log_path);
+void dcpgpu_diag_counters(DcpGpuDiagCounters *out);
 /* DEBUG_SAULO: GPU command waits and draw pipe drains (gpu/shim/common/fault_watch.h). */
 void dcpgpu_fault_watch_summary(char *out, size_t size);
 /* The first guest GPU operations (shader translation, SPIR-V, pipelines, draw, dispatch, acquire): each none, done,

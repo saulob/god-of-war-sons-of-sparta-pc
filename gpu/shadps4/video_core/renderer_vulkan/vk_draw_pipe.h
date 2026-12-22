@@ -21,12 +21,15 @@
 #include <cstring>
 #include <memory>
 #include <thread>
-#include <x86intrin.h>
 
 #include "common/assert.h"
 #include "common/fault_watch.h"
 #include "common/thread.h"
 #include "common/types.h"
+#include "dcp_adpf_thread.h"
+#include "dcp_cpu.h"
+#include "dcp_drain_gate.h"
+#include "dcp_toggles.h"
 
 namespace Vulkan {
 
@@ -35,7 +38,10 @@ public:
     /// Runs a packet on stage B.
     using Handler = void (*)(void* context, const u8* packet, u32 size);
 
-    DrawPipe(Handler handler_, void* context_) : handler{handler_}, context{context_} {
+    /// `sleeps_in_drain`: a stage A that waits longer than DrainSpinSeconds sleeps instead of
+    /// spinning, as stage B itself then mostly waits for the GPU.
+    DrawPipe(Handler handler_, void* context_, bool sleeps_in_drain_ = false)
+        : handler{handler_}, context{context_}, sleeps_in_drain{sleeps_in_drain_} {
         ring = std::make_unique<u8[]>(Capacity);
         thread = std::jthread([this](std::stop_token stop) { Run(stop); });
     }
@@ -112,17 +118,20 @@ public:
         DcpFaultWatch::DrainScope noted; // DEBUG_SAULO: SOS-8RNBA6
         const u32 slot = reason < NumReasons ? reason : ReasonRasterizer;
         ++drains_by_reason[slot];
-        const u64 start = __rdtsc();
+        const u64 start = DcpCpuTicks();
         for (u32 spins = 0; consumed.load(std::memory_order_acquire) != head; ++spins) {
-            if (spins < 4096) {
-                __builtin_ia32_pause();
+            if (sleeps_in_drain ? DcpCpuTicks() - start < drain_spin_ticks : spins < 4096) {
+                DcpCpuPause();
+            } else if (sleeps_in_drain) {
+                drain_gate.Sleep(consumed, head);
             } else {
                 std::this_thread::yield();
             }
         }
-        const u64 waited = __rdtsc() - start;
+        const u64 waited = DcpCpuTicks() - start;
         drain_cycles += waited;
         cycles_by_reason[slot] += waited;
+        DcpStats::drain_ticks.fetch_add(waited, std::memory_order_relaxed);
     }
 
     /// Stage A: position after the last committed packet; Reached(position) once B ran it.
@@ -148,6 +157,7 @@ private:
         u32 payload; ///< bytes written by the producer
     };
     static constexpr u64 Capacity = 16ull << 20;
+    static constexpr double DrainSpinSeconds = 100e-6;
 
     static constexpr u32 Align(u32 size) {
         return (size + 63) & ~63u;
@@ -155,12 +165,23 @@ private:
 
     void WaitForSpace(u64 at, u64 size) {
         while (at + size - consumed.load(std::memory_order_acquire) > Capacity) {
-            __builtin_ia32_pause();
+            DcpCpuPause();
+        }
+    }
+
+    /// Stage B: every packet before `at` is done.
+    void Consume(u64 at) {
+        if (sleeps_in_drain) {
+            drain_gate.Consume(consumed, at);
+        } else {
+            consumed.store(at, std::memory_order_release);
         }
     }
 
     void Run(std::stop_token stop) {
         Common::SetCurrentThreadName("dcp:DrawRec");
+        [[maybe_unused]] DcpAdpf::FrameThread adpf_thread;
+        DcpStats::draw_thread.Set();
         on_stage_b = true;
         stage_b_tid.store(static_cast<u32>(gettid()), std::memory_order_release);
         u64 at = 0;
@@ -177,7 +198,7 @@ private:
                     if (stop.stop_requested()) {
                         return;
                     }
-                    __builtin_ia32_pause();
+                    DcpCpuPause();
                     if (!(spins & 255) && std::chrono::steady_clock::now() >= spin_until) {
                         const u32 seen = wake.load(std::memory_order_seq_cst);
                         sleeping.store(true, std::memory_order_seq_cst);
@@ -193,28 +214,31 @@ private:
             const auto* header = reinterpret_cast<const Header*>(ring.get() + at % Capacity);
             if (header->size == 0) {
                 at += Capacity - at % Capacity;
-                consumed.store(at, std::memory_order_release);
+                Consume(at);
                 continue;
             }
-            const u64 start = __rdtsc();
+            const u64 start = DcpCpuTicks();
             DcpStartupWatch::SetGauge(DcpStartupWatch::StageBBusy, 1);
             handler(context, reinterpret_cast<const u8*>(header + 1), header->payload);
             DcpStartupWatch::SetGauge(DcpStartupWatch::StageBBusy, 0);
             DcpStartupWatch::Mark(DcpStartupWatch::StageBPacket);
-            busy_cycles.fetch_add(__rdtsc() - start, std::memory_order_relaxed);
+            busy_cycles.fetch_add(DcpCpuTicks() - start, std::memory_order_relaxed);
             at += header->size;
-            consumed.store(at, std::memory_order_release);
+            Consume(at);
         }
     }
 
     static inline thread_local bool on_stage_b = false;
     Handler handler;
     void* context;
+    const bool sleeps_in_drain;
+    const u64 drain_spin_ticks = static_cast<u64>(DcpCpuTickHz() * DrainSpinSeconds);
     std::unique_ptr<u8[]> ring;
     u64 head = 0; ///< stage A's write position
     u32 pending_size = 0;
     alignas(64) std::atomic<u64> published{0};
     alignas(64) std::atomic<u64> consumed{0};
+    DcpDrainGate drain_gate;
     alignas(64) std::atomic<u32> wake{0};
     std::atomic<bool> sleeping{false};
     std::atomic<u32> stage_b_tid{0};

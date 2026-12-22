@@ -1,0 +1,8 @@
+# SHA-256 digest of the Sons of Sparta PC Android release certificate (public, not a secret).
+# Until one line below holds the digest, tools\build-android.ps1 -Configuration Release -Fex -Gpu ends with
+# "no public APK" and copies nothing to dist. After creating the release keystore outside the repository, read the digest with:
+#   keytool -list -v -keystore <keystore> -alias <alias>      (the "SHA256:" line, without colons)
+# or from a signed APK:
+#   apksigner verify --print-certs <apk>                      ("certificate SHA-256 digest")
+# and put the 64 hexadecimal characters on their own line. Every later release must be signed by the same key.
+d5e33db79c84bafb45c509253644250851c447373fa2e3019c7017e309ef7d53

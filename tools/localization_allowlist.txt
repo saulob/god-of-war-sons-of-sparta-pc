@@ -1,0 +1,37 @@
+# Text the port shows as it is in every language: proper names, products, formats and identifiers. One per line, exact.
+# Names of the game, products, systems and drivers
+God of War: Sons of Sparta
+Sons of Sparta PC\n
+(experimental)
+Windows
+Linux
+Vulkan
+Direct3D 11 (experimental)
+OpenGL (experimental)
+Android ARM64 (experimental)
+Android x86-64 (experimental)
+Linux x86-64 (experimental)
+Mesa Turnip
+Mesa Turnip Legacy
+Turnip (Mesa)
+Turnip Legacy (Mesa)
+Turnip Legacy
+Mesa Turnip (Adreno)
+Mesa PanVK (Mali)
+Qualcomm (Adreno)
+32:9 Super Ultrawide
+60 FPS (Original)
+# The game's own Portuguese name is the same word
+Terror
+# Keyboard key names, as SDL names the other keys
+Enter
+# Values a Bug Report sends; the preview shows what is sent
+No crash detected
+Runtime crash
+Vulkan device lost + crash
+Prior Vulkan device lost
+# Rows whose English is built at runtime from a grade and a suffix (trophy_notice.h SampleNotice)
+built: Platinum Trophy (Preview)
+built: Gold Trophy (Preview)
+built: Silver Trophy (Preview)
+built: Bronze Trophy (Preview)

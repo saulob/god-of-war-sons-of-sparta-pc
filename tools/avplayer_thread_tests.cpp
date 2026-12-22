@@ -9,7 +9,16 @@
 
 #include "core/libraries/avplayer/avplayer_thread.h"
 
-extern "C" void runtime_thread_attach_host(const char*) {}
+static std::atomic<int> g_attached, g_detached, g_unpaired;
+static thread_local int t_attachments;
+extern "C" void runtime_thread_attach_host(const char*) {
+    ++g_attached;
+    if (t_attachments++) ++g_unpaired;
+}
+extern "C" void runtime_thread_detach_host(void) {
+    if (t_attachments-- != 1) ++g_unpaired;
+    ++g_detached;
+}
 
 using Libraries::AvPlayer::GuestThread;
 using namespace std::chrono_literals;
@@ -153,6 +162,24 @@ int main() {
         b.join();
         c.join();
         check(!worker.Joinable(), "the worker is still running");
+    });
+
+    within("every worker releases its guest attachment once, on its own thread", [] {
+        {
+            GuestThread worker;
+            for (int i = 0; i < 50; ++i) {
+                worker.Run([](std::stop_token) {});
+                worker.Stop();
+            }
+            worker.Run([](std::stop_token stop) {
+                while (!stop.stop_requested()) std::this_thread::sleep_for(1ms);
+            });
+            worker.Stop();
+            worker.Run([&](std::stop_token) { worker.Join(); });
+        }
+        while (g_detached != g_attached) std::this_thread::sleep_for(1ms);
+        check(g_attached > 50, "the workers did not attach");
+        check(g_unpaired == 0, "an attachment was released twice, not at all or on another thread");
     });
 
     std::printf(failures ? "%d failure(s)\n" : "all AvPlayer thread tests passed\n", failures);

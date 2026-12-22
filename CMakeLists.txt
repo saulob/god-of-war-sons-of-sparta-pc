@@ -1,8 +1,12 @@
 cmake_minimum_required(VERSION 3.24)
-project(sons_of_sparta_pc VERSION 0.2.0 LANGUAGES C CXX)
+project(sons_of_sparta_pc VERSION 0.3.0 LANGUAGES C CXX)
 
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "Build with Clang: MSYS2 CLANG64 on Windows.")
+endif()
+if (ANDROID)
+    add_subdirectory(android/native)
+    return()
 endif()
 if (NOT WIN32 AND NOT (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$"))
     message(FATAL_ERROR "Supported targets: Windows x64 and Linux x86_64.")
@@ -69,6 +73,7 @@ target_link_libraries(sos_atrac9 PUBLIC $<$<NOT:$<BOOL:${WIN32}>>:m>)
 set_target_properties(sos_atrac9 PROPERTIES C_EXTENSIONS ON)
 
 set(SOS_RUNTIME_SOURCES
+    src/guest_cpu_native.c
     src/guest_entry.c
     src/runtime.c
     src/runtime_kernel.c
@@ -104,6 +109,7 @@ set(SOS_RUNTIME_SOURCES
     src/redzone_analysis.c
     src/redzone_cache.c
     src/startup_profile.c
+    src/host_costs.c
     src/startup_overlay.c
     src/sos_skip_intro.c
     src/sos_skip_dialogue.c
@@ -117,6 +123,7 @@ set(SOS_RUNTIME_SOURCES
     src/runtime_module.c
     src/runtime_history.c
     src/runtime_stall.c
+    src/runtime_performance.c
     src/dcp_keys.c
     src/dcp_mouse.c
     src/runtime_online.cpp

@@ -9,10 +9,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_ultrawide_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'ultrawide'
 
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
@@ -27,7 +24,7 @@ $trgInclude = Join-Path $root 'third_party\trg-launcher\include'
 $trg = @()
 foreach ($name in 'settings', 'platform') {
     $object = Join-Path $temp "trg_$name.o"
-    & $clangxx $target '-std=c++17' '-O1' '-D_CRT_SECURE_NO_WARNINGS' '-I' $trgInclude '-c' (Join-Path $root "third_party\trg-launcher\src\$name.cpp") '-o' $object
+    $null = Invoke-ClangBuild $clangxx @($target, '-std=c++17', '-O1', '-D_CRT_SECURE_NO_WARNINGS', '-I', $trgInclude, '-c', (Join-Path $root "third_party\trg-launcher\src\$name.cpp"), '-o', $object) @($temp)
     if ($LASTEXITCODE -ne 0) { throw "could not compile the TRG $name" }
     $trg += $object
 }
@@ -46,8 +43,8 @@ function Build-Suite([string]$Exe, [string]$Workspace = '', [hashtable]$Replace 
     $objects = @()
     $defines = @((Get-StringDefine 'SOS_SOURCE_DIR' $rootText))
     if ($Loader) { $defines += (Get-StringDefine 'SOS_LOADER_SOURCE' $Loader.Replace('\', '/')) }
-    & $clangxx $target '-std=c++20' '-Wall' '-Wextra' '-Werror' '-O1' @defines @include @sources @objects @trg `
-        '-lshell32' '-lole32' '-lcomdlg32' '-lwinhttp' '-o' $Exe
+    $null = Invoke-ClangBuild $clangxx (@($target, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-O1') + @($defines) + @($include) + @($sources) + @($objects) + @($trg) +
+        @('-lshell32', '-lole32', '-lcomdlg32', '-lwinhttp', '-o', $Exe)) @($Workspace)
 }
 
 $result = 0
@@ -141,6 +138,6 @@ try {
     Write-Host "  [ultrawide] mutations: $($mutations.Count), detected: $detected"
     if ($detected -ne $mutations.Count) { $result = 1 }
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

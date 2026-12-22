@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #else
+#include <fcntl.h>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/param_build.h>
@@ -29,7 +30,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -54,6 +57,7 @@
 #ifndef SOS_INSTALL_BASELINE
 #include "build_diagnostics.h"
 #include "install_fs.h"
+#include "install_lock.h"
 #include "log_scrubber.h"
 #include "sos_launcher.h"
 #include "trg/platform.h"
@@ -1704,8 +1708,9 @@ void TestInstall(const fs::path& temp, const std::string& source) {
                   RawRead(update_paths.app0 / sos::PathFromUtf8(kBundle)) == v3.at(kBundle) &&
                   RawRead(update_paths.app0 / "Media" / "update_only.bin") == UpdateTree().at("Media/update_only.bin"),
               "the update holds the base's long files and its own");
-        Check(result.paths.longest_final == 251 && result.paths.longest_relative == sos::Utf8(sos::PathFromUtf8(kBundle).make_preferred()),
-              "its measured longest file is the base's bundle");
+        // Both bundles have 120 characters: the folder's own order decides between them.
+        const auto is_longest = [&](const char* bundle) { return result.paths.longest_relative == sos::Utf8(sos::PathFromUtf8(bundle).make_preferred()); };
+        Check(result.paths.longest_final == 251 && (is_longest(kBundle) || is_longest(kBundle2)), "its measured longest file is one of the base's bundles");
         Check(Installed(roots, base, "v3"), "the base stays installed");
         Check(sos::LastPreparedBuild(roots, g_builds) == &update, "the update is the active build");
         Check(InstallerLeftovers(roots.prepared).empty() && InstallerLeftovers(roots.image).empty(),
@@ -1773,6 +1778,115 @@ void TestInstall(const fs::path& temp, const std::string& source) {
     TestTaskState(temp, pkg_v1, pkg_v3);
     RawRemoveAll(root);
 }
+
+#ifndef SOS_INSTALL_BASELINE
+void TestInterruptedInstallRecovery(const fs::path& temp) {
+    const sos::GameRoots roots = RootsUnder(temp / "recover");
+    const sos::GamePaths paths = sos::BuildPaths(roots, g_builds[0]);
+    const auto with = [](fs::path dir, const char* suffix) {
+        dir += suffix;
+        return dir;
+    };
+    const fs::path app0_backup = with(paths.app0, ".install-backup"), app0_stage = with(paths.app0, ".install-temp");
+    const fs::path image_backup = with(paths.image_dir, ".install-backup"),
+                   image_stage = with(paths.image_dir, ".install-temp");
+
+    Step("an installation stopped during its swap: the previous one comes back");
+    RawWrite(paths.app0 / "eboot.bin", "new-incomplete");
+    RawWrite(app0_backup / "eboot.bin", "previous-good");
+    RawWrite(image_backup / "boot.bin", "previous-boot");
+    RawWrite(image_stage / "boot.bin", "new-boot");
+    {
+        std::atomic<bool> held{false}, release{false};
+        std::thread other([&] {
+            sos::FileLock lock(roots.prepared.parent_path() / sos::kInstallLockFile);
+            held = lock.held();
+            for (int i = 0; i < 500 && !release; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        });
+        for (int i = 0; i < 500 && !held; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        Check(held && !sos::FinishInterruptedInstalls(roots, g_builds) && RawExists(app0_backup),
+              "nothing is recovered while another installation holds the lock");
+        release = true;
+        other.join();
+    }
+    Check(sos::FinishInterruptedInstalls(roots, g_builds), "the interrupted swap is rolled back");
+    Check(RawRead(paths.app0 / "eboot.bin") == "previous-good" && RawRead(paths.image_dir / "boot.bin") == "previous-boot",
+          "the previous game and boot image are in place");
+    Check(!RawExists(app0_backup) && !RawExists(image_backup) && !RawExists(app0_stage) && !RawExists(image_stage),
+          "no backup or staging is left");
+
+    Step("an installation stopped after its swap: the new one stays");
+    RawWrite(app0_backup / "eboot.bin", "stale-backup");
+    RawWrite(app0_stage / "eboot.bin", "stale-stage");
+    Check(sos::FinishInterruptedInstalls(roots, g_builds) && RawRead(paths.app0 / "eboot.bin") == "previous-good" &&
+              !RawExists(app0_backup) && !RawExists(app0_stage),
+          "the installed game is kept and the leftovers go");
+
+    Step("a first installation stopped between its two renames keeps the finished boot image");
+    const sos::GameRoots fresh = RootsUnder(temp / "recover-first");
+    const sos::GamePaths first = sos::BuildPaths(fresh, g_builds[0]);
+    const fs::path first_stage = with(first.image_dir, ".install-temp");
+    RawWrite(first.app0 / "eboot.bin", "new-game");
+    RawWrite(first_stage / "boot.bin", "new-boot");
+    Check(sos::FinishInterruptedInstalls(fresh, g_builds) && RawRead(first.app0 / "eboot.bin") == "new-game" &&
+              RawRead(first.image_dir / "boot.bin") == "new-boot" && !RawExists(first_stage),
+          "the new installation is completed");
+}
+#endif
+
+#ifndef _WIN32
+// An Android picker document is reachable only through its descriptor: reopening /proc/self/fd/N fails with EACCES.
+void TestDescriptors(const fs::path& temp, const std::string& source) {
+    Step("an Android document: the package is read through its descriptor, never reopened by path");
+    const sos::GameBuild& base = g_builds[0];
+    const fs::path pkg = WritePackage(temp / "packages" / "document.pkg", BaseTree("v1"), BaseSfo(), source);
+    Check(!pkg.empty(), "the synthetic package was built");
+    const int fd = open(pkg.c_str(), O_RDONLY | O_CLOEXEC);
+    Check(fd >= 0, "the package opens");
+    if (geteuid() != 0 && chmod(pkg.c_str(), 0) == 0) {
+        sos::Package reopened;
+        const sos::PackageResult by_path = reopened.Open("/proc/self/fd/" + std::to_string(fd));
+        Check(by_path.code == sos::PackageResult::kReadFailed && by_path.fs.code == std::errc::permission_denied,
+              "reopening /proc/self/fd/N of an unreadable file fails with EACCES, as on Android: " + by_path.detail);
+    } else {
+        Note("running as root or chmod refused: the unreadable-path case is not reproduced here");
+    }
+    sos::Package package;
+    const sos::PackageResult opened = package.OpenDescriptor(fd, "document");
+    Check(opened.ok() && package.content_id() == kContentId, "OpenDescriptor reads the header: " + opened.detail);
+
+    const sos::GameRoots roots = RootsUnder(temp / "descriptor");
+    Recorder recorder;
+    const sos::InstallResult result =
+        sos::InstallPackageDescriptor(fd, "document.pkg", roots, HooksFor(recorder), g_builds);
+    Check(result.status == sos::InstallStatus::kInstalled,
+          "InstallPackageDescriptor installs: " + StatusText(result.status) + " " + result.detail);
+    Check(Installed(roots, base, "v1"), "the installed game is complete");
+    Check(InstallerLeftovers(roots.prepared).empty() && InstallerLeftovers(roots.image).empty(),
+          "no staging, backup or update folder is left");
+    Check(result.recognition == "package recognized: document.pkg is CUSA99999 1.00 TEST (base, layer 1 of 1)",
+          "the document's name stands for the package: " + result.recognition);
+    close(fd);
+    chmod(pkg.c_str(), 0644);
+
+    int pipe_fds[2];
+    Check(pipe(pipe_fds) == 0, "a pipe opens");
+    sos::Package streamed;
+    const sos::PackageResult refused = streamed.OpenDescriptor(pipe_fds[0], "stream");
+    Check(!refused.ok() && Has(refused.detail, "not a seekable file"), "a stream is refused: " + refused.detail);
+    const sos::GameRoots stream_roots = RootsUnder(temp / "stream");
+    Recorder stream_recorder;
+    const sos::InstallResult stream =
+        sos::InstallPackageDescriptor(pipe_fds[0], "stream", stream_roots, HooksFor(stream_recorder), g_builds);
+    Check(stream.status == sos::InstallStatus::kReadFailed && stream.stage == "Checking the package..." &&
+              !RawExists(stream_roots.prepared / "CUSA99999-1.00"),
+          "installing from a stream fails while checking the package and writes nothing: " + stream.detail);
+    close(pipe_fds[0]);
+    close(pipe_fds[1]);
+    RawRemoveAll(temp / "descriptor");
+    RawRemoveAll(temp / "stream");
+}
+#endif
 
 #endif
 
@@ -1950,6 +2064,10 @@ int main(int argc, char** argv) {
     TestErrors(g_sandbox);
     TestExtract(g_sandbox, source);
     TestInstall(g_sandbox, source);
+    TestInterruptedInstallRecovery(g_sandbox);
+#ifndef _WIN32
+    TestDescriptors(g_sandbox, source);
+#endif
     TestConsolidated(g_sandbox, source);
     sos::installfs::SetFaultHookForTesting({});
 #endif

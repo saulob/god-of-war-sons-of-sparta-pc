@@ -1,6 +1,7 @@
 /* Narrow, explicit PS4 libc contracts. No automatic success stubs. */
 #define _CRT_RAND_S
 #include "runtime.h"
+#include "guest_cpu.h"
 #include "startup_phase.h"
 #include "dcpgpu.h"
 #include "runtime_log.h"
@@ -22,6 +23,27 @@ static uint64_t capabilities;
 static _Atomic size_t guards_acquired, guards_released;
 static uint64_t stack_canary;
 static _Atomic size_t memory_calls;
+static RuntimeStopHandler stop_handler;
+static const volatile int *cancel_flag;
+#ifdef __ANDROID__
+/* Data imports the guest dereferences must sit below the PS4 pointer range; library statics may not. */
+typedef struct {
+    uint64_t stack_canary;
+    int32_t need_libc_internal;
+    int32_t pad;
+    const char *progname;
+    char progname_buf[32];
+} LowRuntimeData;
+static LowRuntimeData *low_data;
+#endif
+void runtime_set_stop_handler(RuntimeStopHandler handler) { stop_handler = handler; }
+int runtime_stop(const char *reason, int code) {
+    if (!stop_handler) return 0;
+    stop_handler(reason ? reason : "runtime stop", code);
+    return guest_cpu_return_now(0);
+}
+void runtime_set_cancel_flag(const volatile int *flag) { cancel_flag = flag; }
+int runtime_is_cancelled(void) { return cancel_flag && *cancel_flag != 0; }
 static uintptr_t guest_image_base;
 static uint64_t guest_image_size;
 
@@ -41,6 +63,39 @@ void runtime_describe_guest_address(uintptr_t address, char *out, size_t size) {
         return;
     }
     snprintf(out,size,"host address 0x%llx",(unsigned long long)address);
+}
+static size_t signal_text(char *out,size_t size,size_t n,const char *text) {
+    while (text && *text && n+1<size) out[n++]=*text++;
+    return n;
+}
+static size_t signal_hex(char *out,size_t size,size_t n,uint64_t value) {
+    char digits[17]; int count=0;
+    do { digits[count++]="0123456789abcdef"[value&15]; value>>=4; } while (value && count<16);
+    n=signal_text(out,size,n,"0x");
+    while (count && n+1<size) out[n++]=digits[--count];
+    return n;
+}
+size_t runtime_signal_describe_guest_address(uintptr_t address, char *out, size_t size, size_t used) {
+    if (!out || used+1>=size) return used;
+    const char *path=NULL; uint64_t offset=0,image_offset=0; int linked=0;
+    if (runtime_module_signal_locate(address,&path,&offset,&image_offset,&linked)) {
+        used=signal_text(out,size,used," (");
+        if (linked) {
+            used=signal_text(out,size,used,"guest image+");
+            used=signal_hex(out,size,used,image_offset);
+            used=signal_text(out,size,used,", ");
+        }
+        used=signal_text(out,size,used,path);
+        used=signal_text(out,size,used,"+");
+        used=signal_hex(out,size,used,offset);
+        used=signal_text(out,size,used,")");
+    } else if (guest_image_base && address>=guest_image_base && address-guest_image_base<guest_image_size) {
+        used=signal_text(out,size,used," (guest image+");
+        used=signal_hex(out,size,used,address-guest_image_base);
+        used=signal_text(out,size,used,")");
+    }
+    out[used]=0;
+    return used;
 }
 void runtime_log_exit_request(const char *api, int status, uintptr_t caller) {
     char where[320];
@@ -167,7 +222,21 @@ void runtime_start(uint64_t flags) {
     fclose(random);
 #endif
     stack_canary &= ~UINT64_C(255);
+#ifdef __ANDROID__
+    if (!low_data && runtime_memory_user_top()) {
+        low_data = runtime_low_map(4096, 1 | 2); /* PROT_READ | PROT_WRITE */
+        if (low_data) {
+            memset(low_data, 0, sizeof(*low_data));
+            low_data->need_libc_internal = 1;
+            memcpy(low_data->progname_buf, "eboot.bin", sizeof("eboot.bin"));
+            low_data->progname = low_data->progname_buf;
+        }
+    }
+    if (low_data) low_data->stack_canary = stack_canary;
+#endif
 }
+static void (*feature_report)(void);
+void runtime_set_feature_report(void (*report)(void)) { feature_report = report; }
 void runtime_report(void) {
     printf("Runtime: _init_env=%zu, atexit=%zu, __cxa_atexit=%zu, registered handlers=%zu\n",
            calls_init, calls_atexit, calls_cxa, handler_count);
@@ -182,6 +251,7 @@ void runtime_report(void) {
     runtime_ajm_report();
     runtime_json_report();
     runtime_pad_report();
+    if (feature_report) feature_report();
     runtime_move_report();
     runtime_content_report();
     runtime_memory_report();
@@ -227,8 +297,12 @@ void runtime_finalize(void *dso) {
         if (!i) { pthread_mutex_unlock(&handler_lock); return; }
         ExitHandler handler = handlers[i-1]; handlers[i-1].active = 0;
         pthread_mutex_unlock(&handler_lock);
-        if (handler.with_arg) handler.callback.with_arg(handler.argument);
-        else handler.callback.plain();
+        if (handler.with_arg) {
+            uint64_t arg = (uint64_t)(uintptr_t)handler.argument;
+            guest_call((uintptr_t)handler.callback.with_arg, &arg, 1);
+        } else {
+            guest_call((uintptr_t)handler.callback.plain, NULL, 0);
+        }
     }
 }
 static ABI void guest_finalize(void *dso) { runtime_finalize(dso); }
@@ -261,8 +335,9 @@ static ABI void guard_release(uint64_t *guard) {
 static ABI void guard_abort(uint64_t *guard) {
     atomic_fetch_and_explicit((_Atomic uint64_t *)guard, UINT64_C(0xffffffff), memory_order_release);
 }
-static ABI __attribute__((noreturn)) void stack_fail(void) {
+static ABI void stack_fail(void) {
     fputs("STOP: guest stack protector detected corruption\n", stderr);
+    if (runtime_stop("guest stack protector detected corruption", 22)) return;
     runtime_exit(22);
 }
 static ABI void *guest_memset(void *dst, int value, size_t size) {
@@ -278,7 +353,7 @@ static ABI int guest_memcmp(const void *a, const void *b, size_t size) {
     atomic_fetch_add_explicit(&memory_calls,1,memory_order_relaxed); return memcmp(a, b, size);
 }
 static ABI size_t guest_strlen(const char *text) { return strlen(text); }
-static ABI __attribute__((noreturn)) void guest_libc_exit(int status) {
+static ABI void guest_libc_exit(int status) {
     sos_startup_phase("guest exit requested");
     runtime_log_exit_request("exit",status,(uintptr_t)__builtin_return_address(0));
     runtime_finalize(NULL);
@@ -286,25 +361,28 @@ static ABI __attribute__((noreturn)) void guest_libc_exit(int status) {
     runtime_online_leave();
     dcpgpu_touch_release(); /* Gamescope touch mode back to each root: nothing tears down after _Exit */
     if (status == 0) runtime_log_mark_clean_exit();
+    if (runtime_stop("guest requested exit", status)) return;
     runtime_log_finalize();
     runtime_exit(status);
 }
-static ABI __attribute__((noreturn)) void guest_quick_exit(int status) {
+static ABI void guest_quick_exit(int status) {
     sos_startup_phase("guest exit requested");
     runtime_log_exit_request("quick_exit",status,(uintptr_t)__builtin_return_address(0));
     runtime_report();
     runtime_online_leave();
     dcpgpu_touch_release(); /* Gamescope touch mode back to each root: nothing tears down after _Exit */
     if (status==0) runtime_log_mark_clean_exit();
+    if (runtime_stop("guest requested quick_exit", status)) return;
     runtime_log_finalize();
     runtime_exit(status);
 }
-static ABI __attribute__((noreturn)) void guest_abort(void) {
+static ABI void guest_abort(void) {
     sos_startup_phase("guest abort requested");
     runtime_log_exit_request("abort",134,(uintptr_t)__builtin_return_address(0));
     runtime_report();
     dcpgpu_touch_release(); /* Gamescope touch mode back to each root: nothing tears down after _Exit */
     runtime_log_mark_crash();
+    if (runtime_stop("guest abort", 134)) return;
     runtime_log_finalize();
     runtime_exit(134);
 }
@@ -322,6 +400,14 @@ uintptr_t runtime_resolve(const char *name, int is_data) {
     name=canonical_name(name,canonical);
     if (is_data) {
         static int32_t need_libc_internal = 1; /* SDK marker variable referenced by Fios2 */
+#ifdef __ANDROID__
+        if (low_data) {
+            if (!strcmp(name, "f7uOxY9mM1U#libkernel")) return (uintptr_t)&low_data->stack_canary;
+            if (!strcmp(name, "ZT4ODD2Ts9o#libSceLibcInternal")) return (uintptr_t)&low_data->need_libc_internal;
+            if (!strcmp(name, "djxxOmW6-aw#libkernel")) return (uintptr_t)&low_data->progname;
+            return 0;
+        }
+#endif
         if (!strcmp(name, "f7uOxY9mM1U#libkernel")) return (uintptr_t)&stack_canary;
         if (!strcmp(name, "ZT4ODD2Ts9o#libSceLibcInternal")) return (uintptr_t)&need_libc_internal;
         static const char *progname = "eboot.bin";

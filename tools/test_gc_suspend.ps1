@@ -8,10 +8,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_gc_suspend_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'gc_suspend'
+try {
 $source = Join-Path $temp 'test.c'
 @'
 #include "runtime.h"
@@ -262,7 +260,7 @@ $clang = Join-Path $tc.Bin 'clang.exe'
 $exe = Join-Path $temp 'test.exe'
 & $clang '--target=x86_64-w64-mingw32' '-std=c11' '-Wall' '-Wextra' '-Werror' '-D_WIN32_WINNT=0x0A00' '-DNTDDI_VERSION=0x0A000007' `
     '-I' (Join-Path $root 'src') '-I' (Join-Path $root 'launcher') '-I' (Join-Path $root 'gpu\shim') `
-    $source (Join-Path $root 'src\runtime_thread.c') (Join-Path $root 'src\guest_entry.c') `
+    $source (Join-Path $root 'src\runtime_thread.c') (Join-Path $root 'src\guest_entry.c') (Join-Path $root 'src\guest_cpu_native.c') `
     (Join-Path $PSScriptRoot 'startup_profile_stubs.c') (Join-Path $root 'src\runtime_signal.c') `
     (Join-Path $root 'src\runtime_sema.c') (Join-Path $root 'src\runtime_eventflag.c') `
     (Join-Path $root 'src\runtime_mutex.c') '-pthread' '-o' $exe
@@ -270,5 +268,7 @@ if ($LASTEXITCODE -ne 0) { throw 'could not compile the GC suspend test' }
 $env:PATH = "$($tc.Bin);$env:PATH"
 & $exe
 $result = $LASTEXITCODE
-Remove-Item -LiteralPath $temp -Recurse -Force
+} finally {
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
+}
 exit $result

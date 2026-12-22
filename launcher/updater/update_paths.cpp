@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cwctype>
+#include <fstream>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #include "release_assets.h"
@@ -70,6 +74,58 @@ bool IsLinkReparsePoint([[maybe_unused]] const std::filesystem::path& path) {
 #else
   return false;
 #endif
+}
+
+// remove_all may walk through a junction, so a tree holding a link is left alone.
+bool HoldsLink(const std::filesystem::path& folder) {
+  std::error_code ec;
+  const std::filesystem::file_status status = std::filesystem::symlink_status(folder, ec);
+  if (status.type() == std::filesystem::file_type::not_found) {
+    return false;
+  }
+  if (ec || std::filesystem::is_symlink(status) || IsLinkReparsePoint(folder)) {
+    return true;
+  }
+  if (!std::filesystem::is_directory(status)) {
+    return false;
+  }
+  for (std::filesystem::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+    if (it->is_symlink(ec) || IsLinkReparsePoint(it->path())) {
+      return true;
+    }
+  }
+  return static_cast<bool>(ec);
+}
+
+// A backup holds the only copy of the files an interrupted update replaced; when in doubt it counts as held.
+bool HoldsBackup(const std::filesystem::path& workspace) {
+  const std::filesystem::path backup = workspace / "backup";
+  std::error_code ec;
+  if (std::filesystem::symlink_status(backup, ec).type() == std::filesystem::file_type::not_found) {
+    return false;
+  }
+  const bool empty = std::filesystem::is_empty(backup, ec);
+  return ec || !empty;
+}
+
+// Another launcher's sweep or an antivirus can hold a file for a moment, and Windows refuses to delete it meanwhile.
+bool RemoveTree(const std::filesystem::path& path) {
+#if defined(_WIN32)
+  constexpr int kRetries = 20;
+#else
+  constexpr int kRetries = 0;
+#endif
+  for (int attempt = 0;; ++attempt) {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+    if (!ec) {
+      return true;
+    }
+    if (attempt >= kRetries) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
 }
 
 }  // namespace
@@ -202,11 +258,12 @@ bool IsProtectedRelativePath(std::string_view normalized_path) {
       "sce_sys", "sce_module", "prepared", "extracted", "image", "dlc", "cusa57767"};
   static constexpr const char* kProtectedFiles[] = {
       "sons_of_sparta.ini", "keys.json", "last_run.log", "last_run.prev.log", "eboot.bin", "param.sfo", "boot.bin",
-      "content.bin", "image.json", "imports.json", "param.bin", "memory.dat", "trophy_key.bin"};
+      "content.bin", "image.json", "imports.json", "param.bin", "memory.dat", "trophy_key.bin",
+      "trg-updater.log", "trg-updater.job", "trg-updater.pending"};
   static constexpr const char* kProtectedExtensions[] = {
       ".pkg", ".sfo", ".self", ".sprx", ".prx", ".elf", ".cpk", ".psarc", ".plt", ".trp", ".sav", ".dat",
       ".log", ".dmp", ".pdb", ".ilk", ".obj", ".bin", ".ini", ".json", ".key", ".meta", ".spv", ".part",
-      ".bak", ".tmp", ".zip", ".7z", ".rar", ".tar", ".gz", ".appimage"};
+      ".bak", ".tmp", ".pending", ".zip", ".7z", ".rar", ".tar", ".gz", ".appimage"};
 
   const std::string path = Lower(normalized_path);
   size_t start = 0;
@@ -322,6 +379,111 @@ bool HasReparseAncestor(const std::filesystem::path& path, const std::filesystem
     }
   }
   return IsLinkReparsePoint(root);
+}
+
+bool MarkUpdateWorkspace(const std::filesystem::path& path) {
+  std::ofstream out(path / PathFromUtf8(kWorkspaceOwnerName), std::ios::binary | std::ios::trunc);
+  out << kWorkspaceOwner;
+  out.close();
+  return !out.fail();
+}
+
+bool CreateUpdateWorkspace(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (!std::filesystem::create_directory(path, ec)) {
+    return false;
+  }
+  if (MarkUpdateWorkspace(path)) {
+    return true;
+  }
+  std::filesystem::remove(path / PathFromUtf8(kWorkspaceOwnerName), ec);
+  std::filesystem::remove(path, ec);
+  return false;
+}
+
+bool IsUpdateWorkspace(const std::filesystem::path& path) {
+  if (!path.is_absolute() || !Utf8Path(path.filename()).starts_with(kWorkspacePrefix) || IsLinkReparsePoint(path)) {
+    return false;
+  }
+  std::error_code ec;
+  const std::filesystem::path temporary = std::filesystem::temp_directory_path(ec);
+  if (ec || temporary.empty()) {
+    return false;
+  }
+  const std::filesystem::path root = std::filesystem::canonical(temporary, ec);
+  if (ec) {
+    return false;
+  }
+  const std::filesystem::path resolved = std::filesystem::canonical(path, ec);
+  if (ec || !SameComponent(resolved.parent_path(), root) || !SameComponent(resolved.filename(), path.filename())) {
+    return false;
+  }
+  if (!std::filesystem::is_directory(std::filesystem::symlink_status(path, ec)) || ec) {
+    return false;
+  }
+  const std::filesystem::path owner = path / PathFromUtf8(kWorkspaceOwnerName);
+  if (!IsRegularFile(owner)) {
+    return false;
+  }
+  std::ifstream in(owner, std::ios::binary);
+  std::string text(kWorkspaceOwner.size() + 1, '\0');
+  in.read(text.data(), std::streamsize(text.size()));
+  text.resize(size_t(in.gcount()));
+  return text == kWorkspaceOwner;
+}
+
+bool RemoveUpdateFolder(const std::filesystem::path& path) {
+  const std::filesystem::path target = path.lexically_normal();
+  std::filesystem::path workspace = target;
+  while (workspace.has_relative_path() && !IsUpdateWorkspace(workspace)) {
+    workspace = workspace.parent_path();
+  }
+  if (!workspace.has_relative_path() || !PathIsWithin(target, workspace) ||
+      (target != workspace && HasReparseAncestor(target, workspace)) || HoldsLink(target)) {
+    return false;
+  }
+  std::error_code ec;
+  if (target == workspace) {
+    // The owner file goes last, so a partly removed workspace is still recognised next time.
+    std::vector<std::filesystem::path> entries;
+    for (std::filesystem::directory_iterator it(workspace, ec), end; !ec && it != end; it.increment(ec)) {
+      if (it->path().filename() != PathFromUtf8(kWorkspaceOwnerName)) {
+        entries.push_back(it->path());
+      }
+    }
+    if (ec || !std::all_of(entries.begin(), entries.end(), RemoveTree)) {
+      return false;
+    }
+  }
+  return RemoveTree(target);
+}
+
+size_t RemoveStaleUpdateWorkspaces(std::filesystem::file_time_type cutoff, const std::function<bool()>& stop) {
+  std::error_code ec;
+  const std::filesystem::path root = std::filesystem::temp_directory_path(ec);
+  if (ec || root.empty()) {
+    return 0;
+  }
+  std::vector<std::filesystem::path> stale;
+  const auto stopped = [&stop] { return stop && stop(); };
+  for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end && !stopped(); it.increment(ec)) {
+    std::error_code entry_error;
+    // The age comes first: reading the owner file of a workspace in use would block its removal. The listing's cached
+    // time can lag behind the folder's own.
+    if (Utf8Path(it->path().filename()).starts_with(kWorkspacePrefix) &&
+        std::filesystem::last_write_time(it->path(), entry_error) < cutoff && !entry_error &&
+        IsUpdateWorkspace(it->path()) && !HoldsBackup(it->path())) {
+      stale.push_back(it->path());
+    }
+  }
+  size_t removed = 0;
+  for (const std::filesystem::path& workspace : stale) {
+    if (stopped()) {
+      break;
+    }
+    removed += RemoveUpdateFolder(workspace) ? 1 : 0;
+  }
+  return removed;
 }
 
 }  // namespace trg::update

@@ -19,5 +19,7 @@ bool LaunchUpdateHelper(const std::filesystem::path& helper, const std::filesyst
 bool ApplyAppImageUpdate(const std::filesystem::path& downloaded, const std::filesystem::path& appimage,
                          const std::vector<std::string>& arguments, std::string& error);
 bool WaitForProcess(unsigned long pid, int timeout_ms, std::string& error);
+// True when an interrupted update was handed to the installation's helper; the launcher must then exit.
+bool StartInterruptedInstallRecovery(const std::filesystem::path& install_dir, std::string& error);
 
 }  // namespace trg::update

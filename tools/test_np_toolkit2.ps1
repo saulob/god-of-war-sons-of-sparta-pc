@@ -8,8 +8,9 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
 $temp = New-SosTestDirectory 'np_toolkit2'
-$source = Join-Path $temp 'test.c'
-@'
+try {
+    $source = Join-Path $temp 'test.c'
+    @'
 #include "runtime.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -185,22 +186,24 @@ int main(void) {
 }
 '@ | Set-Content -LiteralPath $source -Encoding ascii
 
-$tc = Resolve-Toolchain 'auto'
-$clang = Join-Path $tc.Bin 'clang.exe'
-$exe = Join-Path $temp 'test.exe'
-& $clang '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-D_WIN32_WINNT=0x0A00' '-DNTDDI_VERSION=0x0A000007' `
-    '-I' (Join-Path $root 'src') '-I' (Join-Path $root 'launcher') '-I' (Join-Path $root 'gpu\shim') `
-    $source (Join-Path $root 'src\runtime_np_toolkit2.c') '-pthread' '-o' $exe
-if ($LASTEXITCODE -ne 0) { throw 'could not compile the NpToolkit2 test' }
-$env:PATH = "$($tc.Bin);$env:PATH"
-& $exe
-$result = $LASTEXITCODE
-# A just-built test.exe can stay locked for a moment (an antivirus scan, the process still ending): retry, and never
-# let the cleanup of a temp folder decide the result of the checks.
-for ($attempt = 0; $attempt -lt 10 -and (Test-Path -LiteralPath $temp); ++$attempt) {
-    try { Remove-SosTestDirectory $temp -AllowSubdirectories } catch { Start-Sleep -Milliseconds 500 }
+    $tc = Resolve-Toolchain 'auto'
+    $clang = Join-Path $tc.Bin 'clang.exe'
+    $exe = Join-Path $temp 'test.exe'
+    & $clang '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-D_WIN32_WINNT=0x0A00' '-DNTDDI_VERSION=0x0A000007' `
+        '-I' (Join-Path $root 'src') '-I' (Join-Path $root 'launcher') '-I' (Join-Path $root 'gpu\shim') `
+        $source (Join-Path $root 'src\runtime_np_toolkit2.c') '-pthread' '-o' $exe
+    if ($LASTEXITCODE -ne 0) { throw 'could not compile the NpToolkit2 test' }
+    $env:PATH = "$($tc.Bin);$env:PATH"
+    & $exe
+    $result = $LASTEXITCODE
+} finally {
+    # A just-built test.exe can stay locked for a moment (an antivirus scan, the process still ending): retry, and never
+    # let the cleanup of a temp folder decide the result of the checks.
+    for ($attempt = 0; $attempt -lt 10 -and (Test-Path -LiteralPath $temp); ++$attempt) {
+        try { Remove-SosTestDirectory $temp -AllowSubdirectories } catch { Start-Sleep -Milliseconds 500 }
+    }
+    if (Test-Path -LiteralPath $temp) { Write-Warning "could not remove $temp"; $result = 1 }
 }
-if (Test-Path -LiteralPath $temp) { Write-Warning "could not remove $temp"; $result = 1 }
 
 $python = (Get-Command python -ErrorAction SilentlyContinue)
 if ($python) {

@@ -1246,6 +1246,12 @@ int64_t runtime_file_fstat(int fd,void *s) { return do_fstat(fd,s); }
 int64_t runtime_file_getdents(int fd,char *b,uint64_t n,int64_t *base) { return do_getdents(fd,b,n,base); }
 int runtime_file_is_open(int fd) { return (fd>=0 && fd<3) || get(fd)!=NULL; }
 int runtime_file_translate(const char *guest,char *out,size_t size) { return translate(guest,out,size); }
+void runtime_file_counts(size_t *opens_out, size_t *reads_out, uint64_t *bytes_read_out, size_t *missing_out) {
+    if (opens_out) *opens_out = __atomic_load_n(&opens, __ATOMIC_RELAXED);
+    if (reads_out) *reads_out = __atomic_load_n(&reads, __ATOMIC_RELAXED);
+    if (bytes_read_out) *bytes_read_out = __atomic_load_n(&bytes_read, __ATOMIC_RELAXED);
+    if (missing_out) *missing_out = __atomic_load_n(&missing, __ATOMIC_RELAXED);
+}
 void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);

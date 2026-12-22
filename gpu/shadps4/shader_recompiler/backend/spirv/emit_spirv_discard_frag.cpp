@@ -11,11 +11,10 @@ namespace Shader::Backend::SPIRV {
 
 using Sirit::Id;
 
-constexpr u32 SPIRV_VERSION_1_5 = 0x00010500;
-
 struct DiscardShaderEmitter : public Sirit::Module {
-    explicit DiscardShaderEmitter(const std::array<Shader::OutputMap, 3>& outputs)
-        : Sirit::Module{SPIRV_VERSION_1_5} {
+    explicit DiscardShaderEmitter(const std::array<Shader::OutputMap, 3>& outputs,
+                                  u32 spirv_version, bool supports_demote_)
+        : Sirit::Module{spirv_version}, supports_demote{supports_demote_} {
         void_id = TypeVoid();
         bool_id = TypeBool();
         float_id = TypeFloat(32);
@@ -54,8 +53,10 @@ struct DiscardShaderEmitter : public Sirit::Module {
         ASSERT_MSG(locations.size() <= 2, "more than 2 clip planes locations");
 
         AddCapability(spv::Capability::Shader);
-        AddExtension("SPV_EXT_demote_to_helper_invocation");
-        AddCapability(spv::Capability::DemoteToHelperInvocation);
+        if (supports_demote) {
+            AddExtension("SPV_EXT_demote_to_helper_invocation");
+            AddCapability(spv::Capability::DemoteToHelperInvocation);
+        }
         SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
         const Id void_function{TypeFunction(void_id)};
         main = OpFunction(void_id, spv::FunctionControlMask::MaskNone, void_function);
@@ -94,8 +95,13 @@ struct DiscardShaderEmitter : public Sirit::Module {
             OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
             OpBranchConditional(clipped, kill_label, merge_label);
             AddLabel(kill_label);
-            OpDemoteToHelperInvocationEXT();
-            OpBranch(merge_label);
+            if (supports_demote) {
+                OpDemoteToHelperInvocationEXT();
+                OpBranch(merge_label);
+            } else {
+                // Depth-only clip-distance discard shader has no derivatives or side effects.
+                OpKill();
+            }
             AddLabel(merge_label);
         }
 
@@ -112,10 +118,12 @@ private:
     Id float_zero;
 
     std::vector<std::tuple<u8, u8>> clip_locations;
+    bool supports_demote{true};
 };
 
-std::vector<u32> EmitDiscardFragmentShader(std::array<Shader::OutputMap, 3> outputs) {
-    DiscardShaderEmitter ctx{outputs};
+std::vector<u32> EmitDiscardFragmentShader(std::array<Shader::OutputMap, 3> outputs,
+                                           u32 spirv_version, bool supports_demote) {
+    DiscardShaderEmitter ctx{outputs, spirv_version, supports_demote};
     ctx.EmitDiscardShader();
     return ctx.Assemble();
 }

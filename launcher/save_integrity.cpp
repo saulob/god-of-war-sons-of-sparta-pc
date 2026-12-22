@@ -4,8 +4,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <exception>
 #include <fstream>
-#include <iterator>
 #include <thread>
 #include <tuple>
 
@@ -84,12 +85,17 @@ std::optional<std::vector<uint8_t>> ReadAll(const std::filesystem::path& path, b
         readable = !ec;
         return std::nullopt;
     }
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const std::streamoff size = in ? static_cast<std::streamoff>(in.tellg()) : -1;
+    if (size < 0) {
         readable = false;
         return std::nullopt;
     }
-    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    // One allocation of the file's size: growing byte by byte doubled the peak of every container fingerprint.
+    std::vector<uint8_t> bytes(static_cast<size_t>(size));
+    in.seekg(0);
+    in.read(reinterpret_cast<char*>(bytes.data()), size);
+    bytes.resize(static_cast<size_t>(in.gcount()));
     if (in.bad()) readable = false;
     return bytes;
 }
@@ -551,38 +557,66 @@ ScopeState ReadScopeState(const std::filesystem::path& user_dir, const SaveKey& 
     return state;
 }
 
+namespace {
+
+// The game's C runtime calls these during its saves: an exception (std::bad_alloc under memory exhaustion) must not
+// cross into it. The failure value it returns instead makes the progression read unknown.
+template <typename Result, typename Body>
+Result Guarded(const char* what, Result failure, Body&& body) noexcept {
+    try {
+        return body();
+    } catch (const std::exception& error) {
+        std::printf("Save integrity: %s failed: %s\n", what, error.what());
+    } catch (...) {
+        std::printf("Save integrity: %s failed\n", what);
+    }
+    return failure;
+}
+
+} // namespace
+
 } // namespace sos
 
 extern "C" int sos_save_integrity_scope(const char* user_dir, const char* title_id, const char* save_dir, const char* scope) {
     if (!user_dir || !title_id || !save_dir || !scope) return -1;
-    return sos::ReadScopeState(sos::PathFromUtf8(user_dir), {title_id, save_dir}, scope).integrity;
+    return sos::Guarded("reading a scope", -1, [&] {
+        return sos::ReadScopeState(sos::PathFromUtf8(user_dir), {title_id, save_dir}, scope).integrity;
+    });
 }
 
 extern "C" int sos_save_integrity_mark(const char* user_dir, const char* title_id, const char* save_dir,
                                        const char* const* names, int count, unsigned bits) {
     if (!user_dir || !title_id || !save_dir || count <= 0 || !names) return 0;
-    std::vector<std::string> scopes;
-    for (int i = 0; i < count; ++i) {
-        if (!names[i] || !sos::ValidScope(names[i])) return 0;
-        scopes.emplace_back(names[i]);
-    }
-    return sos::MarkIntegrityScopes(sos::PathFromUtf8(user_dir), {title_id, save_dir}, scopes, bits) != sos::MarkResult::kFailed;
+    return sos::Guarded("marking a scope", 0, [&] {
+        std::vector<std::string> scopes;
+        for (int i = 0; i < count; ++i) {
+            if (!names[i] || !sos::ValidScope(names[i])) return 0;
+            scopes.emplace_back(names[i]);
+        }
+        return int(sos::MarkIntegrityScopes(sos::PathFromUtf8(user_dir), {title_id, save_dir}, scopes, bits) != sos::MarkResult::kFailed);
+    });
 }
 
 extern "C" unsigned sos_save_integrity_history(const char* user_dir, const char* title_id, const char* save_dir) {
     if (!user_dir || !title_id || !save_dir) return 0;
-    return sos::ReadScopeState(sos::PathFromUtf8(user_dir), {title_id, save_dir}, sos::kSharedScope).preexisting ? sos::kIntegrityPreexisting : 0;
+    return sos::Guarded("reading the history", 0u, [&] {
+        return sos::ReadScopeState(sos::PathFromUtf8(user_dir), {title_id, save_dir}, sos::kSharedScope).preexisting ? sos::kIntegrityPreexisting : 0u;
+    });
 }
 
 extern "C" int sos_save_integrity_observe(const char* user_dir, const char* title_id, const char* save_dir, const char* path,
                                           int existed_before, int cheats_configured) {
     if (!user_dir || !title_id || !save_dir || !path) return -1;
-    const auto result = sos::ObserveContainer(sos::PathFromUtf8(user_dir), {title_id, save_dir}, sos::PathFromUtf8(path), existed_before != 0,
-                                              cheats_configured != 0);
-    return result ? int(result->observation) + (result->unknown ? 16 : 0) : -1;
+    return sos::Guarded("observing a save", -1, [&] {
+        const auto result = sos::ObserveContainer(sos::PathFromUtf8(user_dir), {title_id, save_dir}, sos::PathFromUtf8(path),
+                                                  existed_before != 0, cheats_configured != 0);
+        return result ? int(result->observation) + (result->unknown ? 16 : 0) : -1;
+    });
 }
 
 extern "C" int sos_save_integrity_record(const char* user_dir, const char* title_id, const char* save_dir, const char* path) {
     if (!user_dir || !title_id || !save_dir || !path) return 0;
-    return sos::RecordContainerState(sos::PathFromUtf8(user_dir), {title_id, save_dir}, sos::PathFromUtf8(path)) ? 1 : 0;
+    return sos::Guarded("recording a save", 0, [&] {
+        return sos::RecordContainerState(sos::PathFromUtf8(user_dir), {title_id, save_dir}, sos::PathFromUtf8(path)) ? 1 : 0;
+    });
 }

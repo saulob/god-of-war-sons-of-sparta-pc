@@ -15,6 +15,7 @@
 #include "dcp_mouse.h"
 #include "runtime_pad_rumble.h"
 #include "boss_battle.h"
+#include "dcpgpu.h"
 #include "imgui.h"
 
 namespace DcpOptionsUi {
@@ -69,7 +70,7 @@ RuntimeOnlinePage online_page;
 std::vector<DcpOptions::OnlineRow> online_rows;
 
 DcpOptions::Options& Model() {
-    static DcpOptions::Options model{DcpSettings::Get()};
+    static DcpOptions::Options model{DcpSettings::Get(), dcpgpu_display_size};
     return model;
 }
 

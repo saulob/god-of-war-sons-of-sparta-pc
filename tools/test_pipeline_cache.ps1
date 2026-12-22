@@ -28,6 +28,11 @@ $graphicsH = "$vk/vk_graphics_pipeline.h"
 $configH = 'src/dcpgpu.h'
 $shim = 'gpu/shim/dcpgpu.cpp'
 $loader = 'src/loader.c'
+$route = "$vk/vk_vertex_input_route.h"
+$vertexState = "$vk/vk_vertex_input_state.cpp"
+$instance = "$vk/vk_instance.cpp"
+$rasterizer = "$vk/vk_rasterizer.cpp"
+$fetch = 'gpu/shadps4/shader_recompiler/frontend/fetch_shader.h'
 
 $mutations = @(
     # The emulated Intel Gen9 profile's own store
@@ -62,11 +67,25 @@ $mutations = @(
     @{ Name = 'an oversized blob is accepted'; File = $policy; Old = 'if (bytes.size() < SealSize || bytes.size() - SealSize > MaxBlobBytes) {'; New = 'if (bytes.size() < SealSize) {' },
     @{ Name = 'the store loads a blob without its seal check'; File = $storage; Old = 'if (!PipelineCachePolicy::Unseal(bytes) || bytes.size() % sizeof(T) != 0) {'; New = 'if (bytes.size() % sizeof(T) != 0) {' },
     @{ Name = 'serdes sizes a string from an unchecked length'; File = $serdes; Old = "        Read(length);`n        ar.Require(length);"; New = '        Read(length);' },
+    @{ Name = 'a later shader stage erases the vertex fetch shader'; File = $serialization; Old = "    if (spec.fetch_shader_data) {`n        fetch_shader_data = spec.fetch_shader_data;`n    }"; New = '    fetch_shader_data = spec.fetch_shader_data;' },
+    @{ Name = 'a stored pipeline keeps the previous fetch shader'; File = $serialization; Old = '    sel.fetch_shader.reset();'; New = '' },
+    # Vertex input route
+    @{ Name = 'the Adreno X2-45 driver keeps dynamic vertex input'; File = $route; Old = 'return {true, "Qualcomm Adreno X2-45 Windows driver"};'; New = 'return {};' },
+    @{ Name = 'every Qualcomm GPU loses dynamic vertex input'; File = $route; Old = 'device.driver_id != kQualcommProprietaryDriverId || at == std::string_view::npos) {'; New = 'at == std::string_view::npos) {' },
+    @{ Name = 'fixed vertex input shares the dynamic caches'; File = $route; Old = 'return choice.fixed ? kCacheSuffix : "";'; New = 'return "";' },
+    @{ Name = 'a request stands in for the missing extension'; File = $route; Old = "    if (extension_enabled) {`n        return Mode::Dynamic;"; New = "    if (true) {`n        return Mode::Dynamic;" },
+    @{ Name = 'a worker reads a format the guest is still writing'; File = $vertexState; Old = '        if (worker && buffer.GetDataFmt() != AmdGpu::DataFormat::FormatInvalid &&'; New = '        if (false &&' },
+    @{ Name = 'a prepared pipeline is reused without its V# check'; File = $cache; Old = '    if (fetch && !VertexInputRoute::MatchesKey('; New = '    if (false && !VertexInputRoute::MatchesKey(' },
+    @{ Name = 'a stored pipeline loads whatever its descriptions say'; File = $serialization; Old = '    if (!VertexInputRoute::StoredInputsFit(sel.fetch_shader,'; New = '    if (false && !VertexInputRoute::StoredInputsFit(sel.fetch_shader,' },
+    @{ Name = 'the fixed route still enables the extension'; File = $instance; Old = '!vertex_input_choice.fixed && reported.vertex_input_dynamic'; New = 'reported.vertex_input_dynamic' },
+    @{ Name = 'an instance rate of 0 reads every element'; File = $rasterizer; Old = 'VertexInputRoute::StreamStride(bindings[host_strides.size()],'; New = 'std::max<u32>(bindings[host_strides.size()].stride,' },
+    @{ Name = 'fetch shaders differing in their format override compare equal'; File = $fetch; Old = 'bool operator==(const VertexAttribute&) const = default;'; New = 'bool operator==(const VertexAttribute& o) const { return semantic == o.semantic; }' },
     # Files
     @{ Name = 'a temporary file of a running writer is removed'; File = $files; Old = 'if (!entry_error && now - written >= min_age && fs::remove(it->path(), entry_error)) {'; New = 'if (!entry_error && fs::remove(it->path(), entry_error)) {' },
     @{ Name = 'a failed atomic write leaves its temporary file'; File = $files; Old = "    std::error_code error;`n    fs::remove(temp, error);`n    return false;"; New = '    return false;' }
 )
 $code = Invoke-HostMutationTest -Name 'pipeline_cache' -Root $root -Test 'tests/pipeline_cache_tests.cpp' `
     -Copy @($policy, $files, $queue, $storage, $serdes, 'gpu/shadps4/common/types.h', 'gpu/shadps4/common/polyfill_thread.h', $inbox,
-        $cache, $serialization, $compute, $graphics, $graphicsH, $configH, $shim, $loader) -Mutations $mutations
+        $cache, $serialization, $compute, $graphics, $graphicsH, $configH, $shim, $loader, $route, $vertexState, $instance,
+        $rasterizer, $fetch) -Mutations $mutations
 exit $code

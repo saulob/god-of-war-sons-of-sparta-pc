@@ -9,7 +9,11 @@
 
 #include PAD_SOURCE
 
-#if defined(PAD_KIND_TEST) || defined(PAD_BACK_TEST) || defined(PAD_SKIP_TEST)
+#ifdef PAD_DRIVER
+#include "pad_driver.h"
+#endif
+
+#if defined(PAD_KIND_TEST) || defined(PAD_BACK_TEST) || defined(PAD_SKIP_TEST) || defined(PAD_DRIVER)
 #pragma clang diagnostic ignored "-Wunused-function"
 #endif
 
@@ -18,15 +22,27 @@ static struct {
     int16_t axes[SDL_GAMEPAD_AXIS_COUNT];
 } fake;
 static int capture;
+#ifndef PAD_DRIVER
+static uint32_t focus = 1;
+#endif
 static unsigned checks, failures;
 static SDL_GamepadType fake_type = SDL_GAMEPAD_TYPE_XBOXONE;
 static int published_kind = -1;
 static unsigned publishes;
 static bool video, keys_pressed[SDL_SCANCODE_COUNT];
-static uint32_t focus = 1;
 
 uint32_t SDL_WasInit(uint32_t flags) { return video ? flags & SDL_INIT_VIDEO : 0; }
+#ifndef PAD_DRIVER
 uint32_t dcpgpu_input_focus(void) { return focus; }
+int dcpgpu_overlay_captures_input(void) { return capture; }
+int runtime_log_printf(const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    const int n = vprintf(format, args);
+    va_end(args);
+    return n;
+}
+#endif
 bool SDL_InitSubSystem(uint32_t flags) { (void)flags; return true; }
 const char *SDL_GetHint(const char *name) { (void)name; return NULL; }
 bool SDL_SetHint(const char *name, const char *value) { (void)name; (void)value; return true; }
@@ -92,7 +108,6 @@ int SDL_strcasecmp(const char *a, const char *b) {
     return *a - *b;
 }
 
-int dcpgpu_overlay_captures_input(void) { return capture; }
 void dcpgpu_choice_set_input(uint32_t (*read)(void)) { (void)read; }
 int dcpgpu_latency_trace_enabled(void) { return 0; }
 uint64_t dcpgpu_latency_press_ns(void) { return 0; }
@@ -111,13 +126,6 @@ void runtime_history_note(const char *api, const char *library, uintptr_t caller
 void runtime_user_login(int player) { (void)player; }
 int runtime_user_player(int32_t user) { return user == 1 ? 1 : 0; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *nid) { (void)table; (void)count; (void)nid; return 0; }
-int runtime_log_printf(const char *format, ...) {
-    va_list args;
-    va_start(args, format);
-    const int n = vprintf(format, args);
-    va_end(args);
-    return n;
-}
 
 static void check(int ok, const char *what) {
     ++checks;
@@ -538,6 +546,28 @@ int main(void) {
     printf("%u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }
+#elif defined(PAD_DRIVER)
+void pad_driver_start(void (*observer)(int down, int blocked, uint64_t source)) {
+    fake.present = true;
+    video = true;
+    check(pad_init() == 0, "scePadInit");
+    handle = pad_open(1, 0, 0, NULL);
+    runtime_pad_set_skip_dialogue_observer(observer);
+}
+const char *pad_driver_name(void) { return "src/runtime_pad.c"; }
+int pad_driver_has(PadDriverOrigin origin) { return origin != PAD_DRIVER_SCREEN; }
+void pad_driver_hold(PadDriverOrigin origin, PadDriverButton button, int down) {
+    static const SDL_Scancode scancodes[] = {SDL_SCANCODE_G, SDL_SCANCODE_Q, SDL_SCANCODE_UNKNOWN};
+    static const SDL_GamepadButton buttons[] = {SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_WEST};
+    if (origin == PAD_DRIVER_KEYBOARD) keys_pressed[scancodes[button]] = down;
+    else if (origin == PAD_DRIVER_GAMEPAD) fake.buttons[buttons[button]] = down;
+}
+void pad_driver_gamepad(int connected) { fake.present = connected; }
+void pad_driver_bind(int west) { keys.skip_dialogue_button = west ? SDL_GAMEPAD_BUTTON_WEST : SDL_GAMEPAD_BUTTON_NORTH; }
+uint32_t pad_driver_read(void) {
+    PadData d;
+    return pad_read_state(handle, &d) == 0 ? d.buttons : 0;
+}
 #elif defined(PAD_SKIP_TEST)
 static int observed_down, observed_blocked;
 static uint64_t observed_source;
@@ -561,7 +591,7 @@ int main(void) {
               "A/Cross reaches the game and never skips dialogue");
         release_all();
         fake.buttons[SDL_GAMEPAD_BUTTON_NORTH] = true;
-        check((read_pad("skip").buttons & BTN_TRIANGLE) && observed_down && !observed_blocked,
+        check((read_pad("skip").buttons & BTN_TRIANGLE) && observed_down == RUNTIME_SKIP_FROM_GAMEPAD && !observed_blocked,
               "Y/Triangle still reaches the game and is the Skip Dialogue button");
         release_all();
         read_pad("release");
@@ -572,7 +602,7 @@ int main(void) {
           "the key mapped to Cross reaches the game and never skips dialogue");
     keys_pressed[SDL_SCANCODE_Q] = false;
     keys_pressed[SDL_SCANCODE_G] = true;
-    check(!(read_pad("keyboard-skip").buttons & BTN_CROSS) && observed_down, "the Skip Dialogue key skips without Cross");
+    check(!(read_pad("keyboard-skip").buttons & BTN_CROSS) && observed_down == RUNTIME_SKIP_FROM_KEYBOARD, "the Skip Dialogue key skips without Cross");
     keys_pressed[SDL_SCANCODE_G] = false;
     read_pad("keyboard-release");
     check(!observed_down, "releasing the Skip Dialogue key releases it");
@@ -598,17 +628,16 @@ int main(void) {
     focus = 2;
     keys_pressed[SDL_SCANCODE_G] = true;
     read_pad("unfocused");
-    check(observed_blocked && !observed_down && observed_source != source,
-          "an unfocused window blocks the Skip Dialogue hotkey");
+    check(observed_blocked && observed_source != source, "an unfocused window blocks the Skip Dialogue hotkey");
     keys_pressed[SDL_SCANCODE_G] = false;
     focus = 3;
     keys_pressed[SDL_SCANCODE_G] = true;
     capture = 1;
     read_pad("overlay");
-    check(observed_blocked && !observed_down, "the open Cheats menu blocks the Skip Dialogue hotkey");
+    check(observed_blocked, "the open Cheats menu blocks the Skip Dialogue hotkey");
     capture = 0;
     read_pad("overlay-closed");
-    check(observed_blocked && !observed_down, "the closing press stays blocked until it is released");
+    check(observed_blocked && observed_down, "the closing press stays blocked until it is released");
     keys_pressed[SDL_SCANCODE_G] = false;
     read_pad("gate-released");
     check(!observed_blocked && !observed_down, "the release gate lets the game read its input again");

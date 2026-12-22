@@ -30,6 +30,9 @@ static void NoteGuestWait(const char* point, std::uintptr_t object) {
     runtime_thread_note_wait(point, object);
 }
 #endif
+#ifdef __ANDROID__
+extern "C" int runtime_is_cancelled(void); // a stopped boot releases waiting guest threads
+#endif
 
 namespace Libraries::Kernel {
 
@@ -321,11 +324,22 @@ int EqueueInternal::WaitForEvents(OrbisKernelEvent* ev, int num, const OrbisKern
 
     std::unique_lock lock{m_mutex};
     ++m_waiters;
+#ifdef __ANDROID__
+    constexpr std::chrono::steady_clock::duration slice = std::chrono::milliseconds(50);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(micros);
+    while (!runtime_is_cancelled()) {
+        const auto left = micros ? end - std::chrono::steady_clock::now() : slice;
+        if (m_cond.wait_for(lock, std::min(left, slice), predicate) || (micros && left <= slice)) {
+            break;
+        }
+    }
+#else
     if (micros == 0) {
         m_cond.wait(lock, predicate);
     } else {
         m_cond.wait_for(lock, std::chrono::microseconds(micros), predicate);
     }
+#endif
     --m_waiters;
 
     return closed ? -1 : count;

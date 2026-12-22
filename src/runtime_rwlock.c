@@ -2,6 +2,7 @@
    lifetime, static initialization and ownership; waiting happens outside it. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_wait.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -85,8 +86,9 @@ static int native_acquire(Rwlock *r, int writer, enum Wait wait, const struct ti
         const int busy=writer ? (r->writer || r->readers) : (r->writer || (r->writers_waiting && !read_locks_held));
         if (!busy) break;
         if (wait==TRY || timed_out) { e=wait==TRY ? EBUSY : ETIMEDOUT; break; }
-        if (wait==UNTIL) timed_out=pthread_cond_timedwait(&r->changed,&r->gate,deadline)==ETIMEDOUT;
-        else pthread_cond_wait(&r->changed,&r->gate);
+        const int waited=dcp_cond_wait(&r->changed,&r->gate,wait==UNTIL ? deadline : NULL,CLOCK_REALTIME,DCP_CANCELLED);
+        if (waited==ECANCELED) { e=ECANCELED; break; }
+        timed_out=waited==ETIMEDOUT;
     }
     if (writer) {
         --r->writers_waiting;

@@ -95,6 +95,13 @@ InstallResult InstallFromPackage(const std::filesystem::path& package, const Gam
                                  const InstallHooks& hooks = {}, std::span<const GameBuild> builds = SupportedBuilds());
 InstallResult InstallFromFolder(const std::filesystem::path& source, const GameRoots& roots,
                                 const InstallHooks& hooks = {}, std::span<const GameBuild> builds = SupportedBuilds());
+#ifndef _WIN32
+// InstallFromPackage for a package only reachable through an open descriptor (an Android document): read with pread,
+// never reopened by path. `name` stands for the source in messages and the preparation marker.
+InstallResult InstallPackageDescriptor(int fd, const std::string& name, const GameRoots& roots,
+                                       const InstallHooks& hooks = {},
+                                       std::span<const GameBuild> builds = SupportedBuilds());
+#endif
 
 // Lays an unpacked update over an installed base game in `staged_app0`, which must not exist yet. The base game is not
 // changed: its files are linked, and the update's files replace the links.
@@ -141,6 +148,10 @@ RemoveAllResult RemoveInstalledUpdatesOf(const GameRoots& roots, std::string_vie
 
 // Deletes what an interrupted removal left aside. True when nothing is left.
 bool FinishInterruptedRemovals(const GameRoots& roots, std::span<const GameBuild> builds = SupportedBuilds());
+
+// Puts back what an installation stopped during its swap left: the previous installation when the new one was not fully
+// in place, else the new one. False when something is left or another installation holds the lock.
+bool FinishInterruptedInstalls(const GameRoots& roots, std::span<const GameBuild> builds = SupportedBuilds());
 
 // True when the game was chosen in the wrong action: the update package in Install game, or the reverse.
 bool RefusedPackageKind(InstallStatus status);

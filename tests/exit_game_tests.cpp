@@ -262,9 +262,14 @@ void TestHeadlessRuntime() {
     SosExitGameSite site = *sos_exit_game_site("CUSA57767-1.00");
     SosExitGameBindings bindings{FakeGetGameObject, FakeGetTransform, FakeGetParent, FakeGetName, FakeAllocString, &locSlot};
     sos_exit_game_arm_with(&site, &bindings, FakeHostExit);
+    static int titles = 0;
+    sos_exit_game_set_title_handler([] { ++titles; });
 
     // 1. PlatformSpecificToggler: keeps MenuChoices/QuitButton active, leaves ControlConfig/ExitGame untouched
+    Check(sos_exit_game_on_toggle(nodes["ControlConfigExit"].comp.ptr()) == 0 && titles == 0, "another menu is not the title menu");
     Check(sos_exit_game_on_toggle(nodes["QuitButton"].comp.ptr()) == 1, "toggle hook keeps MenuChoices/QuitButton active");
+    Check(sos_exit_game_on_toggle(nodes["QuitButton"].comp.ptr()) == 1 && titles == 1, "the title menu is reported once");
+    sos_exit_game_set_title_handler(nullptr);
     Check(sos_exit_game_on_toggle(nodes["ControlConfigExit"].comp.ptr()) == 0, "toggle hook leaves ControlConfig/ExitGame untouched");
     Check(sos_exit_game_on_toggle(nodes["CreditsButton"].comp.ptr()) == 0, "toggle hook ignores CreditsButton");
     Check(sos_exit_game_on_toggle(nullptr) == 0, "toggle hook safe on nullptr");

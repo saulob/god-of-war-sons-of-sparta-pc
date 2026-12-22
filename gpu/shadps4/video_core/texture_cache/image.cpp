@@ -85,6 +85,14 @@ static vk::FormatFeatureFlags2 FormatFeatureFlags(const vk::ImageUsageFlags usag
     return feature_flags;
 }
 
+static vk::Format SupportedSibling(const Vulkan::Instance& instance, vk::Format format) {
+    const vk::Format sibling = TransferSibling(format);
+    return sibling != vk::Format::eUndefined &&
+                   instance.IsFormatSupported(sibling, vk::FormatFeatureFlagBits2::eSampledImage)
+               ? sibling
+               : vk::Format::eUndefined;
+}
+
 UniqueImage::~UniqueImage() {
     Destroy();
 }
@@ -99,7 +107,8 @@ void UniqueImage::Destroy() {
     }
 }
 
-void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
+void UniqueImage::Create(const vk::ImageCreateInfo& image_ci,
+                         std::span<const vk::Format> view_formats) {
     this->image_ci = image_ci;
     ASSERT(!image);
     VmaAllocationCreateInfo alloc_ci = {
@@ -111,7 +120,14 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
         .pUserData = nullptr,
     };
 
-    const VkImageCreateInfo image_ci_unsafe = static_cast<VkImageCreateInfo>(image_ci);
+    const vk::ImageFormatListCreateInfo format_list{
+        .viewFormatCount = static_cast<u32>(view_formats.size()),
+        .pViewFormats = view_formats.data(),
+    };
+    VkImageCreateInfo image_ci_unsafe = static_cast<VkImageCreateInfo>(image_ci);
+    if (!view_formats.empty()) {
+        image_ci_unsafe.pNext = &format_list;
+    }
     VkImage unsafe_image{};
     VmaAllocationInfo alloc_info{};
     VkResult result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
@@ -180,6 +196,9 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
 
     constexpr auto tiling = vk::ImageTiling::eOptimal;
     const auto supported_format = instance.GetSupportedFormat(info.pixel_format, format_features);
+    if (info.props.is_block && supported_format != info.pixel_format) {
+        flags &= ~vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
+    }
     vk::PhysicalDeviceImageFormatInfo2 format_info{
         .format = supported_format,
         .type = ConvertImageType(info.type),
@@ -212,6 +231,13 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
                             ? image_format_properties.value.imageFormatProperties.sampleCounts
                             : vk::SampleCountFlagBits::e1;
 
+    // Depth images keep their layout whatever their views are.
+    vk::ImageUsageFlags backing_usage = usage_flags;
+    if (instance.DeclaresViewFormats() && !info.props.is_depth) {
+        view_formats = {supported_format, SupportedSibling(instance, supported_format)};
+        backing_usage &= ~vk::ImageUsageFlagBits::eStorage;
+    }
+
     const vk::ImageCreateInfo image_ci = {
         .flags = flags,
         .imageType = ConvertImageType(info.type),
@@ -225,14 +251,14 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
         .arrayLayers = static_cast<u32>(info.resources.layers),
         .samples = LiverpoolToVK::NumSamples(info.num_samples, supported_samples),
         .tiling = tiling,
-        .usage = usage_flags,
+        .usage = backing_usage,
         .initialLayout = vk::ImageLayout::eUndefined,
     };
 
     backing = &backing_images.emplace_back();
     backing->num_samples = info.num_samples;
     backing->image = UniqueImage{instance.GetDevice(), instance.GetAllocator()};
-    backing->image.Create(image_ci);
+    backing->image.Create(image_ci, view_formats.List());
 
     Vulkan::SetObjectName(instance.GetDevice(), GetImage(),
                           "Image {}x{}x{} {} {} {:#x}:{:#x} L:{} M:{} S:{}", info.size.width,
@@ -242,6 +268,13 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
 }
 
 Image::~Image() = default;
+
+bool Image::BackingAllows(vk::Format view_format, bool storage) const {
+    const bool lacks_storage =
+        storage && usage_flags & vk::ImageUsageFlagBits::eStorage &&
+        !(backing->image.image_ci.usage & vk::ImageUsageFlagBits::eStorage);
+    return !lacks_storage && view_formats.Allows(view_format);
+}
 
 ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_samples) {
     if (ensure_guest_samples && backing->num_samples > 1 != info.num_samples > 1) {
@@ -257,7 +290,13 @@ ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_sam
         const auto view_id = backing->image_view_ids[backing->last_view];
         return (*slot_image_views)[view_id];
     }
-    const auto view_id = slot_image_views->insert(runtime->GetInstance(), view_info, *this);
+    const auto& instance = runtime->GetInstance();
+    const vk::Format view_format = ImageView::Resolve(instance, view_info, *this).first;
+    if (!BackingAllows(view_format, view_info.is_storage)) {
+        view_formats.Add(view_format, SupportedSibling(instance, view_format));
+        runtime->ExtendBacking(this, view_info.is_storage);
+    }
+    const auto view_id = slot_image_views->insert(instance, view_info, *this);
     backing->image_view_infos.emplace_back(view_info);
     backing->image_view_ids.emplace_back(view_id);
     return (*slot_image_views)[view_id];

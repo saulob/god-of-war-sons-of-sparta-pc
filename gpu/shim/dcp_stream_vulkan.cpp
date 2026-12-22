@@ -42,6 +42,12 @@ bool CreateImage(VmaAllocator allocator, vk::Format format, u32 width, u32 heigh
     return vmaCreateImage(allocator, &raw, &alloc, &image, &allocation, nullptr) == VK_SUCCESS;
 }
 
+vk::Device AllocatorDevice(VmaAllocator allocator) {
+    VmaAllocatorInfo info{};
+    vmaGetAllocatorInfo(allocator, &info);
+    return vk::Device{info.device};
+}
+
 bool CreateHostBuffer(VmaAllocator allocator, size_t size, VkBufferUsageFlags usage, VkBuffer& buffer,
                       VmaAllocation& allocation, void*& mapped) {
     const VkBufferCreateInfo info{
@@ -227,6 +233,8 @@ void View::Release(VmaAllocator allocator, Vulkan::Scheduler& scheduler) {
         if (staging.buffer) vmaDestroyBuffer(allocator, staging.buffer, staging.allocation);
         staging = {};
     }
+    if (view_) AllocatorDevice(allocator).destroyImageView(view_);
+    view_ = vk::ImageView{};
     if (image_) vmaDestroyImage(allocator, image_, image_allocation_);
     image_ = {};
     image_allocation_ = {};
@@ -239,11 +247,25 @@ bool View::Ensure(VmaAllocator allocator, vk::Format format, u32 width, u32 heig
     if (image_ && width == width_ && height == height_ && format == format_) return true;
     Release(allocator, scheduler);
     if (!CreateImage(allocator, format, width, height,
-                     vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc, image_, image_allocation_)) {
+                     vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc |
+                         vk::ImageUsageFlagBits::eSampled,
+                     image_, image_allocation_)) {
         std::printf("[ONLINE-STREAM] guest picture image %ux%u could not be created\n", width, height);
         image_ = {};
         return false;
     }
+    const auto view = AllocatorDevice(allocator).createImageView(vk::ImageViewCreateInfo{
+        .image = vk::Image{image_},
+        .viewType = vk::ImageViewType::e2D,
+        .format = format,
+        .subresourceRange = kColor,
+    });
+    if (view.result != vk::Result::eSuccess) {
+        std::printf("[ONLINE-STREAM] guest picture view could not be created\n");
+        Release(allocator, scheduler);
+        return false;
+    }
+    view_ = view.value;
     for (Staging& staging : staging_) {
         staging.size = size_t(width) * height * 4;
         if (!CreateHostBuffer(allocator, staging.size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, staging.buffer, staging.allocation,

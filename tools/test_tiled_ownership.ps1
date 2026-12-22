@@ -20,10 +20,8 @@ if (-not (Test-Path -LiteralPath $library) -or -not (Test-Path -LiteralPath $sha
     exit 1
 }
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_tiled_ownership_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'tiled_ownership'
+try {
 
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
@@ -35,12 +33,15 @@ $target = '--target=x86_64-w64-mingw32'
 
 $generated = Join-Path $temp 'include/video_core/host_shaders'
 New-Item -ItemType Directory -Force -Path $generated | Out-Null
-$shaderJobs = foreach ($bits in 8, 16, 32, 64, 96, 128) {
+$variants = foreach ($bits in 8, 16, 32, 64, 96, 128) { [pscustomobject]@{ Bits = $bits; Suffix = ''; Words = 0 } }
+$variants += foreach ($bits in 8, 16) { [pscustomobject]@{ Bits = $bits; Suffix = '_words'; Words = 1 } }
+$shaderJobs = foreach ($variant in $variants) {
     foreach ($macro in 0, 1) {
+        $bits = $variant.Bits
         $kind = if ($macro) { 'macro' } else { 'micro' }
-        $name = "tiling_${kind}_${bits}_comp"
+        $name = "tiling_${kind}_${bits}$($variant.Suffix)_comp"
         $header = Join-Path $generated "$name.h"
-        $arguments = @('--target-env', 'vulkan1.3', '-o', $header, '--vn', $name.ToUpper(), "-DBITS_PER_PIXEL=$bits", "-DIS_MACRO_TILED=$macro", (Join-Path $video 'host_shaders/tiling.comp'))
+        $arguments = @('--target-env', 'vulkan1.3', '-o', $header, '--vn', $name.ToUpper(), "-DBITS_PER_PIXEL=$bits", "-DIS_MACRO_TILED=$macro", "-DWORD_ACCESS=$($variant.Words)", (Join-Path $video 'host_shaders/tiling.comp'))
         $process = Start-Process -FilePath (Join-Path $tc.Bin 'glslangValidator.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput ($header + '.log')
         $null = $process.Handle # Windows PowerShell 5.1 reports a null ExitCode unless the handle was taken while the process ran
         [pscustomobject]@{ Header = $header; Process = $process }
@@ -48,7 +49,7 @@ $shaderJobs = foreach ($bits in 8, 16, 32, 64, 96, 128) {
 }
 foreach ($job in $shaderJobs) {
     $job.Process.WaitForExit()
-    if ($job.Process.ExitCode -ne 0) { Get-Content -LiteralPath ($job.Header + '.log') | Select-Object -First 20; Remove-Item -LiteralPath $temp -Recurse -Force; throw "could not compile $($job.Header)" }
+    if ($job.Process.ExitCode -ne 0) { Get-Content -LiteralPath ($job.Header + '.log') | Select-Object -First 20; throw "could not compile $($job.Header)" }
     $text = (Get-Content -LiteralPath $job.Header -Raw).Replace('#pragma once', "#pragma once`n#include <cstdint>")
     Set-Content -LiteralPath $job.Header -Value $text -NoNewline
 }
@@ -56,7 +57,7 @@ foreach ($job in $shaderJobs) {
 $include = @('-I', (Join-Path $temp 'include'), '-I', (Join-Path $gpu 'shim'), '-I', (Join-Path $gpu 'shadps4'), '-I', (Join-Path $root 'src'), '-I', (Join-Path $build 'gpu\include'),
     '-I', (Join-Path $gpu 'third_party/gcn/include'), '-I', (Join-Path $gpu 'third_party/half/include'),
     '-I', (Join-Path $gpu 'third_party/magic_enum/include'), '-I', (Join-Path $gpu 'third_party/magic_enum/include/magic_enum'),
-    '-I', (Join-Path $gpu 'third_party/imgui'), '-I', (Join-Path $gpu 'third_party/xbyak'), '-I', (Join-Path $gpu 'third_party/sirit/include'),
+    '-I', (Join-Path $gpu 'third_party/imgui'), '-I', (Join-Path $gpu 'third_party/xbyak'), '-I', (Join-Path $gpu 'third_party/sirit/include'), '-I', (Join-Path $gpu 'third_party/sirit/externals/SPIRV-Headers/include'),
     '-I', (Join-Path $prefix 'include'), '-I', (Join-Path $prefix 'include/vma'))
 $flags = @($target, '-std=gnu++23', '-O1', '-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN', '-DBOOST_ASIO_STANDALONE', '-DNDEBUG',
     '-Wno-deprecated-declarations', '-Wno-missing-field-initializers', '-include', (Join-Path $gpu 'shim/dcp_win_compat.h')) + $include
@@ -89,13 +90,13 @@ foreach ($job in $jobs) {
         Get-Content -LiteralPath $job.Log | Select-Object -First 30
     }
 }
-if ($failed) { Remove-Item -LiteralPath $temp -Recurse -Force; exit 1 }
+if ($failed) { exit 1 }
 
 $exe = Join-Path $temp 'test_tiled_ownership.exe'
 & $clang $target '-o' $exe @($jobs.Object) $keys $library (Join-Path $build 'libsos_startup_phase.a') '-L' (Join-Path $prefix 'lib') `
     '-lSDL3' '-lvulkan-1' '-lfmt' '-lxxhash' '-lpng' '-lz' (Join-Path $build 'gpu\third_party\miniz\libminiz.a') '-lZydis' '-lZycore' `
     (Join-Path $build 'gpu\third_party\sirit\src\libsirit.a') '-lntdll' '-lsynchronization' '-lwinmm' '-lbcrypt' '-lws2_32' '-pthread'
-if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $temp -Recurse -Force; throw 'could not link the tiled ownership test' }
+if ($LASTEXITCODE -ne 0) { throw 'could not link the tiled ownership test' }
 Write-Host ("  built in {0:N1} s" -f $timer.Elapsed.TotalSeconds)
 
 $timer.Restart()
@@ -103,5 +104,7 @@ $lines = & $exe 2>&1 | Where-Object { $_ -notmatch '^GPU \[|^GPU: ' }
 $result = $LASTEXITCODE
 $lines | ForEach-Object { Write-Host $_ }
 Write-Host ("  ran in {0:N1} s" -f $timer.Elapsed.TotalSeconds)
-Remove-Item -LiteralPath $temp -Recurse -Force
+} finally {
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
+}
 exit $result

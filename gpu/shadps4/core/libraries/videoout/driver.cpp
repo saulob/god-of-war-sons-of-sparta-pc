@@ -17,8 +17,11 @@
 #include <sys/resource.h>
 #endif
 #include "common/assert.h"
+#include "dcp_adpf_thread.h"
+#include "dcp_background.h"
 #include "dcp_frame_pacing.h"
 #include "dcp_latency_trace.h"
+#include "dcp_performance.h"
 #include "dcp_present.h"
 #include "dcp_settings.h"
 #include "dcp_stream.h"
@@ -39,6 +42,9 @@
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
+#ifdef __ANDROID__
+#include "game_surface.h"
+#endif
 
 extern std::unique_ptr<VideoCore::PresenterBackend> presenter;
 extern std::unique_ptr<AmdGpu::Liverpool> liverpool;
@@ -167,6 +173,7 @@ bool VideoOutDriver::FlipWaitsForPresenter() {
 
 void VideoOutDriver::SwapThread(std::stop_token token) {
     Common::SetCurrentThreadName("dcp:present");
+    [[maybe_unused]] DcpAdpf::FrameThread adpf_thread;
     while (true) {
         std::function<void()> work;
         {
@@ -388,6 +395,7 @@ void VideoOutDriver::Flip(const Request& req) {
         }
         presenter->SetHDR(hdr);
         presenter->Present(frame);
+        DcpPerformance::OnPresent();
         DcpStartupWatch::Mark(DcpStartupWatch::Present);
         if (DcpLatencyTrace::enabled) {
             TracePresent(submitted);
@@ -395,6 +403,7 @@ void VideoOutDriver::Flip(const Request& req) {
     });
     Vulkan::FrameCapture::OnFlip(req.index >= 0 ? req.port->buffer_slots[req.index].address_left
                                                 : 0);
+    DcpAdpf::OnFlip();
 
     // DCP_FRAME_STATS=1: flip rate, frame time spread and stall causes, every 5 seconds.
     static const bool frame_stats = DcpStats::enabled;
@@ -788,8 +797,21 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         }
         timer.Start();
         DcpStartupWatch::Mark(DcpStartupWatch::Vblank);
+#ifdef __ANDROID__
+        // The activity waits for its destroyed surface to be let go; without a flip nothing else reaches the presenter.
+        if (dcp_game_surface_stale()) {
+            RunPresenter([] { presenter->ReleaseReplacedSurface(); }, true);
+        }
+#endif
         if (DebugState.IsGuestThreadsPaused()) {
             DrawLastFrame();
+            timer.End();
+            continue;
+        }
+        // Android, backgrounded offline: no flip is taken, so the guest waits on its flip and the simulation,
+        // renderer and audio stop spending the battery.
+        if (DcpBackground::Paused()) {
+            DcpPerformance::OnPause();
             timer.End();
             continue;
         }

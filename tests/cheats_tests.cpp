@@ -1,10 +1,15 @@
 // Cheats, headless: the model (defaults, saved values, session overrides), the rules each hook applies, the F10 menu
 // model, the detour engine and the real handlers executed on synthetic code that holds the game's own site
 // instructions, the item actions, and the site tables of CUSA57767 1.00 and 1.01 on their real boot images.
+#ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -20,7 +25,9 @@
 #include <vector>
 
 #include "build_images.h"
+#include "guest_start.h"
 #include "runtime_cheats.h"
+#include "runtime_cheats_abi.h"
 #include "sos_cheat_menu.h"
 #include "sos_gate_pass.h"
 #include "sos_cheat_patch.h"
@@ -46,6 +53,43 @@ uint64_t Fnv(const uint8_t* data, size_t size) {
     uint64_t hash = 0xcbf29ce484222325ull;
     for (size_t i = 0; i < size; ++i) hash = (hash ^ data[i]) * 0x100000001b3ull;
     return hash;
+}
+
+enum class Access { ReadWrite, ReadExecute, ReadWriteExecute };
+
+uint8_t* MapCode(size_t size) {
+#ifdef _WIN32
+    return static_cast<uint8_t*>(VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+#else
+    void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
+#endif
+}
+
+void UnmapCode(uint8_t* base, size_t size) {
+    sos_guest_code_changed(base, size);
+#ifdef _WIN32
+    (void)size;
+    VirtualFree(base, 0, MEM_RELEASE);
+#else
+    munmap(base, size);
+#endif
+}
+
+void ProtectCode(uint8_t* base, size_t size, Access access) {
+#ifdef _WIN32
+    const DWORD mode = access == Access::ReadWrite     ? PAGE_READWRITE
+                       : access == Access::ReadExecute ? PAGE_EXECUTE_READ
+                                                       : PAGE_EXECUTE_READWRITE;
+    DWORD old = 0;
+    VirtualProtect(base, size, mode, &old);
+#else
+    const int mode = access == Access::ReadWrite     ? PROT_READ | PROT_WRITE
+                     : access == Access::ReadExecute ? PROT_READ | PROT_EXEC
+                                                     : PROT_READ | PROT_WRITE | PROT_EXEC;
+    mprotect(base, size, mode);
+#endif
+    if (access != Access::ReadWrite) sos_guest_code_changed(base, size);
 }
 
 // ---- model ------------------------------------------------------------------------------------------------------------
@@ -572,6 +616,12 @@ const std::vector<Code>& Functions() {
     return code;
 }
 
+template <typename F> struct GuestFunction;
+template <typename Ret, typename... Args> struct GuestFunction<Ret(SOS_CHEAT_SYSV*)(Args...)> {
+    uintptr_t at;
+    Ret operator()(Args... args) const { return sos_guest::Invoke<Ret, Args...>(at, args...); }
+};
+
 struct Synthetic {
     uint8_t* base = nullptr;
     uint8_t* image = nullptr;
@@ -580,7 +630,7 @@ struct Synthetic {
     SosCheatBuild build{};
 
     Synthetic() {
-        base = static_cast<uint8_t*>(VirtualAlloc(nullptr, kImageSize + SOS_CHEAT_STUB_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+        base = MapCode(kImageSize + SOS_CHEAT_STUB_BYTES);
         image = base;
         stubs = base + kImageSize;
         for (const Code& c : Functions()) std::memcpy(image + c.at, c.bytes.data(), c.bytes.size());
@@ -588,7 +638,7 @@ struct Synthetic {
         build = MakeBuild(kGodHp + 0x10);
     }
 
-    ~Synthetic() { VirtualFree(base, 0, MEM_RELEASE); }
+    ~Synthetic() { UnmapCode(base, kImageSize + SOS_CHEAT_STUB_BYTES); }
 
     SosCheatSite Site(uint32_t rva, uint8_t length, uint8_t executed, int8_t rip, uint8_t rel, uint32_t begin, uint32_t end) {
         SosCheatSite s{};
@@ -637,10 +687,7 @@ struct Synthetic {
         return b;
     }
 
-    void Protect(DWORD mode) {
-        DWORD old = 0;
-        VirtualProtect(base, kImageSize + SOS_CHEAT_STUB_BYTES, mode, &old);
-    }
+    void Protect(Access access) { ProtectCode(base, kImageSize + SOS_CHEAT_STUB_BYTES, access); }
 
     bool Pristine() const { return std::memcmp(image, pristine.data(), kImageSize) == 0; }
 
@@ -651,7 +698,7 @@ struct Synthetic {
         return out;
     }
 
-    template <typename F> F Fn(uint32_t at) const { return reinterpret_cast<F>(image + at); }
+    template <typename F> auto Fn(uint32_t at) const { return GuestFunction<F>{reinterpret_cast<uintptr_t>(image + at)}; }
 };
 
 // ---- fake game objects and functions ----------------------------------------------------------------------------------
@@ -842,46 +889,72 @@ SOS_CHEAT_SYSV void FakeMovePosition(void* movement, SosVector2 delta, const voi
     *reinterpret_cast<float*>(bytes + 0x54) += delta.y;
 }
 
+#if defined(__x86_64__) || defined(_M_X64)
+#define HOST_VECTOR(fn) fn
+#define HOST_BOUNDS(fn) fn
+#else
+// A Vector2 travels in one xmm register and a Bounds through a hidden pointer, which AAPCS64 does neither of.
+template <auto Fn> struct HostVector;
+template <typename... Args, SosVector2 (*Fn)(Args...)> struct HostVector<Fn> {
+    static double Call(void* self, double delta, const void* method) {
+        if constexpr (sizeof...(Args) == 3) return std::bit_cast<double>(Fn(self, std::bit_cast<SosVector2>(delta), method));
+        else return std::bit_cast<double>(Fn(self, method));
+    }
+};
+template <void (*Fn)(void*, SosVector2, const void*)> struct HostVector<Fn> {
+    static void Call(void* self, double delta, const void* method) { Fn(self, std::bit_cast<SosVector2>(delta), method); }
+};
+template <SosBounds (*Fn)(void*, const void*)> struct HostBounds {
+    static SosBounds* Call(SosBounds* out, void* self, const void* method) { *out = Fn(self, method); return out; }
+};
+#define HOST_VECTOR(fn) HostVector<fn>::Call
+#define HOST_BOUNDS(fn) HostBounds<fn>::Call
+#endif
+
+template <typename Slot, typename F> void Bind(Slot& slot, F fn) {
+    slot = reinterpret_cast<Slot>(static_cast<uintptr_t>(sos_guest_handler(reinterpret_cast<const void*>(fn), "cheat test")));
+}
+
 SosCheatBindings FakeBindings() {
     SosCheatBindings b{};
-    b.get_game_object = FakeGameObject;
-    b.is_player = FakeIsPlayer;
-    b.get_pawn = FakePawn;
-    b.player_index = FakePlayerIndex;
-    b.try_get_wallet = FakeWallet;
-    b.item_by_id = FakeItemById;
-    b.wallet_amount = FakeAmount;
-    b.wallet_add = FakeAdd;
-    b.slope_aligned = FakeSlope;
-    b.string_new = FakeStringNew;
-    b.transform_of = FakeTransformOf;
-    b.parent_of = FakeParentOf;
-    b.child_count = FakeChildCount;
-    b.child_at = FakeChildAt;
-    b.object_name = FakeObjectName;
-    b.layer = FakeLayer;
-    b.instance_id = FakeInstanceId;
-    b.hit_collider = FakeHitCollider;
-    b.is_trigger = FakeIsTrigger;
-    b.enabled = FakeEnabled;
-    b.attached_rigidbody = FakeAttachedRigidbody;
-    b.body_type = FakeBodyType;
-    b.collider_bounds = FakeColliderBounds;
-    b.ignore_collision = FakeIgnoreCollision;
-    b.get_ignore_collision = FakeGetIgnoreCollision;
-    b.component_count = FakeComponentCount;
-    b.component_at = FakeComponentAt;
-    b.move_position = FakeMovePosition;
-    b.my_position_2d = FakeMyPosition2D;
+    Bind(b.get_game_object, FakeGameObject);
+    Bind(b.is_player, FakeIsPlayer);
+    Bind(b.get_pawn, FakePawn);
+    Bind(b.player_index, FakePlayerIndex);
+    Bind(b.try_get_wallet, FakeWallet);
+    Bind(b.item_by_id, FakeItemById);
+    Bind(b.wallet_amount, FakeAmount);
+    Bind(b.wallet_add, FakeAdd);
+    Bind(b.slope_aligned, HOST_VECTOR(FakeSlope));
+    Bind(b.string_new, FakeStringNew);
+    Bind(b.transform_of, FakeTransformOf);
+    Bind(b.parent_of, FakeParentOf);
+    Bind(b.child_count, FakeChildCount);
+    Bind(b.child_at, FakeChildAt);
+    Bind(b.object_name, FakeObjectName);
+    Bind(b.layer, FakeLayer);
+    Bind(b.instance_id, FakeInstanceId);
+    Bind(b.hit_collider, FakeHitCollider);
+    Bind(b.is_trigger, FakeIsTrigger);
+    Bind(b.enabled, FakeEnabled);
+    Bind(b.attached_rigidbody, FakeAttachedRigidbody);
+    Bind(b.body_type, FakeBodyType);
+    Bind(b.collider_bounds, HOST_BOUNDS(FakeColliderBounds));
+    Bind(b.ignore_collision, FakeIgnoreCollision);
+    Bind(b.get_ignore_collision, FakeGetIgnoreCollision);
+    Bind(b.component_count, FakeComponentCount);
+    Bind(b.component_at, FakeComponentAt);
+    Bind(b.move_position, HOST_VECTOR(FakeMovePosition));
+    Bind(b.my_position_2d, HOST_VECTOR(FakeMyPosition2D));
     return b;
 }
 
 void Install(Synthetic& s, const SosCheatBuild* build, std::string* message = nullptr) {
-    s.Protect(PAGE_READWRITE);
+    s.Protect(Access::ReadWrite);
     char text[600] = "";
     const SosCheatBindings bindings = FakeBindings();
     runtime_cheats_install_build(s.image, kImageSize, build, s.stubs, SOS_CHEAT_STUB_BYTES, &bindings, text, sizeof(text));
-    s.Protect(PAGE_EXECUTE_READ);
+    s.Protect(Access::ReadExecute);
     if (message) *message = text;
 }
 
@@ -970,18 +1043,18 @@ void TestMagicRuntime(Synthetic& s) {
     runtime_cheat_toggle(int(cheats::Toggle::InfiniteSpirit));
     Check(s.Pristine(), "Spirit and Magic Off leave no residual patch");
     const auto& third = s.build.sites[SOS_CHEAT_SITE_MAGIC_TICK];
-    s.Protect(PAGE_EXECUTE_READWRITE);
+    s.Protect(Access::ReadWriteExecute);
     s.image[third.rva] ^= 1;
-    s.Protect(PAGE_EXECUTE_READ);
+    s.Protect(Access::ReadExecute);
     runtime_cheat_toggle(int(magic));
     event(&replacementMana, &player1, 1.0f);
     Check(Toggle(magic) != SOS_CHEAT_ON && replacementMana.At<float>(0x28) == 1.0f &&
               s.image[s.build.sites[SOS_CHEAT_SITE_MAGIC].rva] == 0xc5 &&
               s.image[s.build.sites[SOS_CHEAT_SITE_MAGIC_EVENT].rva] == 0xc4,
           "a foreign third site rolls back both earlier Magic detours");
-    s.Protect(PAGE_EXECUTE_READWRITE);
+    s.Protect(Access::ReadWriteExecute);
     s.image[third.rva] = third.original[0];
-    s.Protect(PAGE_EXECUTE_READ);
+    s.Protect(Access::ReadExecute);
     Check(s.Pristine(), "Magic rollback restores the other sites byte for byte");
     Install(s, &s.build);
 }
@@ -1010,15 +1083,23 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
     runtime_cheats_start_text("cheat_god_mode=1\n");
     Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_ON && runtime_cheats_used(), "the saved God Mode starts On and marks cheats used");
     Check(ChangedOnlyAt(s, {SOS_CHEAT_SITE_GOD_HP, SOS_CHEAT_SITE_GOD_GREY}), "God Mode writes only its two jumps");
+    const auto god_activity = [] { return runtime_cheat_toggle_activity(int(cheats::Toggle::GodMode)); };
+    const SosCheatActivity god_start = god_activity();
     vitals(player, 100.0f, 60.0f, 10.0f);
     god_hp(&player, -30.0f);
     Check(player.At<float>(0x40) == 100.0f && player.At<float>(0x44) == 0.0f, "God Mode: the player's damage leaves HP full and grey 0");
+    const SosCheatActivity god_hit = god_activity();
+    Check(god_hit.runs == god_start.runs + 1 && god_hit.effects == god_start.effects + 1,
+          "God Mode diagnostics: the hook run and its effect on the player are counted");
     vitals(player, 100.0f, 60.0f, 0.0f);
     god_hp(&player, 5.0f);
     Check(player.At<float>(0x40) == 105.0f, "God Mode: a heal still reaches the game, which clamps it");
     vitals(enemy, 100.0f, 60.0f, 0.0f);
+    const SosCheatActivity god_before_enemy = god_activity();
     god_hp(&enemy, -30.0f);
     Check(enemy.At<float>(0x40) == 30.0f, "God Mode: an enemy takes its damage");
+    Check(god_activity().runs == god_before_enemy.runs + 1 && god_activity().effects == god_before_enemy.effects,
+          "God Mode diagnostics: a hook run on an enemy is no effect");
     vitals(player, 100.0f, 80.0f, 5.0f);
     god_grey(&player, 20.0f);
     Check(player.At<float>(0x44) == 0.0f && player.At<float>(0x40) == 100.0f, "God Mode: grey health does not reduce the bar");
@@ -1030,8 +1111,10 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
     Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_OFF && s.Pristine(), "F10 Off restores the original bytes");
     Check(runtime_cheat_saved_toggle(int(cheats::Toggle::GodMode)) == 1, "the F10 override leaves the saved value On");
     vitals(player, 100.0f, 60.0f, 0.0f);
+    const SosCheatActivity god_off = god_activity();
     god_hp(&player, -30.0f);
     Check(player.At<float>(0x40) == 30.0f, "God Mode Off: the game's own damage again");
+    Check(god_activity().runs == god_off.runs, "God Mode Off: the removed hook no longer runs");
     runtime_cheats_start_text("cheat_god_mode=1\n");
     Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_ON, "a new session clears the override and follows the saved value");
     runtime_cheats_start_text("");
@@ -1116,7 +1199,7 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
         const auto sa_trigger_kb = s.Fn<SuperArmorTriggerKbFn>(kSuperArmorTriggerKbFn);
         const auto sa_last_impulse = s.Fn<SuperArmorLastImpulseFn>(kSuperArmorLastImpulseFn);
         std::vector<void*> move_vtable(0x260 / 8, nullptr);
-        move_vtable[0x238 / 8] = reinterpret_cast<void*>(FakeApplyForce);
+        Bind(move_vtable[0x238 / 8], HOST_VECTOR(FakeApplyForce));
         Obj p_reactor(true), e_reactor(false), p_move(true), e_move(false), p_obj(true), e_obj(false), hit_p, hit_e;
         p_move.At<void*>(0) = move_vtable.data();
         e_move.At<void*>(0) = move_vtable.data();
@@ -1187,13 +1270,19 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
     Obj mover_p(true), mover_e(false);
     SosVector2 out = move(&mover_p, {0.5f, -0.25f});
     Check(out.x == 0.5f && out.y == -0.25f, "Movement Off: the original call (relocated rel32 not involved) returns the input");
+    const auto move_activity = [] { return runtime_cheat_multiplier_activity(int(cheats::Multiplier::MovementSpeed)); };
+    const SosCheatActivity move_start = move_activity();
     runtime_cheat_cycle(int(cheats::Multiplier::MovementSpeed));
     out = move(&mover_p, {0.5f, -0.25f});
     Check(out.x == 1.0f && out.y == -0.5f, "Movement 2x: the player's input movement doubles");
     out = move(&mover_e, {0.5f, -0.25f});
     Check(out.x == 0.5f, "Movement 2x: other characters are unchanged");
+    Check(move_activity().runs == move_start.runs + 2 && move_activity().effects == move_start.effects + 1,
+          "Movement diagnostics: two hook runs, one effect (the player)");
     runtime_cheat_cycle(int(cheats::Multiplier::MovementSpeed));
     Check(s.Pristine(), "Movement Off restores the code");
+    move(&mover_p, {0.5f, -0.25f});
+    Check(move_activity().runs == move_start.runs + 2, "Movement Off: the removed hook no longer runs");
 
     const auto jump = s.Fn<VectorFn>(kJumpFn);
     Obj jumper_ctx(true), jumper_state, other_ctx(false), other_state;
@@ -1286,14 +1375,34 @@ void TestSyntheticRuntime(const fs::path& sandbox) {
     const uint32_t hp_site = s.build.sites[SOS_CHEAT_SITE_GOD_HP].rva;
     uint8_t patched[5];
     std::memcpy(patched, s.image + hp_site, 5);
-    s.Protect(PAGE_EXECUTE_READWRITE);
+    s.Protect(Access::ReadWriteExecute);
     std::memset(s.image + hp_site, 0x90, 5);
     runtime_cheat_toggle(int(cheats::Toggle::GodMode));
     Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_FAILED, "a restore over foreign bytes reports Failed, not Off");
+    s.Protect(Access::ReadWriteExecute);  // a POSIX cheat write leaves the page read-execute
     std::memcpy(s.image + hp_site, patched, 5);
-    s.Protect(PAGE_EXECUTE_READ);
+    s.Protect(Access::ReadExecute);
     runtime_cheat_toggle(int(cheats::Toggle::GodMode));
     Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_OFF && s.Pristine(), "the retry restores the original bytes");
+
+    runtime_cheat_toggle(int(cheats::Toggle::GodMode));
+    s.Protect(Access::ReadWriteExecute);
+    std::memset(s.image + hp_site, 0x90, 5);
+    runtime_cheat_toggle(int(cheats::Toggle::GodMode));
+    Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_FAILED, "a second foreign write fails the restore again");
+    s.Protect(Access::ReadWriteExecute);
+    std::memcpy(s.image + hp_site, s.build.sites[SOS_CHEAT_SITE_GOD_HP].original, 5);
+    s.Protect(Access::ReadExecute);
+    runtime_cheat_toggle(int(cheats::Toggle::GodMode));
+    Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_OFF && s.Pristine(),
+          "a partly restored cheat restores its other sites and leaves Failed");
+    runtime_cheat_toggle(int(cheats::Toggle::GodMode));
+    Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_ON &&
+              ChangedOnlyAt(s, {SOS_CHEAT_SITE_GOD_HP, SOS_CHEAT_SITE_GOD_GREY}) &&
+              s.image[hp_site] == patched[0],
+          "God Mode turns on again with both sites");
+    runtime_cheat_toggle(int(cheats::Toggle::GodMode));
+    Check(Toggle(cheats::Toggle::GodMode) == SOS_CHEAT_OFF && s.Pristine(), "and off again");
 
     // F10 never writes the settings file.
     const fs::path file = sandbox / "sons_of_sparta.ini";
@@ -1634,7 +1743,7 @@ SOS_CHEAT_SYSV int PassThrough(SosCheatContext*, SosCheatVector*) {
 void TestEngine() {
     Synthetic s;
     for (int site : {SOS_CHEAT_SITE_MOVEMENT, SOS_CHEAT_SITE_JUMP}) {
-        s.Protect(PAGE_READWRITE);
+        s.Protect(Access::ReadWrite);
         uint8_t* stub = s.stubs + size_t(site) * SOS_CHEAT_STUB_SIZE;
         SosCheatDetour detour{};
         const size_t built = sos_cheat_stub_build(stub, SOS_CHEAT_STUB_SIZE, s.image, &s.build.sites[site], PassThrough);
@@ -1642,7 +1751,7 @@ void TestEngine() {
         Check(sos_cheat_detour_prepare(&detour, s.image, &s.build.sites[site], stub), "the detour reaches its stub");
         Check(!sos_cheat_stub_build(stub, 64, s.image, &s.build.sites[site], PassThrough), "a slot too small is refused");
         sos_cheat_stub_build(stub, SOS_CHEAT_STUB_SIZE, s.image, &s.build.sites[site], PassThrough);
-        s.Protect(PAGE_EXECUTE_READ);
+        s.Protect(Access::ReadExecute);
         Check(sos_cheat_detour_state(&detour) == 0, "the site starts original");
         Check(sos_cheat_detour_write(&detour, 0) == SOS_CHEAT_WRITE_MISMATCH, "a restore of an original site writes nothing");
         Check(sos_cheat_detour_write(&detour, 1) == SOS_CHEAT_WRITE_DONE && sos_cheat_detour_state(&detour) == 1, "install");
@@ -1659,7 +1768,7 @@ void TestEngine() {
 void TestRefusals() {
     {
         Synthetic s;
-        s.Protect(PAGE_READWRITE);
+        s.Protect(Access::ReadWrite);
         s.image[s.build.sites[SOS_CHEAT_SITE_GOD_HP].rva] ^= 0xff;
         s.pristine.assign(s.image, s.image + kImageSize);
         Install(s, &s.build);
@@ -1670,7 +1779,7 @@ void TestRefusals() {
     }
     {
         Synthetic s;
-        s.Protect(PAGE_READWRITE);
+        s.Protect(Access::ReadWrite);
         s.image[kGodHp + 0x1a] = 0x90;
         s.pristine.assign(s.image, s.image + kImageSize);
         Install(s, &s.build);
@@ -1716,7 +1825,7 @@ void TestRefusals() {
     }
     {
         Synthetic s;
-        s.Protect(PAGE_READWRITE);
+        s.Protect(Access::ReadWrite);
         s.image[s.build.sites[SOS_CHEAT_SITE_SUPER_ARMOR_IMPULSE].rva] ^= 0xff;
         s.pristine.assign(s.image, s.image + kImageSize);
         Install(s, &s.build);
@@ -1827,7 +1936,7 @@ void TestRealImage(const std::string& key, const fs::path& boot) {
 
     // The whole chain on a copy of the real image: every site goes in and out byte for byte.
     const size_t stubs_at = (size + 0xfff) & ~size_t(0xfff);
-    uint8_t* copy = static_cast<uint8_t*>(VirtualAlloc(nullptr, stubs_at + SOS_CHEAT_STUB_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    uint8_t* copy = MapCode(stubs_at + SOS_CHEAT_STUB_BYTES);
     if (!copy) {
         Check(false, key + ": memory for a copy of the image");
         return;
@@ -1851,7 +1960,7 @@ void TestRealImage(const std::string& key, const fs::path& boot) {
     Check(changed == expected && !changed.empty(), key + ": turning every cheat On changes only the site bytes");
     runtime_cheats_start_text("");
     Check(std::memcmp(copy, image.data(), size) == 0, key + ": every cheat Off restores the real image byte for byte");
-    VirtualFree(copy, 0, MEM_RELEASE);
+    UnmapCode(copy, stubs_at + SOS_CHEAT_STUB_BYTES);
 }
 
 bool SafeSandbox(const fs::path& sandbox, const fs::path& root) {
@@ -1867,6 +1976,7 @@ bool SafeSandbox(const fs::path& sandbox, const fs::path& root) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (!guest_start("Cheats")) return 1;
     const fs::path root = SOS_SOURCE_DIR;
     const fs::path sandbox = argc > 1 ? fs::path(argv[1]) : fs::path();
     if (!SafeSandbox(sandbox, root)) {

@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -197,6 +199,26 @@ bool LaunchUpdateHelper(const std::filesystem::path& helper, const std::filesyst
   return LaunchApplication(helper, {"--job", Utf8Path(job_file)}, job_file.parent_path(), error);
 }
 
+bool StartInterruptedInstallRecovery(const std::filesystem::path& install_dir, std::string& error) {
+  const std::filesystem::path journal = install_dir / PathFromUtf8(kInstallJournalName);
+  if (!IsRegularFile(journal)) {
+    return false;
+  }
+  std::ifstream in(journal, std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (text.find("recovery_failed=1") != std::string::npos) {
+    error = "An interrupted update could not be undone. Reinstall the release; player data was not touched.";
+    return false;
+  }
+  const std::filesystem::path helper = install_dir / "trg-updater.exe";
+  if (!IsRegularFile(helper)) {
+    error = "An interrupted update needs the update helper, which is missing from this installation.";
+    return false;
+  }
+  return LaunchApplication(helper, {"--recover", Utf8Path(install_dir), "--parent", std::to_string(CurrentProcessId())},
+                           install_dir, error);
+}
+
 bool WaitForProcess(unsigned long pid, int timeout_ms, std::string& error) {
   HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, DWORD(pid));
   if (!process) {
@@ -322,6 +344,11 @@ bool LaunchApplication(const std::filesystem::path& executable, const std::vecto
 
 bool LaunchUpdateHelper(const std::filesystem::path&, const std::filesystem::path&, std::string& error) {
   error = "The update helper is only used on Windows.";
+  return false;
+}
+
+// The AppImage update replaces one file and never leaves an installation journal behind.
+bool StartInterruptedInstallRecovery(const std::filesystem::path&, std::string&) {
   return false;
 }
 

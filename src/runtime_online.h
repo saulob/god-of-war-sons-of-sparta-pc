@@ -1,13 +1,15 @@
 // The game process's online play: the SOS lobby identity, friends, invitations and the two-player Pit session.
 #pragma once
 
-#include <cstdint>
+#include <stdint.h>
 
+#ifdef __cplusplus
 namespace sos::online {
 struct Snapshot;
 }
 
 extern "C" {
+#endif
 
 // The C entry points called by the loader, the game runtime and the overlay (runtime.h declares the first five).
 void runtime_online_configure(const char *settings_file, const char *user_dir, const char *build);
@@ -97,7 +99,9 @@ int runtime_online_pit_guest(void);
 void runtime_online_set_gameplay_enabled(int enabled);
 int runtime_online_gameplay_active(void);
 
+#ifdef __cplusplus
 }  // extern "C"
 
 bool runtime_online_has_invites();
 sos::online::Snapshot runtime_online_overlay_snapshot();
+#endif

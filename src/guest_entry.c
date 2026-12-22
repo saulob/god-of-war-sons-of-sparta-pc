@@ -1,8 +1,15 @@
 #include "guest_entry.h"
 
 #if !defined(__x86_64__)
-#error "sos_guest_enter requires an x86-64 host"
-#endif
+#include "guest_cpu.h"
+
+/* ARM64 hosts enter through the guest CPU backend, which keeps its own frame chain. */
+void *sos_guest_enter(void *entry, void *arg0, void *arg1, void *stack_top) {
+    const uint64_t args[2] = {(uint64_t)(uintptr_t)arg0, (uint64_t)(uintptr_t)arg1};
+    return (void *)(uintptr_t)(stack_top ? guest_call_on_stack((uintptr_t)entry, args, 2, stack_top)
+                                         : guest_call((uintptr_t)entry, args, 2));
+}
+#else
 
 /* The guest entry is called with RBP=0. Its prologue (push rbp) therefore leaves a zero saved frame pointer,
  * and the guest C++ unwinder stops there: without it, the entry saves the host's RBP and return address, and
@@ -49,3 +56,4 @@ __asm__(
     "popq %rbx\n"
     "popq %rbp\n"
     "retq\n");
+#endif

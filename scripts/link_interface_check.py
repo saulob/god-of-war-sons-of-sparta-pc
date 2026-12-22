@@ -97,7 +97,7 @@ def flags(language, includes):
                f'-DSOS_NOTO_SANS_TC_PATH="{fonts}/NotoSansTC-Regular.otf"']
     common += [f'-I{path}' for path in includes]
     if language == 'c':
-        return common + ['-std=c11', '-Wall', '-Wextra'] + (['-Werror'] if args.werror else [])
+        return common + ['-std=c11' if args.platform == 'windows' else '-std=gnu11', '-Wall', '-Wextra'] + (['-Werror'] if args.werror else [])
     return common + [f'-std={args.cxx_std}']
 
 
@@ -112,7 +112,7 @@ def compile_all(sources, includes, out_dir):
         code, text = run([compiler] + flags(language, includes) + ['-c', source, '-o', obj])
         return source, obj, code, text
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 4)) as pool:
         results = list(pool.map(one, sources))
     objects = []
     for source, obj, code, text in results:

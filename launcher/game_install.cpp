@@ -29,6 +29,7 @@
 #include "boot_image.h"
 #include "build_diagnostics.h"
 #include "install_fs.h"
+#include "install_lock.h"
 #include "localization/ui_text.h"
 #include "pkg_extract.h"
 #include "utf8.h"
@@ -745,6 +746,48 @@ bool RemoveAside(const fs::path& aside, std::string& detail) {
     return true;
 }
 
+// Undoes a swap a killed process left halfway: the previous installation returns unless the new one is fully in place.
+bool RecoverActivation(const Layout& layout) {
+    const auto exists = [](const fs::path& path) { return installfs::Exists(path); };
+    const auto remove = [&](const fs::path& path) {
+        FsError ignored;
+        if (exists(path)) installfs::RemoveAll(path, ignored);
+    };
+    bool restored = true;
+    const bool fresh_install = !exists(layout.app0_backup);
+    const bool swap_unfinished = exists(layout.image_stage) || (!exists(layout.image) && exists(layout.image_backup)) ||
+                                 (!exists(layout.app0) && exists(layout.app0_backup));
+    if (swap_unfinished) {
+        if (exists(layout.app0_backup)) {
+            if (exists(layout.app0)) {
+                remove(layout.app0_stage);
+                restored = RenameWithRetry(layout.app0, layout.app0_stage);
+            }
+            restored = restored && RenameWithRetry(layout.app0_backup, layout.app0);
+        }
+        if (fresh_install && exists(layout.app0) && !exists(layout.image) && !exists(layout.image_backup) &&
+            exists(layout.image_stage)) {
+            restored = RenameWithRetry(layout.image_stage, layout.image);
+        }
+        if (restored && !exists(layout.image) && exists(layout.image_backup)) {
+            restored = RenameWithRetry(layout.image_backup, layout.image);
+        }
+    }
+    if (restored && exists(layout.app0) && exists(layout.image)) {
+        remove(layout.app0_backup);
+        remove(layout.image_backup);
+    }
+    if (restored) {
+        remove(layout.app0_stage);
+        remove(layout.image_stage);
+        remove(WithSuffix(layout.app0, ".install-update"));
+    }
+    for (const fs::path& left : {layout.app0_backup, layout.image_backup, layout.app0_stage, layout.image_stage}) {
+        restored = restored && !exists(left);
+    }
+    return restored;
+}
+
 } // namespace
 
 RemoveResult RemoveInstalledUpdate(const GameRoots& roots, const GameBuild& build, std::span<const GameBuild> builds) {
@@ -859,6 +902,21 @@ bool FinishInterruptedRemovals(const GameRoots& roots, std::span<const GameBuild
     return clean;
 }
 
+bool FinishInterruptedInstalls(const GameRoots& roots, std::span<const GameBuild> builds) {
+    const FileLock lock(roots.prepared.parent_path() / kInstallLockFile);
+    if (!lock.held()) {
+        return false;
+    }
+    bool clean = true;
+    for (const GameBuild& build : builds) {
+        const Layout layout(BuildPaths(roots, build));
+        if (OwnedFolders(roots, build, layout)) {
+            clean = RecoverActivation(layout) && clean;
+        }
+    }
+    return clean;
+}
+
 bool RefusedPackageKind(InstallStatus status) {
     return status == InstallStatus::kExpectedBasePackage || status == InstallStatus::kExpectedUpdatePackage;
 }
@@ -926,6 +984,10 @@ static InstallResult Tracked(const InstallHooks& hooks, Body body) {
     return result;
 }
 
+static InstallResult InstallOpenedPackage(const fs::path& source, Package& package, const GameRoots& roots,
+                                          const InstallHooks& hooks, std::span<const GameBuild> builds,
+                                          InstallPaths& paths, Leftovers& leftovers);
+
 static InstallResult InstallFromPackageFile(const fs::path& package_file, const GameRoots& roots,
                                             const InstallHooks& hooks, std::span<const GameBuild> builds,
                                             InstallPaths& paths, Leftovers& leftovers) {
@@ -947,6 +1009,12 @@ static InstallResult InstallFromPackageFile(const fs::path& package_file, const 
     if (const PackageResult opened = package.Open(source); !opened.ok()) {
         return FromPackageResult(opened);
     }
+    return InstallOpenedPackage(source, package, roots, hooks, builds, paths, leftovers);
+}
+
+static InstallResult InstallOpenedPackage(const fs::path& source, Package& package, const GameRoots& roots,
+                                          const InstallHooks& hooks, std::span<const GameBuild> builds,
+                                          InstallPaths& paths, Leftovers& leftovers) {
     const GameCheck identity = CheckPackageIdentity(package.sfo(), builds);
     if (identity.state != GameFileState::kValid) {
         if (identity.state == GameFileState::kDifferentVersion && package.LoadFiles().ok()) {
@@ -1008,6 +1076,22 @@ InstallResult InstallFromPackage(const fs::path& package_file, const GameRoots& 
         return InstallFromPackageFile(package_file, roots, tracked, builds, paths, leftovers);
     });
 }
+
+#ifndef _WIN32
+InstallResult InstallPackageDescriptor(int fd, const std::string& name, const GameRoots& roots, const InstallHooks& hooks,
+                                       std::span<const GameBuild> builds) {
+    return Tracked(hooks, [&](const InstallHooks& tracked, InstallPaths& paths, Leftovers& leftovers) {
+        if (tracked.phase) {
+            tracked.phase("Checking the package...");
+        }
+        Package package;
+        if (const PackageResult opened = package.OpenDescriptor(fd, name); !opened.ok()) {
+            return FromPackageResult(opened);
+        }
+        return InstallOpenedPackage(PathFromUtf8(name), package, roots, tracked, builds, paths, leftovers);
+    });
+}
+#endif
 
 static InstallResult InstallFromGameFolder(const fs::path& source_dir, const GameRoots& roots, const InstallHooks& hooks,
                                            std::span<const GameBuild> builds, InstallPaths& paths, Leftovers& leftovers) {

@@ -12,20 +12,43 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_icons_build_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
-
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
 $launcher = Join-Path $root 'launcher'
 
-function Build-IconsTest([string]$Workspace, [string]$Exe, [string]$SourceDir) {
+$script:BaselineObjects = ''
+$script:BaselineSourceDir = ''
+$script:BuildSeconds = 0.0
+
+# The three units are compiled one object each. A mutation build reuses the baseline object of a unit whose dependency file
+# does not list the mutated file (and, for the test unit, whose SOS_SOURCE_DIR is the baseline's), and links the rest.
+function Build-IconsTest([string]$Workspace, [string]$Exe, [string]$SourceDir, [string]$Mutated = '', [string]$ObjectDir = '') {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $rootText = $SourceDir.Replace('\', '/')
-    & (Join-Path $tc.Bin 'clang++.exe') '--target=x86_64-w64-mingw32' '-std=c++20' '-Wall' '-Wextra' '-Werror' '-O2' (Get-StringDefine 'SOS_SOURCE_DIR' $rootText) '-I' $Workspace '-I' $launcher `
-        (Join-Path $root 'tests\controller_icons_tests.cpp') (Join-Path $Workspace 'controller_icons.cpp') (Join-Path $Workspace 'icon_bundle.cpp') '-o' $Exe
-    if ($LASTEXITCODE -ne 0) { throw 'could not compile the controller icons test' }
+    $baseline = $script:BaselineObjects
+    if (-not $ObjectDir) { $ObjectDir = Split-Path $Exe -Parent }
+    New-Item -ItemType Directory -Force -Path $ObjectDir | Out-Null
+    $common = @('--target=x86_64-w64-mingw32', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-O2')
+    $units = @(
+        @{ Name = 'test'; Source = (Join-Path $root 'tests\controller_icons_tests.cpp'); Defines = @((Get-StringDefine 'SOS_SOURCE_DIR' $rootText)); BaselineOk = ($SourceDir -eq $script:BaselineSourceDir) },
+        @{ Name = 'icons'; Source = (Join-Path $Workspace 'controller_icons.cpp'); Defines = @(); BaselineOk = $true },
+        @{ Name = 'bundle'; Source = (Join-Path $Workspace 'icon_bundle.cpp'); Defines = @(); BaselineOk = $true }
+    )
+    $objects = @()
+    foreach ($unit in $units) {
+        $object = Join-Path $ObjectDir "$($unit.Name).o"
+        $objects += $object
+        if ($baseline -and $unit.BaselineOk -and $object -ne (Join-Path $baseline "$($unit.Name).o")) {
+            $base = Join-Path $baseline "$($unit.Name).o"
+            if (-not (Test-ObjectDependsOn $base $Mutated)) { Copy-Item -LiteralPath $base -Destination $object -Force; continue }
+        }
+        & (Join-Path $tc.Bin 'clang++.exe') @common @($unit.Defines) '-I' $Workspace '-I' $launcher '-MD' '-MF' "$object.d" '-c' $unit.Source '-o' $object | Out-Host
+        if ($LASTEXITCODE -ne 0) { return $false }
+    }
+    & (Join-Path $tc.Bin 'clang++.exe') '--target=x86_64-w64-mingw32' @objects '-o' $Exe | Out-Host
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $script:BuildSeconds += $clock.Elapsed.TotalSeconds
+    return $true
 }
 
 # A workspace holds copies of the production units the test compiles; a mutation edits one of them.
@@ -37,11 +60,19 @@ function New-Workspace([string]$Name) {
 }
 
 $result = 0
+$temp = New-SosTestDirectory 'icons'
 try {
+    $phase = [Diagnostics.Stopwatch]::StartNew()
     $exe = Join-Path $temp 'test_controller_icons.exe'
-    Build-IconsTest $launcher $exe $root
-    & $exe
-    $result = $LASTEXITCODE
+    if (-not (Build-IconsTest $launcher $exe $root '' (Join-Path $temp 'baseline'))) { throw 'could not compile the controller icons test' }
+    $script:BaselineObjects = Join-Path $temp 'baseline'
+    $script:BaselineSourceDir = $root
+    Write-Host ('  [time] baseline build {0:0.0} s' -f $phase.Elapsed.TotalSeconds)
+    $phase.Restart()
+    $result = Invoke-SosScratchTemp $temp { & $exe | Out-Host; $LASTEXITCODE }
+    Write-Host ('  [time] baseline run {0:0.0} s' -f $phase.Elapsed.TotalSeconds)
+    $mutationClock = [Diagnostics.Stopwatch]::StartNew()
+    $script:BuildSeconds = 0.0
 
     $hasGame = [bool](Find-BuildGameFile '1.00' 'Media\StreamingAssets\aa\PS4\0342107720d621839faadc2c6c3deb69.bundle')
 
@@ -73,6 +104,9 @@ try {
         identity.bundleSize'; New = '    if (false) {
         identity.bundleSize'; What = 'the bundle is not part of the cache identity'; Only = '' }
         @{ File = 'controller_icons.cpp'; Old = '        Recognise(inspection.state == IconSetState::kMissing && bundleState == IconSetState::kMissing,'; New = '        Recognise(inspection.state == IconSetState::kMissing,'; What = 'a set with a complete bundle and the game''s own assets is patched further'; Only = '' }
+        @{ File = 'controller_icons.cpp'; Old = '            progress->total = 3 * assets + 2 * streamed + bundle;'; New = '            progress->total = 2 * assets + 2 * streamed + bundle;'; What = 'the progress total leaves out the read-back of the written assets'; Only = '' }
+        @{ File = 'controller_icons.cpp'; Old = '        return IconPatchResult::kCancelled;'; New = '        return IconPatchResult::kFailed;'; What = 'a cancelled preparation is reported as a failure'; Only = '' }
+        @{ File = 'controller_icons.cpp'; Old = 'PatchControllerIcons(source, temporary, report, progress);'; New = 'PatchControllerIcons(source, temporary, report, (static_cast<void>(progress), nullptr));'; What = 'the cached preparation ignores its progress and cancel'; Only = '' }
     )
     $index = 0
     $detected = 0
@@ -84,7 +118,7 @@ try {
         $mutated = Join-Path $workspace 'test.exe'
         if ($mutation.Only) { $env:SOS_ICONS_TEST_ONLY = $mutation.Only }
         try {
-            $ok = Test-MutationDetected $mutation.What { Build-IconsTest $workspace $mutated $root; $global:LASTEXITCODE = 0 } $mutated
+            $ok = Invoke-SosScratchTemp $temp { Test-MutationDetected $mutation.What { $global:LASTEXITCODE = if (Build-IconsTest $workspace $mutated $root $mutation.File) { 0 } else { 1 } } $mutated }
         } finally { Remove-Item Env:\SOS_ICONS_TEST_ONLY -ErrorAction SilentlyContinue }
         if ($ok) { $detected++ } else { $result = 1 }
     }
@@ -102,11 +136,12 @@ try {
         foreach ($file in @('src\loader.c', 'src\runtime_file.c', 'launcher\launcher.cpp', 'launcher\controller_icons.cpp', 'launcher\icon_bundle.cpp')) { [void](Copy-ToWorkspace $fake (Join-Path $root $file) $file) }
         Edit-WorkspaceText (Join-Path $fake $mutation.File) $mutation.Old $mutation.New
         $mutated = Join-Path $temp "tree$index.exe"
-        $ok = Test-MutationDetected $mutation.What { Build-IconsTest $launcher $mutated $fake; $global:LASTEXITCODE = 0 } $mutated
+        $ok = Invoke-SosScratchTemp $temp { Test-MutationDetected $mutation.What { $global:LASTEXITCODE = if (Build-IconsTest $launcher $mutated $fake '' (Join-Path $temp "objects$index")) { 0 } else { 1 } } $mutated }
         if ($ok) { $detected++ } else { $result = 1 }
     }
+    Write-Host ('  [time] mutations {0:0.0} s, of which compile and link {1:0.0} s' -f $mutationClock.Elapsed.TotalSeconds, $script:BuildSeconds)
     Write-Host "Controller icons mutations: $detected of $($mutations.Count + $textMutations.Count) rejected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories
 }
 exit $result

@@ -18,8 +18,33 @@ extern "C" {
 #endif
 /* Recovery point for speculative guest memory reads on this thread (probe.c fault handler). */
 extern __thread sigjmp_buf *runtime_fault_recover;
+#if defined(__x86_64__) || defined(_M_X64)
 #define ABI __attribute__((sysv_abi))
+#else
+/* ARM64 hosts run guest code on FEXCore, which converts SysV arguments at its veneers. */
+#define ABI
+#endif
 typedef void (ABI *GuestCallback)(void);
+/* Android: a fatal guest condition stops the boot (the worker returns to the launcher) instead of ending the process. */
+typedef void (*RuntimeStopHandler)(const char *reason, int code);
+typedef void (*RuntimeGuestFaultHandler)(const char *thread_name, uint32_t trap, uint32_t error, uint64_t rip,
+                                         uint64_t rsp, uint64_t rbp, uint64_t rax, uint64_t rdi);
+void runtime_set_stop_handler(RuntimeStopHandler handler);
+/* 0 without a stop handler (desktop: the caller ends the process as before). */
+int runtime_stop(const char *reason, int code);
+void runtime_set_cancel_flag(const volatile int *flag);
+int runtime_is_cancelled(void);
+void runtime_thread_counts(size_t *created_out, size_t *exited_out, size_t *active_out);
+size_t runtime_thread_dump_summary(char *out, size_t size);
+void runtime_thread_set_fault_handler(RuntimeGuestFaultHandler handler);
+void runtime_file_counts(size_t *opens_out, size_t *reads_out, uint64_t *bytes_read_out, size_t *missing_out);
+/* The largest top in [low, high], low + k * step or high itself, for which fits(top) holds, assuming fits is
+ * monotonic; 0 when fits(low) is false. */
+uint64_t runtime_user_top_search(uint64_t low, uint64_t high, uint64_t step, int (*fits)(uint64_t top, void *ctx), void *ctx);
+/* End of the guest range this host reserved (the PS4 user range end unless the address space is narrower). */
+uint64_t runtime_memory_user_top(void);
+/* Called when guest mappings are unmapped or re-protected (FEX translation invalidation). */
+void runtime_memory_set_code_invalidate(void (*invalidate)(uintptr_t address, uint64_t size));
 #if defined(_WIN32) && !defined(__cplusplus)
 /* Normal output is buffered to a complete line per thread, so reports made of several calls stay together. */
 int runtime_log_printf(const char *format, ...) __attribute__((format(__printf__, 1, 2)));
@@ -28,9 +53,16 @@ int runtime_log_printf(const char *format, ...) __attribute__((format(__printf__
 void runtime_log_exit_request(const char *api, int status, uintptr_t caller);
 /* Ends the process without atexit handlers or C++ static destructors: those would tear down the video core under the
  * window, GPU, audio and guest threads, which keep running. */
+#ifdef __ANDROID__
+/* The Android game process outlives a stop: the boot returns its report to the game screen (android/native/game_boot.c). */
+__attribute__((noreturn)) void runtime_android_exit(int status);
+#endif
 static inline __attribute__((noreturn)) void runtime_exit(int status) {
     runtime_log_exit_request("runtime_exit",status,(uintptr_t)__builtin_return_address(0));
     fflush(NULL);
+#ifdef __ANDROID__
+    runtime_android_exit(status);
+#endif
     _Exit(status);
 }
 void runtime_start(uint64_t capabilities);
@@ -65,6 +97,9 @@ void runtime_thread_report(void);
 void runtime_set_main_tls(const void *data, uint64_t filesz, uint64_t memsz, uint64_t align);
 void runtime_thread_attach_main(void);
 uintptr_t runtime_thread_stack_end(void);
+void runtime_set_feature_report(void (*report)(void));
+/* `down`: which of player 1's controls hold the Skip Dialogue button in this game read, also while `blocked`. */
+enum { RUNTIME_SKIP_FROM_KEYBOARD = 1, RUNTIME_SKIP_FROM_GAMEPAD = 2, RUNTIME_SKIP_FROM_SCREEN = 4 };
 void runtime_pad_set_skip_dialogue_observer(void (*observer)(int down, int blocked, uint64_t source));
 #ifndef _WIN32
 /* Calls a guest entry on [stack, stack+size); the calling thread's guest stack bounds are that range while it runs. */
@@ -75,9 +110,10 @@ uint32_t runtime_thread_thread_offset(void);
 void runtime_thread_reserve_tls(void);
 int32_t *runtime_errno(void);
 int runtime_thread_cancel_pending(void);
-void runtime_thread_test_cancel(const char *point);
+/* 1 when a cancellation was scheduled and the caller must return at once (FEX; natively the thread exits). */
+int runtime_thread_test_cancel(const char *point);
 int runtime_thread_wait_enter(void (*wake)(void *, void *), void *first, void *second);
-void runtime_thread_wait_begin(const char *point, void (*wake)(void *, void *), void *first, void *second);
+int runtime_thread_wait_begin(const char *point, void (*wake)(void *, void *), void *first, void *second);
 void runtime_thread_wait_end(void);
 void runtime_thread_sleep_ns(uint64_t ns);
 void runtime_thread_wake_condition(void *cond, void *mutex);
@@ -138,6 +174,7 @@ void runtime_json_report(void);
 uintptr_t runtime_sos_resolve(const char *name);
 uintptr_t runtime_extra_resolve(const char *name);
 uintptr_t runtime_umtx_resolve(const char *name);
+void runtime_umtx_cancel_all(void); /* wakes every umtx and POSIX semaphore wait after a cooperative stop */
 uintptr_t runtime_module_resolve(const char *name);
 int32_t runtime_module_register_linked(const char *path, const void *base, uint64_t size, uint64_t image_offset);
 int32_t runtime_module_register_main(const char *path, const void *base, uint64_t size);
@@ -149,6 +186,10 @@ int runtime_module_describe_address(uintptr_t address, char *out, size_t size);
 int runtime_module_in_loaded_code(uintptr_t address);
 void runtime_symbol_to_nid(const char *symbol, char out[12]);
 void runtime_describe_guest_address(uintptr_t address, char *out, size_t size);
+/* Async-signal-safe: appends " (module+0xRVA)" or " (guest image+0xOFFSET)" at out+used; returns the new length. */
+size_t runtime_signal_describe_guest_address(uintptr_t address, char *out, size_t size, size_t used);
+int runtime_module_signal_locate(uintptr_t address, const char **path, uint64_t *offset, uint64_t *image_offset,
+                                 int *linked);
 /* Symbolic name of a PS4 libc debug-stop code (sceKernelDebugRaiseException), "unknown" otherwise. */
 const char *runtime_debug_stop_name(uint32_t code);
 const char *runtime_module_operation(void);
@@ -286,7 +327,8 @@ void *runtime_low_map(size_t size, int prot);
 void *runtime_stack_acquire(size_t size);
 void runtime_stack_release(void *stack, size_t size);
 #endif
-/* Windows: reserves the PS4 user address range as a placeholder (no-op elsewhere). */
+/* Reserves the PS4 user address range (Windows: as a placeholder). A Linux host whose address space ends below it
+ * (39-bit ARM64 kernels) gets the largest reservable lower part instead; guest mappings above that fail. */
 void runtime_memory_reserve(void);
 /* Creates the guest memory pool and commits a first page; nonzero when that fails. */
 int runtime_memory_prepare(void);
@@ -309,6 +351,10 @@ int runtime_savedata_writing(void);
 int runtime_savedata_param(int32_t user, const char *dir, void *param);
 int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size);
 void runtime_thread_attach_host(const char *name);
+/* On the attached host thread once it no longer runs guest code: releases its TLS and guest CPU state; once only. */
+void runtime_thread_detach_host(void);
+/* Host threads attached now, released since start, and registry records held for them. */
+void runtime_thread_host_counts(size_t *live, size_t *released, size_t *records);
 int32_t runtime_thread_id_current(void);
 const char *runtime_thread_current_name(void);
 void runtime_history_note(const char *api, const char *library, uintptr_t caller);

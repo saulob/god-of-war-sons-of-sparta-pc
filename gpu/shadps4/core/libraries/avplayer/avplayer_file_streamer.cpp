@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm> // std::max, std::min
+#include <chrono>
 #include <string>
 #include "core/libraries/avplayer/avplayer_file_streamer.h"
+#include "core/libraries/avplayer/avplayer_tuning.h"
 
 extern "C" {
 #include <libavformat/avio.h>
@@ -11,15 +13,16 @@ extern "C" {
 #include <libavutil/mem.h>
 }
 
-constexpr u32 AVPLAYER_AVIO_BUFFER_SIZE = 4096;
-
 namespace Libraries::AvPlayer {
 
-AvPlayerFileStreamer::AvPlayerFileStreamer(const AvPlayerFileReplacement& file_replacement)
-    : m_file_replacement(file_replacement) {}
+AvPlayerFileStreamer::AvPlayerFileStreamer(const AvPlayerFileReplacement& file_replacement,
+                                           PlaybackCounters* counters)
+    : m_file_replacement(file_replacement), m_counters(counters) {}
 
 AvPlayerFileStreamer::~AvPlayerFileStreamer() {
     if (m_avio_context != nullptr) {
+        // avio_context_free leaves the buffer, which FFmpeg may have replaced since Init.
+        av_freep(&m_avio_context->buffer);
         avio_context_free(&m_avio_context);
     }
     if (m_file_replacement.close != nullptr && m_fd >= 0) {
@@ -37,11 +40,17 @@ bool AvPlayerFileStreamer::Init(std::string_view path) {
         return false;
     }
     m_file_size = m_file_replacement.size(ptr);
-    // avio_buffer is deallocated in `avio_context_free`
-    const auto avio_buffer = reinterpret_cast<u8*>(av_malloc(AVPLAYER_AVIO_BUFFER_SIZE));
+    const auto avio_buffer = reinterpret_cast<u8*>(av_malloc(kAvioBufferSize));
+    if (avio_buffer == nullptr) {
+        return false;
+    }
     m_avio_context =
-        avio_alloc_context(avio_buffer, AVPLAYER_AVIO_BUFFER_SIZE, 0, this,
+        avio_alloc_context(avio_buffer, kAvioBufferSize, 0, this,
                            &AvPlayerFileStreamer::ReadPacket, nullptr, &AvPlayerFileStreamer::Seek);
+    if (m_avio_context == nullptr) {
+        av_free(avio_buffer);
+        return false;
+    }
     return true;
 }
 
@@ -59,7 +68,16 @@ s32 AvPlayerFileStreamer::ReadPacket(void* opaque, u8* buffer, s32 size) {
     }
     const auto read_offset = self->m_file_replacement.read_offset;
     const auto ptr = self->m_file_replacement.object_ptr;
+    const auto started = std::chrono::steady_clock::now();
     const auto bytes_read = read_offset(ptr, buffer, self->m_position, size);
+    if (self->m_counters) {
+        const auto ns = u64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started)
+                                .count());
+        self->m_counters->reads.fetch_add(1, std::memory_order_relaxed);
+        self->m_counters->read_ns.fetch_add(ns, std::memory_order_relaxed);
+        RaiseTo(self->m_counters->read_peak_ns, ns);
+        if (bytes_read > 0) self->m_counters->read_bytes.fetch_add(u64(bytes_read), std::memory_order_relaxed);
+    }
     if (bytes_read < 0) {
         return AVERROR(EIO);
     }

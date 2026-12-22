@@ -23,6 +23,7 @@
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
 #include "common/thread.h"
 #include "dcp_overlay.h"
+#include "dcp_threads.h"
 #include "core/emulator_settings.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
@@ -31,13 +32,14 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_state.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 11u;
-static constexpr u32 ShaderMetaVersion = 9u;
-static constexpr u32 PipelineKeyVersion = 6u; // dcp: Info layout (ImageResource::needs_native)
+static constexpr u32 ShaderBinaryVersion = 13u; // NaN-safe float min/max/med3/clamp
+static constexpr u32 ShaderMetaVersion = 10u; // dcp: InfoPersistent::interp_summary
+static constexpr u32 PipelineKeyVersion = 9u; // dcp: quad list triangles route bit
 } // namespace Serialization
 
 namespace Vulkan {
@@ -452,12 +454,15 @@ vk::ResultValue<vk::UniquePipeline> CreateCachedGraphicsPipeline(
 // created in order on the calling thread (program_cache and its permutation checks are not
 // thread-safe); only the pipeline objects, the slow part, are built here.
 struct PipelineCache::WarmupPool {
-    explicit WarmupPool(u32 count, bool low_priority = false) {
+    explicit WarmupPool(u32 count, bool low_priority = false, bool give_way = false) {
         for (u32 i = 0; i < count; ++i) {
-            threads.emplace_back([this, low_priority] {
+            threads.emplace_back([this, low_priority, give_way] {
                 if (low_priority) {
                     Common::SetCurrentThreadName("dcp:ShaderWarmup");
                     Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
+                }
+                if (give_way) {
+                    DcpThreads::GiveWay();
                 }
                 Run();
             });
@@ -676,7 +681,10 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
         return false;
     }
 
-    fetch_shader_data = spec.fetch_shader_data;
+    // Only the vertex stage has one: a later stage must not drop it.
+    if (spec.fetch_shader_data) {
+        fetch_shader_data = spec.fetch_shader_data;
+    }
     return true;
 }
 
@@ -727,6 +735,7 @@ bool PipelineCache::LoadComputePipeline(Serialization::Archive& ar) {
                                                      sel.modules[0], sdata, true);
     } catch (const PipelineCreationFailed& error) {
         LOG_WARNING(Render_Vulkan, "Pipeline warm-up: {}; left to the game", error.what());
+        PipelineCachePolicy::ReportFailure(PipelineCachePolicy::FailureAction::DropCachedEntry, error.what());
         if (PipelineCachePolicy::OnWarmupBuildFailure(false).drop_entry) {
             DropCachedPipeline(ComputeBlobName(compute_key.value));
         }
@@ -765,6 +774,8 @@ void GraphicsPipeline::SerializationSupport::Serialize(Serialization::Archive& a
     sdata.Write(multisampling);
     sdata.Write(tcs);
     sdata.Write(tes);
+    sdata.Write(fragment);
+    sdata.Write(geometry);
 }
 
 bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive& ar) {
@@ -773,13 +784,22 @@ bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive&
     sdata.Read(&vertex_attributes, sizeof(vertex_attributes));
     sdata.Read(&vertex_bindings, sizeof(vertex_bindings));
     sdata.Read(&divisors, sizeof(divisors));
+    if (vertex_attributes.size() > MaxVertexBufferCount || vertex_bindings.size() > MaxVertexBufferCount ||
+        divisors.size() > MaxVertexBufferCount) {
+        throw Serialization::CorruptData{};
+    }
     sdata.Read(multisampling);
     sdata.Read(tcs);
     sdata.Read(tes);
+    sdata.Read(fragment);
+    sdata.Read(geometry);
     return true;
 }
 
 bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
+    sel.infos.fill(nullptr);
+    sel.modules.fill(nullptr);
+    sel.fetch_shader.reset();
     sel.graphics_key.Deserialize(ar);
 
     GraphicsPipeline::SerializationSupport sdata{};
@@ -805,6 +825,10 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
         }
     }
 
+    if (!VertexInputRoute::StoredInputsFit(sel.fetch_shader, instance.GetVertexInputMode(), sel.graphics_key, sdata)) {
+        return false;
+    }
+
     std::unique_ptr<GraphicsPipeline> pipeline;
     try {
         pipeline = std::make_unique<GraphicsPipeline>(
@@ -813,6 +837,7 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
     } catch (const PipelineCreationFailed& error) {
         // The blocking warm-up builds one pipeline at a time: a failure here overlapped nothing.
         LOG_WARNING(Render_Vulkan, "Pipeline warm-up: {}; left to the game", error.what());
+        PipelineCachePolicy::ReportFailure(PipelineCachePolicy::FailureAction::DropCachedEntry, error.what());
         if (PipelineCachePolicy::OnWarmupBuildFailure(false).drop_entry) {
             DropCachedPipeline(GraphicsBlobName(std::hash<GraphicsPipelineKey>{}(sel.graphics_key)));
         }
@@ -1144,7 +1169,7 @@ bool PipelineCache::StartBackgroundWarmUp() {
     auto& warm = *background;
     warm.started = std::chrono::steady_clock::now();
     warm.threads = WarmupThreadCount(std::max(1u, std::thread::hardware_concurrency()));
-    warm.pool = std::make_unique<WarmupPool>(warm.threads, true);
+    warm.pool = std::make_unique<WarmupPool>(warm.threads, true, warmup_idle);
     // The first job reads the whole store; with one thread the builds queue behind it.
     warm.pool->Push([this, &warm] {
         const auto reader_started = std::chrono::steady_clock::now();
@@ -1160,7 +1185,19 @@ bool PipelineCache::StartBackgroundWarmUp() {
         return true;
     });
     std::printf("Pipeline warm-up: loading in the background (%u threads)\n", warm.threads);
+    std::scoped_lock lock{idle_pump_mutex};
+    idle_pump = warmup_idle;
     return true;
+}
+
+bool PipelineCache::PumpIdle() {
+    std::scoped_lock lock{idle_pump_mutex};
+    if (!idle_pump) {
+        return false;
+    }
+    PumpWarmUp();
+    idle_pump = !background->finished;
+    return idle_pump;
 }
 
 void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data) {
@@ -1237,6 +1274,12 @@ void PipelineCache::ReadWarmEntry(BackgroundWarmup& warm, std::vector<u8>&& data
             }
         }
         entry.stages[i] = stage;
+    }
+    const auto& vertex = entry.stages[u32(Shader::SwStage::Vertex)];
+    if (!entry.compute && vertex && vertex->module &&
+        !VertexInputRoute::StoredInputsFit(vertex->fetch, instance.GetVertexInputMode(), entry.graphics_key,
+                                           entry.sdata)) {
+        return skip();
     }
     entry.queued = std::chrono::steady_clock::now();
     warm.read.Push(std::move(entry));
@@ -1342,7 +1385,9 @@ void PipelineCache::PumpWarmUp() {
                 usable = stage.info != nullptr;
                 infos[i] = stage.info;
                 modules[i] = stage.result;
-                fetch = stage.fetch; // the blocking load keeps the last stage's too
+                if (stage.fetch) {
+                    fetch = stage.fetch;
+                }
             }
         }
         if (!usable) {
@@ -1375,6 +1420,7 @@ void PipelineCache::PumpWarmUp() {
             } catch (const PipelineCreationFailed& error) {
                 // Never fatal: the entry is skipped (and dropped), the game builds it itself.
                 LOG_WARNING(Render_Vulkan, "Pipeline warm-up: {}; left to the game", error.what());
+                PipelineCachePolicy::ReportFailure(PipelineCachePolicy::FailureAction::DropCachedEntry, error.what());
                 const auto failure = PipelineCachePolicy::OnWarmupBuildFailure(slot.Overlapped());
                 if (failure.drop_entry) {
                     DropCachedPipeline(
@@ -1447,6 +1493,10 @@ void PipelineCache::PauseParallelWarmUp() {
 }
 
 void PipelineCache::StopWarmUp() {
+    {
+        std::scoped_lock lock{idle_pump_mutex};
+        idle_pump = false;
+    }
     if (!background) {
         return;
     }
@@ -1512,7 +1562,7 @@ void PersistentSrtInfo::Serialize(Serialization::Archive& ar) const {
 
     srt.Write(this, sizeof(*this));
     if (walker_func_size) {
-        srt.Write(reinterpret_cast<void*>(walker_func), walker_func_size);
+        srt.Write(WalkerCode(walker_func), walker_func_size);
     }
 }
 
@@ -1525,6 +1575,9 @@ bool PersistentSrtInfo::Deserialize(Serialization::Archive& ar) {
         ar.Require(walker_func_size);
         walker_func = RegisterWalkerCode(ar.CurrPtr(), walker_func_size);
         ar.Advance(walker_func_size);
+        if (!walker_func) {
+            return false;
+        }
     }
 
     return true;

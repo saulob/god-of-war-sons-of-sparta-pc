@@ -31,8 +31,11 @@
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
+#include "video_core/renderer_vulkan/vk_pixel_diag.h"
+#include "video_core/renderer_vulkan/vk_quad_list_route.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_state.h"
 
 namespace Vulkan {
 
@@ -377,12 +380,15 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .max_shared_memory_size = instance.MaxComputeSharedMemorySize(),
         .max_geometry_output_vertices = instance.MaxGeometryOutputVertices(),
         .max_geometry_total_output_components = instance.MaxGeometryTotalOutputComponents(),
-        .supported_spirv = SpirvVersion1_6,
+        .supported_spirv = instance.GetCompatDecision().Modern() ? SpirvVersion1_6
+                                                                  : instance.GetCompatDecision().spirv_version,
         .subgroup_size = instance.SubgroupSize(),
         .sparse_page_shift = sparse_page_shift,
         .support_int8 = instance.IsShaderInt8Supported(),
         .support_int16 = instance.IsShaderInt16Supported(),
         .support_int64 = instance.IsShaderInt64Supported(),
+        .support_storage_buffer_8bit = instance.IsStorageBuffer8BitSupported(),
+        .support_storage_buffer_16bit = instance.IsStorageBuffer16BitSupported(),
         .support_float16 = instance.IsShaderFloat16Supported(),
         .support_float64 = instance.IsShaderFloat64Supported(),
         .supports_denorm_behavior_independence =
@@ -426,10 +432,14 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                               instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp,
         .needs_buffer_offsets = instance.StorageMinAlignment() > 4,
         .needs_unorm_fixup = instance.GetDriverID() == vk::DriverId::eMesaKosmickrisp,
-        .needs_clip_distance_emulation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
+        .needs_clip_distance_emulation =
+            instance.GetDriverID() == vk::DriverId::eNvidiaProprietary ||
+            !instance.IsShaderClipDistanceSupported(),
         .supports_shader_stencil_export = instance_.IsShaderStencilExportSupported(),
         .unpack_packed_float_vertex_input = !instance.IsFormatSupported(
             vk::Format::eB10G11R11UfloatPack32, vk::FormatFeatureFlagBits2::eVertexBuffer),
+        .supports_vertex_attribute_divisor = instance_.IsVertexAttributeDivisorSupported(),
+        .supports_demote_to_helper_invocation = instance_.IsDemoteToHelperInvocationSupported(),
     };
     if (profile.unpack_packed_float_vertex_input) {
         std::puts("GPU: packed vertex input B10G11R11UfloatPack32 uses R32Uint and shader decode");
@@ -563,6 +573,7 @@ bool PipelineCache::QueueShader(Program& program, HwStage stage, SwStage l_stage
         Shader::Gcn::ScopedFetchShaderSnapshot snapshot{build->fetch};
         auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, build->runtime, *build->ir,
                                                     build->binding);
+        PixelDiag::CountShaderTranslated();
         DumpShader(build->code, build->info.pgm_hash, build->info.hw_stage, build->permutation, "bin");
         DumpShader(spv, build->info.pgm_hash, build->info.hw_stage, build->permutation, "spv");
         auto patch = GetShaderPatch(build->info.pgm_hash, build->info.hw_stage,
@@ -741,7 +752,17 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
         }
     }
     const auto it = graphics_pipelines.find(prepared.key);
-    return it != graphics_pipelines.end() ? it->second.get() : nullptr;
+    if (it == graphics_pipelines.end()) {
+        return nullptr;
+    }
+    // The V# tables live outside the verified user data: the guest may have written them after a worker keyed them.
+    const auto& fetch = it->second->GetFetchShader();
+    if (fetch && !VertexInputRoute::MatchesKey(fetch, it->second->GetStage(Shader::SwStage::Vertex),
+                                               instance.GetVertexInputMode(), profile.unpack_packed_float_vertex_input,
+                                               prepared.key)) {
+        return nullptr;
+    }
+    return it->second.get();
 }
 
 // dcp: a pipeline the game asks for holds a game slot of the build gate, so it never waits behind
@@ -895,7 +916,8 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
 
     // dcp: a depth/stencil buffer that cannot affect the draw is not attached: on the PC a
     // smaller one would crop a full-screen pass (eltutz, vk_depth_stencil_state.h).
-    const bool db_enabled = GetEffectiveDepthStencilState(regs).needs_attachment;
+    const auto depth_stencil = GetEffectiveDepthStencilState(regs);
+    const bool db_enabled = depth_stencil.needs_attachment;
 
     key.z_format = db_enabled && regs.depth_buffer.DepthValid()
                        ? regs.depth_buffer.z_info.format
@@ -908,6 +930,14 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
     key.clip_space = regs.clipper_control.clip_space;
     key.provoking_vtx_last = regs.polygon_control.provoking_vtx_last;
     key.prim_type = regs.primitive_type;
+    key.quad_list_geometry = QuadListRoute::UsesGeometry(
+        QuadListRoute::Requested(), regs.primitive_type == AmdGpu::PrimitiveType::QuadList,
+        regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs,
+        instance.IsGeometryStageSupported());
+    key.quad_list_triangles = QuadListRoute::UsesTriangles(
+        QuadListRoute::Requested(), regs.primitive_type == AmdGpu::PrimitiveType::QuadList,
+        regs.stage_enable.raw == AmdGpu::ShaderStageEnable::VgtStages::Vs,
+        sel.draw_indirect_params.is_indirect);
     key.polygon_mode = regs.polygon_control.PolyMode();
     key.patch_control_points =
         regs.stage_enable.hs_en ? regs.ls_hs_config.hs_input_control_points : 0;
@@ -919,6 +949,83 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         key.sample_mask |= pixel_mask;
     }
     key.cb_shader_mask = regs.color_shader_mask;
+
+    if (!instance.IsExtendedDynamicStateSupported()) {
+        key.static_state.eds1_static = 1;
+        u32 vp_count = 0;
+        const u32 max_vp = std::max<u32>(1u, instance.GetMaxViewports());
+        for (u32 i = 0; i < AmdGpu::NUM_VIEWPORTS && vp_count < max_vp; ++i) {
+            if (regs.viewports[i].xscale != 0) {
+                ++vp_count;
+            }
+        }
+        key.static_state.viewport_count = static_cast<u8>(std::max<u32>(1u, vp_count));
+        const auto cull_mode = LiverpoolToVK::IsPrimitiveCulled(regs.primitive_type)
+                                   ? LiverpoolToVK::CullMode(regs.polygon_control.CullingMode())
+                                   : vk::CullModeFlagBits::eNone;
+        key.static_state.cull_mode = static_cast<u8>(static_cast<VkCullModeFlags>(cull_mode));
+        key.static_state.front_face =
+            static_cast<u8>(LiverpoolToVK::FrontFace(regs.polygon_control.front_face));
+        key.static_state.depth_test_enable = depth_stencil.depth_test_enable ? 1 : 0;
+        key.static_state.depth_write_enable =
+            (depth_stencil.depth_write_enable && !regs.depth_render_control.depth_clear_enable) ? 1
+                                                                                                : 0;
+        if (depth_stencil.depth_test_enable) {
+            key.static_state.depth_compare_op =
+                static_cast<u8>(LiverpoolToVK::CompareOp(regs.depth_control.depth_func));
+        }
+        key.static_state.depth_bounds_test_enable =
+            (instance.IsDepthBoundsSupported() && depth_stencil.depth_bounds_enable) ? 1 : 0;
+        key.static_state.stencil_test_enable = depth_stencil.stencil_test_enable ? 1 : 0;
+        if (depth_stencil.stencil_test_enable) {
+            key.static_state.front_stencil = {
+                .fail_op = static_cast<u8>(
+                    LiverpoolToVK::StencilOp(regs.stencil_control.stencil_fail_front)),
+                .pass_op = static_cast<u8>(
+                    LiverpoolToVK::StencilOp(regs.stencil_control.stencil_zpass_front)),
+                .depth_fail_op = static_cast<u8>(
+                    LiverpoolToVK::StencilOp(regs.stencil_control.stencil_zfail_front)),
+                .compare_op =
+                    static_cast<u8>(LiverpoolToVK::CompareOp(regs.depth_control.stencil_ref_func)),
+            };
+            key.static_state.back_stencil =
+                regs.depth_control.backface_enable
+                    ? GraphicsPipelineKey::StaticStencilOps{
+                          .fail_op = static_cast<u8>(
+                              LiverpoolToVK::StencilOp(regs.stencil_control.stencil_fail_back)),
+                          .pass_op = static_cast<u8>(
+                              LiverpoolToVK::StencilOp(regs.stencil_control.stencil_zpass_back)),
+                          .depth_fail_op = static_cast<u8>(
+                              LiverpoolToVK::StencilOp(regs.stencil_control.stencil_zfail_back)),
+                          .compare_op = static_cast<u8>(
+                              LiverpoolToVK::CompareOp(regs.depth_control.stencil_bf_func)),
+                      }
+                    : key.static_state.front_stencil;
+        }
+    }
+    if (!instance.IsExtendedDynamicState2Supported()) {
+        key.static_state.eds2_static = 1;
+        key.static_state.rasterizer_discard_enable =
+            regs.clipper_control.dx_rasterization_kill ? 1 : 0;
+        key.static_state.depth_bias_enable = regs.polygon_control.NeedsBias() ? 1 : 0;
+        const auto topology = LiverpoolToVK::PrimitiveType(regs.primitive_type);
+        const bool geometry = key.quad_list_geometry;
+        const bool triangles = key.quad_list_triangles;
+        const bool is_list = geometry || triangles || topology == vk::PrimitiveTopology::ePointList ||
+                             topology == vk::PrimitiveTopology::eLineList ||
+                             topology == vk::PrimitiveTopology::eTriangleList ||
+                             topology == vk::PrimitiveTopology::eLineListWithAdjacency ||
+                             topology == vk::PrimitiveTopology::eTriangleListWithAdjacency;
+        const bool is_patch = regs.primitive_type == AmdGpu::PrimitiveType::PatchPrimitive ||
+                              (regs.primitive_type == AmdGpu::PrimitiveType::QuadList && !geometry &&
+                               !triangles) ||
+                              regs.primitive_type == AmdGpu::PrimitiveType::RectList;
+        // The triangles route resolves restart while converting the indices.
+        const bool prim_restart = QuadListRoute::PrimitiveRestart(
+            (regs.enable_primitive_restart & 1) != 0 && !triangles, is_list, is_patch,
+            instance.IsListRestartSupported(), instance.IsPatchListRestartSupported());
+        key.static_state.primitive_restart_enable = prim_restart ? 1 : 0;
+    }
 
     const bool skip_cb_binding =
         regs.color_control.mode == AmdGpu::ColorControl::OperationMode::Disable;
@@ -1116,22 +1223,9 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
     }
 
     const auto* vs_info = sel.infos[static_cast<u32>(SwStage::Vertex)];
-    if (vs_info && sel.fetch_shader && !instance.IsVertexInputDynamicState()) {
-        // Without vertex input dynamic state, the pipeline needs to specialize on format.
-        // Stride will still be handled outside the pipeline using dynamic state.
-        u32 vertex_binding = 0;
-        for (const auto& attrib : sel.fetch_shader->attributes) {
-            const auto& buffer = attrib.GetSharp(*vs_info);
-            ASSERT_MSG(vertex_binding < MaxVertexBufferCount,
-                       "Vertex attribute binding count exceeded limit: {} >= {}", vertex_binding,
-                       MaxVertexBufferCount);
-            key.vertex_buffer_formats[vertex_binding++] = LiverpoolToVK::VertexInputFormat(
-                LiverpoolToVK::SurfaceFormat(buffer.GetDataFmt(), buffer.GetNumberFmt()),
-                profile.unpack_packed_float_vertex_input);
-        }
-    }
-
-    return true;
+    return !vs_info || !sel.fetch_shader ||
+           VertexInputRoute::WriteKey(*sel.fetch_shader, *vs_info, instance.GetVertexInputMode(),
+                                      sel.worker != nullptr, profile.unpack_packed_float_vertex_input, key);
 }
 
 bool PipelineCache::RefreshComputeKey() {
@@ -1153,6 +1247,7 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
 
     const auto ir_program = Shader::TranslateProgram(code, pools, info, runtime_info, profile);
     auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
+    PixelDiag::CountShaderTranslated();
     DumpShader(spv, info.pgm_hash, info.hw_stage, perm_idx, "spv");
 
     vk::ShaderModule module;

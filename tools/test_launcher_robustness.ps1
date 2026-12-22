@@ -66,10 +66,7 @@ if ($code -ne 0) { exit $code }
 # The launcher's dialogs on a headless Dear ImGui context: compiled once, no mutations.
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_launcher_escape_gui_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'launcher_escape_gui'
 try {
     $tc = Resolve-Toolchain 'auto'
     $env:PATH = "$($tc.Bin);$env:PATH"
@@ -87,6 +84,7 @@ try {
         @{ File = (Join-Path $root 'launcher\localization\ui_text.cpp'); Flags = @('-Wall', '-Wextra', '-Werror') }
     )
     foreach ($name in 'imgui', 'imgui_draw', 'imgui_tables', 'imgui_widgets') { $inputs += @{ File = (Join-Path $imgui "$name.cpp"); Flags = @('-w', '-O0') } }
+    foreach ($name in 'launcher', 'headers', 'settings', 'platform') { $inputs += @{ File = (Join-Path $root "third_party\trg-launcher\src\$name.cpp"); Flags = @('-w', '-O0') } }
     foreach ($input in $inputs) {
         $object = Join-Path $temp ([IO.Path]::GetFileNameWithoutExtension($input.File) + '.o')
         & $clangxx '--target=x86_64-w64-mingw32' '-std=c++20' '-O1' @($input.Flags) @include '-c' $input.File '-o' $object
@@ -94,11 +92,11 @@ try {
         $objects.Add($object)
     }
     $exe = Join-Path $temp 'launcher_escape_gui_tests.exe'
-    & $clangxx '--target=x86_64-w64-mingw32' @objects '-L' (Join-Path $prefix 'lib') '-lSDL3' '-lshell32' '-lole32' '-lcomdlg32' '-o' $exe
+    & $clangxx '--target=x86_64-w64-mingw32' @objects '-L' (Join-Path $prefix 'lib') '-lSDL3' '-lshell32' '-lole32' '-lcomdlg32' '-lwinhttp' '-limm32' '-o' $exe
     if ($LASTEXITCODE -ne 0) { Write-Host '  [fail] could not link the dialog test'; exit 1 }
     $run = Invoke-TimedProgram $exe
     Write-Host $run.Text.TrimEnd()
     exit $run.Code
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }

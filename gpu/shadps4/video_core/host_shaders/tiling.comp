@@ -26,7 +26,16 @@ layout(constant_id = 11) const uint MACRO_TILE_ASPECT = 1;
 
 #define BYTES_PER_PIXEL (BITS_PER_PIXEL / 8)
 
-#if BITS_PER_PIXEL == 8
+#ifndef WORD_ACCESS
+#define WORD_ACCESS 0
+#endif
+// WORD_ACCESS: for devices without storageBuffer8BitAccess/storageBuffer16BitAccess (Turnip on the
+// Adreno A635 family). A sub-word store there must not touch the neighbouring texels of its word.
+#if WORD_ACCESS
+#define TEXELS_PER_WORD (4 / BYTES_PER_PIXEL)
+#define TEXEL_MASK ((1u << BITS_PER_PIXEL) - 1u)
+#define BLOCK_TYPE uint32_t
+#elif BITS_PER_PIXEL == 8
 #define BLOCK_TYPE uint8_t
 #elif BITS_PER_PIXEL == 16
 #define BLOCK_TYPE uint16_t
@@ -433,7 +442,12 @@ uint GetMipLevel(inout uint texel) {
     return mip;
 }
 
+#if WORD_ACCESS
+uint linear_texel;
+void DetileOrTile() {
+#else
 void main() {
+#endif
     uint texel = gl_GlobalInvocationID.x;
     uint mip = GetMipLevel(texel);
     uint pitch = info.mips[mip].pitch;
@@ -453,9 +467,48 @@ void main() {
     tiled_offset += ComputeSurfaceAddrFromCoordMicroTiled(x, y, slice, pitch, height, 0);
 #endif
 
+#if WORD_ACCESS
+    uint linear_index = gl_GlobalInvocationID.x;
+    uint tiled_index = tiled_offset / BYTES_PER_PIXEL;
+    if (IS_TILER != 0) {
+        uint value = (linear_data[linear_index / TEXELS_PER_WORD] >>
+                            ((linear_index % TEXELS_PER_WORD) * BITS_PER_PIXEL)) & TEXEL_MASK;
+        uint shift = (tiled_index % TEXELS_PER_WORD) * BITS_PER_PIXEL;
+        atomicAnd(tiled_data[tiled_index / TEXELS_PER_WORD], ~(TEXEL_MASK << shift));
+        atomicOr(tiled_data[tiled_index / TEXELS_PER_WORD], value << shift);
+    } else {
+        linear_texel = (tiled_data[tiled_index / TEXELS_PER_WORD] >>
+                        ((tiled_index % TEXELS_PER_WORD) * BITS_PER_PIXEL)) & TEXEL_MASK;
+    }
+#else
     if (IS_TILER != 0) {
         tiled_data[tiled_offset / BYTES_PER_PIXEL] = linear_data[gl_GlobalInvocationID.x];
     } else {
         linear_data[gl_GlobalInvocationID.x] = tiled_data[tiled_offset / BYTES_PER_PIXEL];
     }
+#endif
 }
+
+#if WORD_ACCESS
+shared uint word_texels[64];
+
+// The detiler's invocations of one linear word hand their texels to its first invocation, which
+// writes the word whole; the tiler's scattered stores clear and set their texel atomically.
+void main() {
+    linear_texel = 0u;
+    DetileOrTile();
+    if (IS_TILER != 0) {
+        return;
+    }
+    uint lane = gl_LocalInvocationID.x;
+    word_texels[lane] = linear_texel;
+    barrier();
+    if (lane % TEXELS_PER_WORD == 0u) {
+        uint word = 0u;
+        for (uint i = 0u; i < TEXELS_PER_WORD; ++i) {
+            word |= word_texels[lane + i] << (i * BITS_PER_PIXEL);
+        }
+        linear_data[gl_GlobalInvocationID.x / TEXELS_PER_WORD] = word;
+    }
+}
+#endif

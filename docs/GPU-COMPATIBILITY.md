@@ -119,6 +119,52 @@ rendering: vkCmdBeginRendering #4 IN PROGRESS ... rendering_mode=classic_render_
 A pass that cannot be represented as a classic render pass is named once in the log and stays on
 dynamic rendering. That is a diagnostic signal, not a silent fallback.
 
+## Rect lists, quad lists and render target feedback
+
+None of these changes has been checked on a GPU yet.
+
+- Vulkan has no rect or quad list. The renderer draws them as patches through generated
+  tessellation shaders. The evaluation shader now picks each quad corner by comparing
+  `gl_TessCoord` with 0.5 instead of truncating it, so a corner placed at 0.99999 no longer
+  collapses one of the quad's two triangles. With clip distance emulation the generated stages
+  forward the distances in location 0 and the other outputs one location up.
+- The fragment shader that only discards (clip distances without a pixel shader) is now kept in
+  the pipeline cache. These shader changes raised the pipeline key version, so existing pipeline
+  caches are rebuilt once.
+- Without `VK_EXT_attachment_feedback_loop_layout` (including Classic Render Pass), a draw that
+  samples its own color target samples a copy taken before the draw instead of the target in
+  `GENERAL` layout. Devices with the extension keep the feedback loop layout.
+- Without per-pipeline provoking vertex mode, a change between first and last provoking vertex
+  ends the render pass.
+- `SOS_QUAD_LIST_ROUTE=geometry` is an experimental route: quad lists drawn by a vertex shader
+  alone become four-vertex primitives that a generated geometry shader turns into two triangles
+  (corners 0, 1, 3, 2), and a flat input takes the quad's provoking vertex on both triangles. On
+  Android, `quad_list_route = geometry` in `sons_of_sparta.ini` sets it. It is off by default and
+  needs geometry shaders; without them, for rect lists, and for draws with guest tessellation or
+  geometry stages, tessellation stays.
+- `SOS_QUAD_LIST_ROUTE=triangles` (Android: **Quad Rendering > Indexed Triangles (Experimental)**)
+  is another experimental route from Dragon's Crown Pro PC 2.1.0: a direct quad list draw is
+  expanded into an index list of two triangles per quad (keeping the provoking vertex and the
+  winding, primitive restart resolved during the expansion), without tessellation or geometry
+  shaders. Indirect draws stay on tessellation. Off by default.
+- Vertex input (from Dragon's Crown Pro PC 2.2.0): with Qualcomm's own Windows driver on the Adreno
+  X2-45, the renderer leaves `VK_EXT_vertex_input_dynamic_state` off and keeps vertex formats and
+  strides in each pipeline, in its own cache folder (suffix `-svi`). Every other GPU and driver,
+  Android and Turnip included, keeps dynamic vertex input. The log names the choice in
+  `GPU: vertex input static|dynamic (...)`. `SOS_VERTEX_INPUT=static` or `dynamic` forces one for a
+  comparison; `dynamic` cannot turn on an extension the driver lacks. On every GPU without the
+  extension, a pipeline is reused, or loaded from disk, only when its vertex formats and strides
+  still agree with its key. Not yet confirmed on X2-45 hardware.
+- Float min, max, med3 and the clamp output modifier treat NaN like the GPU (shadPS4 #5257): a NaN
+  operand gives the other one, and a clamped NaN becomes 0. Shader caches from earlier builds are
+  rebuilt once (shader binary version 13, pipeline key version 9).
+- On a Qualcomm GPU (vendor `0x5143`), or with `SOS_ISSUE84_DIAG=1`, the log starts with
+  `Issue84 diag: active ...` (with the device, `vertex_input=static` or `dynamic`, and `quad_lists=`
+  naming the route) and then has up to 32 unique `Issue84 diag [<category>]` draws, up to 48
+  `Issue84 diag [pipeline]` first-use samples and up to five `Issue84 summary` lines, which count
+  the draws and pipelines that carry their vertex formats (`fixed_vertex_input_draws=`,
+  `fixed_vertex_input_pipes=`). A Bug Report with a clipped log keeps these lines.
+
 ## Known limitations
 
 - Neither the Classic Render Pass workaround nor the v0.2.0 depth/stencil, format and interpolation
@@ -129,3 +175,10 @@ dynamic rendering. That is a diagnostic signal, not a silent fallback.
   not.
 - Linux Mesa ANV is not affected by this Windows driver policy and keeps dynamic rendering.
 - Auxiliary host passes still use dynamic rendering as listed above.
+- The rect and quad list changes, the feedback snapshot and the geometry quad route are
+  implemented but not proven on any GPU in this port, Qualcomm Adreno included.
+- 8 and 16 bpp tiled textures (the menu and subtitle font atlases among them) are tiled and detiled through 32-bit
+  words on drivers without 8-bit or 16-bit storage buffers (Turnip on the Adreno A635 family, Motorola Edge 30): the
+  byte shader those drivers cannot run is the suspected cause of text broken into vertical lines there. The log names
+  each such pipeline once (`uses 32-bit word access`); the fix has a headless round-trip test but has not been seen on
+  the phone yet.

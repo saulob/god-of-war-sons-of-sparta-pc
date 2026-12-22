@@ -29,6 +29,7 @@
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "core/libraries/avplayer/avplayer_video_watch.h"
 
 #include <vk_mem_alloc.h>
 
@@ -141,6 +142,9 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     bda_pagetable_buffer = std::make_unique<Buffer>(
         instance, 0, bda_pagetable_size, MemoryType::DeviceLocal, "BDA Page Table Buffer");
     runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
+    // Its memory is undefined until filled, and every set bit is read as a page request.
+    Buffer* const fault_buffer = fault_manager->GetFaultBuffer();
+    runtime.FillBuffer(fault_buffer, 0u, fault_buffer->SizeBytes(), 0u);
     null_index_buffer = std::make_unique<Buffer>(instance, 0, NULL_INDEX_BUFFER_SIZE,
                                                  MemoryType::DeviceLocal, "Null Index Buffer");
     runtime.FillBuffer(null_index_buffer.get(), 0u, NULL_INDEX_BUFFER_SIZE, 0u);
@@ -337,6 +341,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_add
     if (IsRegionGpuModified(device_addr, size)) {
         return ObtainBuffer(device_addr, size, false);
     }
+    Libraries::AvPlayer::VideoWatch::NoteUpload(device_addr, size);
     const auto staging = staging_pool.Request(size, VideoCore::MemoryType::HostUncached,
                                               instance.StorageMinAlignment());
     if (!DcpToggle::Disabled(DcpToggle::DeferredUploads)) {
@@ -375,6 +380,10 @@ bool BufferCache::IsRegionGpuModified(VAddr addr, size_t size) {
 
 void BufferCache::ProcessFaultBuffer() {
     fault_manager->ProcessFaultBuffer();
+}
+
+void BufferCache::ResolveFaults() {
+    fault_manager->ResolveFaults();
 }
 
 void BufferCache::SynchronizeDmaBuffers() {

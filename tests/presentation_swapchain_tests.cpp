@@ -242,8 +242,9 @@ void TestSourceWiring() {
     const std::string present_body = swapchain.substr(present, present_end - present);
     Check(!Contains(present_body, "WaitDeviceIdle") && !Contains(present_body, "waitIdle"),
           "no device or queue wait on the present path");
-    Check(Contains(swapchain, "if (DcpSettings::Get().vsync == vsync) {\n        return;\n    }") &&
-              Contains(swapchain, "FindPresentMode();\n    Recreate(width, height);"),
+    Check(Contains(swapchain, "if (DcpSettings::Get().vsync == vsync || !surface) {\n        return;\n    }\n"
+                              "    WaitDeviceIdle(instance, \"before a VSync change\");\n    FindPresentMode();\n"
+                              "    Recreate(width, height);"),
           "a VSync change recreates directly, outside the suppression");
     Check(Contains(swapchain, "needs_hdr = hdr;\n    Recreate(width, height);"), "an HDR change recreates directly");
     Check(Contains(swapchain, "if (kind != DcpPresent::SwapResult::Suboptimal || step.recreate || logged_kept_suboptimal)"),
@@ -855,7 +856,25 @@ void TestWaylandExtentFollowsPixels() {
 
 } // namespace
 
+void TestSessionStartsFocused() {
+    using DcpPresent::SessionStartsFocused;
+    Check(SessionStartsFocused("gamescope-0", nullptr) && SessionStartsFocused(nullptr, "gamescope") &&
+              SessionStartsFocused("", "KDE:gamescope"),
+          "a Gamescope session starts focused");
+    Check(!SessionStartsFocused(nullptr, nullptr) && !SessionStartsFocused("", "KDE"),
+          "a desktop session follows the window's focus");
+    const std::string window = Source("gpu/shim/window.cpp");
+    Check(Contains(window, "SetInputFocus((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0 || DcpPresent::SessionStartsFocused());"),
+          "Skip Dialogue and the online pad work in Gaming Mode without a focus notification");
+    Check(Contains(window, "SosInputFocus::Set(input_focus, focused);") &&
+              Contains(window, "SetInputFocus(event.type == SDL_EVENT_WINDOW_FOCUS_GAINED);"),
+          "a focus loss Gamescope does report (Steam overlay, another app) still blocks the input");
+    Check(Contains(Body(window, "WindowSDL::~WindowSDL() {", "\n}\n"), "SetInputFocus(false);"),
+          "a closed window gives up the focus");
+}
+
 int main() {
+    TestSessionStartsFocused();
     TestWaylandExtentFollowsPixels();
     TestSurfaceWithoutArea();
     TestResults();

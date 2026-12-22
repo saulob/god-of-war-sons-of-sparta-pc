@@ -98,8 +98,17 @@ function Format-BuildEvidenceSummary([string[]]$Builds, [object[]]$Records, [obj
     $buildGroups = @($Groups | Where-Object { $_.Scope -eq 'build' })
     foreach ($build in $Builds) {
         $lines.Add($build)
-        $failed = @($buildGroups | Where-Object { -not $_.Passed })
-        $contract = if ($failed.Count) { 'FAIL (' + (($failed | ForEach-Object { $_.Name }) -join ', ') + ')' } else { "PASS ($($buildGroups.Count) build groups)" }
+        $unfinishedStates = 'BLOCKED', 'INTERRUPTED'
+        $stateOf = { if ($_.PSObject.Properties['State']) { "$($_.State)" } else { '' } }
+        $unfinished = @($buildGroups | Where-Object { -not $_.Passed -and (& $stateOf) -in $unfinishedStates })
+        $cleanup = @($buildGroups | Where-Object { -not $_.Passed -and (& $stateOf) -eq 'CLEANUP' })
+        $failed = @($buildGroups | Where-Object { -not $_.Passed -and (& $stateOf) -notin ($unfinishedStates + 'CLEANUP') })
+        $notes = @(
+            if ($unfinished.Count) { 'not finished: ' + (($unfinished | ForEach-Object { $_.Name }) -join ', ') }
+            if ($cleanup.Count) { 'checks passed but cleanup failed: ' + (($cleanup | ForEach-Object { $_.Name }) -join ', ') })
+        $contract = if ($failed.Count) { 'FAIL (' + (($failed | ForEach-Object { $_.Name }) -join ', ') + ')' + $(if ($notes.Count) { '; ' + ($notes -join '; ') }) }
+                    elseif ($notes.Count) { 'INCOMPLETE (' + ($notes -join '; ') + ')' }
+                    else { "PASS ($($buildGroups.Count) build groups)" }
         $lines.Add("  contract:          $contract")
 
         $images = Get-EvidenceStates $Records $build 'image'
@@ -107,11 +116,13 @@ function Format-BuildEvidenceSummary([string[]]$Builds, [object[]]$Records, [obj
         $none = @($images | Where-Object { $_.State -eq 'NO DATA' })
         $realFailed = @($real | Where-Object { -not $_.Passed })
         $source = @($real | ForEach-Object { $_.State } | Select-Object -Unique) -join ' and '
+        $cleanupGroups = @($real | Where-Object { $_.PSObject.Properties['Cleanup'] -and $_.Cleanup })
         if ($realFailed.Count) { $image = 'FAIL (' + (Format-GroupList $realFailed) + ')' }
         elseif ($real.Count -and -not $none.Count) { $image = "PASS ($($real.Count) groups, $source)" }
         elseif ($real.Count) { $image = "PASS in $($real.Count) groups ($source); DATA UNAVAILABLE in $($none.Count) groups ($(Format-GroupList $none))" }
         elseif ($none.Count) { $image = "DATA UNAVAILABLE ($($none.Count) groups: no boot image in build\image or build\research\image)" }
         else { $image = 'DATA UNAVAILABLE (no group reported it)' }
+        if ($cleanupGroups.Count -and -not $realFailed.Count) { $image += '; cleanup failed in ' + (Format-GroupList $cleanupGroups) + ' after its checks passed' }
         $lines.Add("  real image:        $image")
 
         $contents = Get-EvidenceStates $Records $build 'content'

@@ -10,10 +10,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_pit_unlock_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'pit_unlock'
 
 $result = 0
 try {
@@ -23,7 +20,7 @@ try {
     $rootText = $root.Replace('\', '/')
 
     function Build-Object([string]$Source, [string]$Object) {
-        & (Join-Path $tc.Bin 'clang.exe') '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-Werror' '-O1' '-D_WIN32_WINNT=0x0A00' '-I' $src '-c' $Source '-o' $Object
+        $null = Invoke-ClangBuild (Join-Path $tc.Bin 'clang.exe') @('--target=x86_64-w64-mingw32', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', '-D_WIN32_WINNT=0x0A00', '-I', $src, '-c', $Source, '-o', $Object) @($temp)
         if ($LASTEXITCODE -ne 0) { throw "could not compile $Source" }
     }
 
@@ -34,8 +31,8 @@ try {
         $shared += $object
     }
     $testObject = Join-Path $temp 'pit_unlock_tests.o'
-    & (Join-Path $tc.Bin 'clang++.exe') '--target=x86_64-w64-mingw32' '-std=c++20' '-Wall' '-Wextra' '-Werror' '-O1' (Get-StringDefine 'SOS_SOURCE_DIR' $rootText) `
-        '-I' $src '-c' (Join-Path $root 'tests\pit_unlock_tests.cpp') '-o' $testObject
+    $null = Invoke-ClangBuild (Join-Path $tc.Bin 'clang++.exe') @('--target=x86_64-w64-mingw32', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-O1', (Get-StringDefine 'SOS_SOURCE_DIR' $rootText),
+        '-I', $src, '-c', (Join-Path $root 'tests\pit_unlock_tests.cpp'), '-o', $testObject) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the Pit unlock test' }
 
     function Build-Test([string]$Object, [string]$Exe) {
@@ -95,6 +92,6 @@ try {
     }
     Write-Host "Pit unlock mutations: $detected of $($mutations.Count) rejected (CUSA57767 1.00 and CUSA57767 1.01)"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

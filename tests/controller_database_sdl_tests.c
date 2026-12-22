@@ -7,6 +7,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* runtime.h sends printf to the log on Windows only; the checks read the log on every host. */
+#ifndef _WIN32
+int runtime_log_printf(const char *format, ...);
+#define printf runtime_log_printf
+#endif
 #include PAD_SOURCE
 #undef printf
 

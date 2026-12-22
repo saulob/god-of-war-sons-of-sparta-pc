@@ -68,7 +68,7 @@ Report 'background gamepad events are allowed under Gamescope only, before the g
     $host_.IndexOf('SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");') -ge 0 -and
     $host_.IndexOf('if (background_gamepad) {') -lt $host_.IndexOf('SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");') -and
     $host_.IndexOf('SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");') -lt $host_.IndexOf('gamepad_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);'))
-$allSources = (Get-ChildItem -Path (Join-Path $root 'src'), (Join-Path $root 'launcher'), (Join-Path $root 'gpu\shim') -Include *.c, *.cpp -Recurse -File |
+$allSources = (Get-ChildItem -Path (Join-Path $root 'src'), (Join-Path $root 'launcher'), (Join-Path $root 'gpu\shim') -Recurse -File | Where-Object { $_.Extension -in '.c', '.cpp' } |
     ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
 Report 'stage lines never wait for the log file (no runtime_log_flush as the stage flush: phases change on frame threads)' (
     -not ($allSources -match 'sos_startup_set_flush\(\s*runtime_log_flush\s*\)'))
@@ -112,9 +112,9 @@ try {
         'launcher/bug_report.h', 'launcher/bug_report.cpp', 'launcher/session_outcome.h', 'launcher/graphics_probe.h', 'src/gpu_probe_answer.h',
         'launcher/launcher_input.h', 'launcher/sos_launcher.h', 'launcher/log_scrubber.h', 'launcher/log_scrubber.cpp', 'launcher/game_profile.h',
         'launcher/game_profile.cpp', 'launcher/sos_resolution.h', 'launcher/sos_resolution_sites.h', 'launcher/utf8.h',
-        'launcher/localization/ui_text.h', 'launcher/localization/ui_text.cpp', 'src/startup_phase.h', 'src/startup_phase.c',
+        'launcher/localization/ui_text.h', 'launcher/localization/ui_text.cpp', 'launcher/localization/pt_br_ui_text.inc', 'src/startup_phase.h', 'src/startup_phase.c',
         'src/system_report.h', 'src/system_report.c', 'src/game_build.h', 'src/net/json.h', 'src/net/json.cpp',
-        'tests/fixtures/session_outcome_cases.txt'
+        'launcher/host.cpp', 'tests/fixtures/session_outcome_cases.txt'
     )
     $newWorkspace = {
         param([string]$Dir)
@@ -133,9 +133,9 @@ try {
         return $obj
     }
     $compile = {
-        param([string]$Compiler, [string[]]$Arguments, [string]$Source, [string]$Obj)
+        param([string]$Compiler, [string[]]$Arguments, [string]$Source, [string]$Obj, [string]$Dir)
         $watch = [Diagnostics.Stopwatch]::StartNew()
-        & $Compiler @Arguments '-MMD' '-c' $Source '-o' $Obj
+        $null = Invoke-ClangBuild $Compiler (@($Arguments) + @('-c', $Source, '-o', $Obj)) @($Dir)
         $name = Split-Path $Source -Leaf
         $compiled.Count++
         $compiled.Seconds[$name] = $compiled.Seconds[$name] + $watch.Elapsed.TotalSeconds
@@ -148,7 +148,7 @@ try {
             $kept = & $reusable $From $cSrc $Changed
             if ($kept) { $objs.Add($kept); $compiled.Reused++; continue }
             $obj = Join-Path $Dir ([IO.Path]::GetFileNameWithoutExtension($cSrc) + '.o')
-            & $compile $clang ($cFlags + $Extra + $inc) (Join-Path $Dir $cSrc) $obj
+            & $compile $clang ($cFlags + $Extra + $inc) (Join-Path $Dir $cSrc) $obj $Dir
             if ($LASTEXITCODE -ne 0) { return }
             $objs.Add($obj)
         }
@@ -166,7 +166,7 @@ try {
             $kept = if ($src -ne $cxxSources[0]) { & $reusable $From $src $Changed }
             if ($kept) { $objs.Add($kept); $compiled.Reused++; continue }
             $obj = Join-Path $Dir ([IO.Path]::GetFileNameWithoutExtension($src) + '.o')
-            & $compile $clangxx ($cxxFlags + $Extra + @(Get-StringDefine 'SOS_SOURCE_DIR' $dirText) + $inc) $src $obj
+            & $compile $clangxx ($cxxFlags + $Extra + @(Get-StringDefine 'SOS_SOURCE_DIR' $dirText) + $inc) $src $obj $Dir
             if ($LASTEXITCODE -ne 0) { return }
             $objs.Add($obj)
         }

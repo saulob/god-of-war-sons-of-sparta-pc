@@ -74,7 +74,38 @@ inline std::atomic<std::uint64_t> image_upload_bytes{0};
 inline std::atomic<std::uint64_t> buffer_upload_bytes{0};
 inline std::atomic<int> gpu_thread_clock{-1}; ///< clockid_t of the GPU command thread
 inline std::atomic<unsigned long> gpu_thread_id{0}; ///< Windows thread id of the GPU command thread
+/// A thread whose CPU time the "Performance:" lines name (dcp_performance.cpp).
+struct ThreadCpu {
+    std::atomic<int> clock{-1};
+    std::atomic<unsigned long> id{0};
+    void Set() noexcept; ///< on the thread itself
+};
+inline ThreadCpu draw_thread, recorder_thread;
 inline std::atomic<std::uint64_t> draws{0}, dispatches{0}, submissions{0};
+/// Render passes begun, and why the open one ended: a tiled GPU stores and reloads its targets each time.
+enum class PassEnd : unsigned {
+    Targets,  ///< other attachments, or a clear
+    Sampled,  ///< a barrier: an attachment is read by a shader or a copy
+    DepthUse, ///< a barrier between two uses as a depth attachment
+    Written,  ///< a barrier: another image becomes an attachment or is written
+    Barrier,  ///< any other image barrier
+    Memory,   ///< a barrier for buffers only
+    Buffer,
+    Image,
+    Compute,
+    Submit,
+    Other,
+    Count
+};
+inline std::atomic<std::uint64_t> passes{0}, pass_ends[static_cast<unsigned>(PassEnd::Count)]{};
+/// Passes begun with the attachments of the pass before, and draws that kept a pass open (vk_pass_merge.h).
+inline std::atomic<std::uint64_t> passes_reopened{0}, draws_joined{0};
+/// GPU time of the measured frames (vk_gpu_frame_time.h).
+inline std::atomic<std::uint64_t> gpu_time_ns{0}, smaa_time_ns{0}, gpu_time_frames{0};
+/// Device memory in use and where the texture cache starts evicting (bytes); images evicted and recreated so far.
+inline std::atomic<std::uint64_t> device_memory{0}, device_memory_limit{0}, images_evicted{0}, images_recreated{0};
+/// The part of device_memory that freed images left to new ones, and evicted images that were needed again.
+inline std::atomic<std::uint64_t> device_memory_free{0}, images_returned{0};
 /// Wall time spent in operations suspected of stalls (ns, all threads).
 inline std::atomic<std::uint64_t> t_resident{0}, t_protect{0}, t_image_create{0}, t_refresh{0},
     t_staging{0}, t_host_wait{0}, t_copy{0}, copy_bytes{0}, t_read_faults{0}, read_faults{0},
@@ -106,6 +137,10 @@ inline std::atomic<std::uint64_t> reduced_draws{0}, scene_draws{0};
 /// for host copies before a submission or fence, and for GPU ticks.
 inline std::atomic<std::uint64_t> sync_recording_ns{0}, host_copies_wait_ns{0}, tick_wait_ns{0},
     copy_threads_wait_ns{0}, host_copy_waits{0};
+/// The part of tick_wait_ns that keeps the GPU at most one frame behind (Presenter::PrepareFrame).
+inline std::atomic<std::uint64_t> frame_wait_ns{0};
+/// DcpCpuTicks the GPU command thread waited for the draw recording thread.
+inline std::atomic<std::uint64_t> drain_ticks{0};
 struct WaitTimer {
     std::atomic<std::uint64_t>& total;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();

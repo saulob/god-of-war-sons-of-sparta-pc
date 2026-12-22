@@ -10,10 +10,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_memory_fallback_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'memory_fallback'
 
 try {
     $tc = Resolve-Toolchain 'auto'
@@ -31,7 +28,7 @@ try {
     $test = Join-Path $root 'tests/memory_fallback_tests.cpp'
 
     $exe = Join-Path $temp 'memory_fallback_tests.exe'
-    & $clang @flags @include $test '-o' $exe
+    $null = Invoke-ClangBuild $clang (@($flags) + @($include) + @($test, '-o', $exe)) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the memory fallback test' }
     & $exe
     $result = $LASTEXITCODE
@@ -52,11 +49,11 @@ try {
         $copy = Copy-ToWorkspace $work $policy 'video_core/allocation_fallback.h'
         Edit-WorkspaceText $copy $mutation.Old $mutation.New
         $mutatedExe = Join-Path $work 'memory_fallback_tests.exe'
-        $build = { & $clang @flags '-w' '-I' $work @include $test '-o' $mutatedExe }
+        $build = { $null = Invoke-ClangBuild $clang (@($flags) + @('-w', '-I', $work) + @($include) + @($test, '-o', $mutatedExe)) @($work) }
         if (Test-MutationDetected $mutation.Name $build $mutatedExe) { $detected++ } else { $result = 1 }
     }
     Write-Host "memory fallback mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

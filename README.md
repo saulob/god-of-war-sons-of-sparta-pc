@@ -2,11 +2,11 @@
 
 # God of War: Sons of Sparta - PC Port
 
-### The PS4 version of God of War: Sons of Sparta running natively on Windows, and experimentally on Linux and Steam Deck, with exclusive online co-op in The Pit of Agonies, worldwide leaderboards, trophies, True Ultrawide, up to 4K, 240 fps and the TRG launcher
+### The PS4 version of God of War: Sons of Sparta running natively on Windows, experimentally on Linux and Steam Deck, and as an experimental Android preview, with exclusive online co-op in The Pit of Agonies, worldwide leaderboards, trophies, True Ultrawide, up to 4K, 240 fps and the TRG launcher
 
 [![Latest release](https://img.shields.io/github/v/release/saulob/god-of-war-sons-of-sparta-pc?style=for-the-badge&label=release&color=e0bb32&labelColor=07101f&include_prereleases&cacheSeconds=300)](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/saulob/god-of-war-sons-of-sparta-pc/total?style=for-the-badge&color=e0bb32&labelColor=07101f&cacheSeconds=300)](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases)
-![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20experimental%20%7C%20Steam%20Deck%20experimental-00acc1?style=for-the-badge&labelColor=07101f)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20experimental%20%7C%20Steam%20Deck%20experimental%20%7C%20Android%20preview-00acc1?style=for-the-badge&labelColor=07101f)
 
 <a href="https://recomplauncher.com/game/god-of-war-sons-of-sparta-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -16,10 +16,11 @@
 
 <img width="1918" height="811" alt="2026-11-25_18-02" src="https://github.com/user-attachments/assets/a2f109ac-be18-44a5-89b5-9ad51de1db1d" />
 
-## What's new in v0.2.0
+## What's new in v0.3.0
 
-The largest update of the port so far. Its headline is **Exclusive Online Co-op in The Pit of Agonies**.
+This release adds an **experimental Android (ARM64) package**. The rest of the list is the feature set whose headline is **Exclusive Online Co-op in The Pit of Agonies**.
 
+- **Android (experimental)**: an ARM64 APK for Android 11 and newer with the same launcher, game, saves, cheats and online client, an on-screen touch controller and a GPU driver selector. It has **run on one phone only**. See [Android (experimental)](#android-experimental)
 - **Exclusive Online Co-op in The Pit of Agonies**: play The Pit as **Kratos and Deimos** with a friend over the internet. The game's original mode offers **local** co-op on one PC; this port adds **online** co-op through an integrated **Remote Play**: the host's PC runs the game and streams its picture and sound directly to the guest, and the guest's controller plays the second character. Online co-op exists only in The Pit; the story campaign stays single-player. See [Online play](#online-play)
 - **Worldwide Leaderboards**: optional Pit boards, statistics and a Community page shared by every player, with Global and Friends scopes. Only runs that meet the integrity rules are ranked, and cheats are never allowed on the boards. See [Leaderboards and statistics](#leaderboards-and-statistics)
 - **Trophy system and notifications**: the game's own trophy unlocks now reach the local trophy engine, and an in-game notification (icon, name, grade, chime) can be tuned on the launcher's Trophies page. Trophy rankings are part of the Leaderboards
@@ -57,7 +58,7 @@ The largest update of the port so far. Its headline is **Exclusive Online Co-op 
 - **Up to 4K**: render at 720p, Native (1080p), 1440p, 1800p or 4K. Above 1080p the game runs in its PlayStation 4 Pro mode
 - **High frame rates**: 30, 60 (Original, default), 90, 120, 144, 165, 240 or Unlimited frames per second, with drift-free frame pacing
 - **Graphics**: SMAA anti-aliasing, anisotropic texture filtering (Game, 2x, 4x, 8x, 16x), AMD FSR 1 upscaling and RCAS sharpening, VSync and graphics card selection. The cards are detected in the background, so the launcher stays responsive while the driver loads
-- **Display**: Windowed and Borderless Fullscreen (**F11** switches while playing), monitor selection, and the 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4 shapes
+- **Display**: Windowed and Borderless Fullscreen (**F11** switches while playing), monitor selection, and the 16:9 Original, 16:10, 21:9 Ultrawide, 32:9 Super Ultrawide, 4:3 and 5:4 shapes, or Automatic (Match Display), which picks the listed shape closest to the selected monitor (the screen on Android)
 
 ### Controllers
 
@@ -66,9 +67,11 @@ The largest update of the port so far. Its headline is **Exclusive Online Co-op 
 ### Launcher and platforms
 
 - **Bug Report page** in the launcher, with a scrubbed log preview, an optional crash report and **My reports**. See [Reporting problems](#reporting-problems)
-- **Self-updater**: the launcher can install a newer release of the port; the installed game files and the `user` and `logs` folders are kept
+- **Language**: the launcher, the port's in-game menus and the Android screens are in English or Portuguese (Brazil). New installations start in English; **Settings > Language** keeps your choice, and **System language** follows the system language. The game's own text keeps its language
+- **Self-updater**: the launcher can install a newer release of the port; the installed game files and the `user` and `logs` folders are kept. On Windows the update checks free space first, and an update interrupted by a crash or power loss is undone the next time the launcher starts
 - **RecompLauncher**: install and start the port from [RecompLauncher](https://recomplauncher.com). See [Installing](#installing)
 - **Native builds**: Windows x64, and an experimental native Linux x86-64 AppImage that needs no Proton or Wine
+- **Android (experimental)**: an ARM64 APK; see [Android (experimental)](#android-experimental)
 
 ## Online play
 
@@ -218,13 +221,58 @@ Both CUSA57767 1.00 and 1.01 are supported. A cheat changes the game's code only
 code. See [docs/CHEATS.md](docs/CHEATS.md) for how each
 one works and its limits.
 
+## Android (experimental)
+
+The Android package runs the game's own x86-64 code on ARM64 phones through the FEXCore translator, with the same
+Vulkan renderer, launcher, settings, saves, cheats and online client as the PC builds. **It has run on one phone only**
+(motorola edge 30, Adreno 642L, Android 14), in sessions of a few minutes; Mali phones are unproven. It is a preview for
+testers, and nothing about performance or compatibility is claimed.
+
+- **Requirements**: a 64-bit ARM phone with Android 11 or newer, a kernel with 4 KiB memory pages (16 KiB-page
+  phones install the app but cannot start the game), and a GPU driver with Vulkan 1.1 or newer. Drivers without Vulkan
+  1.3 or robustness2 use the renderer's compatibility fallbacks, which have not been tried on a phone yet
+- **Game data**: install the game on the phone from your own PS4 package (`CUSA57767` 1.00 or 1.01) on the launcher's
+  **Play** page. The APK contains no game files
+- **Game Storage**: the game files can be installed on internal storage, a microSD card or a USB drive, and moved later without the package; saves and settings stay on the phone, and a game already installed is used where it is. Untested on a device; see [Android storage](docs/android/STORAGE.md)
+- **Install**: download `SonsOfSpartaPC-v0.3.0-android-arm64.apk` from the release page, allow installation from that
+  source when Android asks, and open **Sons of Sparta PC**. It installs beside Dragon's Crown Pro PC without conflict
+- **Launcher**: works upright and sideways and follows the phone's rotation and font size. Upright, a bottom bar holds
+  Play, Settings, Online and More; sideways, the PC sidebar returns. Back closes the open sheet or dialog first
+- **First start**: the first start of each build prepares the controller button icons once, with a progress bar on the
+  game screen; Back cancels it and it runs again next time
+- **Controls**: physical controllers and the on-screen controller, which stays on beside a controller unless
+  **On-screen Controller** is Off (touch menu or the launcher's **Controls** page); the icon at the top opens the game menu (online menu,
+  cheats, touch settings, exit), and **Show Settings Button** (On by default, same places) can hide it, Android Back then
+  opening the menu. Skip Dialogue is one press of Triangle by default, on a physical or the on-screen controller, and can
+  be changed on the launcher's **Controls** page. While the on-screen controller is shown, a tap on the picture outside its buttons no longer
+  opens the Map; the wide button left of Start does
+- **Screen rotation**: the game picture, its menus and the Remote Play picture are drawn already turned to the phone's
+  orientation, so Android does not rotate every frame; seen on one phone
+- **GPU Driver**: the launcher's Display page offers Automatic, the phone's System Driver and seven bundled Turnip
+  and PanVK drivers (including the experimental **Stable Turnip v2**, which Automatic loads with SYSMEM on Adreno 830
+  with Android 14 or newer, from a Dragon's Crown Pro PC report on one phone; untested with this game), a **GPU Memory Mode** (Automatic, GMEM or SYSMEM) for the bundled Turnip drivers, lets you mark the
+  last start's picture as correct or as a problem, and **Capture next start** saves a few pictures of the next start
+  to the logs, to diagnose a black screen
+- **Quad Rendering** (Display page, next game start): Default keeps the proven quad route, Geometry Shader and Indexed
+  Triangles are experimental and not validated on a device
+- **Android Performance Hints**: used automatically on Android 13 or newer when the phone's system supports them, so
+  Android can adjust CPU clocks to the game's frame work; other phones run the game without them, and the game log says
+  which case applies. The effect is not measured on a device yet
+- **Online**: an Android player can join a Pit session and host one, using the phone's hardware H.264 encoder or x264
+  as the fallback. Crossplay with Windows, Linux and other phones is untested
+- **Diagnostics**: **Recovery tools > Share device diagnostics** opens the share sheet with a device report that leaves out
+  paths and addresses; the app sends nothing by itself
+
+Technical documentation, the build commands and the manual test list are in [docs/android](docs/android/README.md).
+
 ## What you need
 
 - Windows 10 or 11, 64-bit
 - **Or, experimental:** 64-bit Linux on x86-64, including the Steam Deck, with glibc 2.31 or newer; the system's VA-API library (`libva.so.2`, `libva-drm.so.2`, installed with the graphics
   drivers on SteamOS and desktop distributions) is optional and only enables hardware video encoding and decoding for
   Online play (see [Linux and Steam Deck](#linux-and-steam-deck))
-- A graphics card and driver with **Vulkan 1.3**
+- A graphics card and driver with **Vulkan 1.3** (tested). Drivers with only Vulkan 1.1 or 1.2 start through a
+  compatibility profile that has not been tested on real hardware
 - An x86-64 processor with **AVX** and **POPCNT**: Intel Core 2nd generation (Sandy Bridge) or newer, or AMD FX or newer.
   **AVX2 is not required.** Processors without AVX are not supported. The game's PS4 code also uses MOVBE, BMI1, LZCNT, F16C and SSE4a; on a processor without
   them the port supplies them in software
@@ -239,7 +287,7 @@ Some USA 1.01 packages ship as one consolidated package whose metadata says `APP
 launcher recognizes it as 1.01, verifies the bundled executable and modules against the supported 1.01 build, and installs
 it directly; an unknown executable is refused even when the metadata matches.
 
-Both builds have the same features. The PC port version (`0.2.0`) identifies the port, launcher, runtime and renderer; the
+Both builds have the same features. The PC port version (`0.3.0`) identifies the port, launcher, runtime and renderer; the
 game build (`1.00` or `1.01`) identifies the original game content installed from your own `.pkg` files.
 
 ## Installing
@@ -248,7 +296,7 @@ game build (`1.00` or `1.01`) identifies the original game content installed fro
 
 Add the port in [RecompLauncher](https://recomplauncher.com/game/god-of-war-sons-of-sparta-pc) and select your own PS4 `.pkg` for USA `CUSA57767` 1.00 or a
 consolidated 1.01. If you choose 1.00 you can also supply the official USA 1.01 update PKG. The release ZIP and AppImage
-carry the RecompLauncher manifest (`recomplauncher.json`) from v0.2.0 on.
+carry the RecompLauncher manifest (`recomplauncher.json`).
 
 RecompLauncher installs the files with `--sos-prepare --game=PATH [--update=PATH]` and starts the game with
 `--sos-skip-launcher`. Use absolute package paths and omit the whole update argument when you have no update.
@@ -257,8 +305,9 @@ and boot images under `game/`, settings at `user/sons_of_sparta.ini`, saves unde
 `user/savedata/`, and logs under `logs/`. RecompLauncher manages program updates. Standalone installs keep their
 own launcher, updater and data folders.
 
-Windows users of any earlier release must install v0.2.0 once by extracting the Windows ZIP over the existing
-installation: the built-in updater of those releases cannot install it. Keep the existing `game`, `user` and `logs`
+Windows users of any earlier release must install v0.3.0 once by extracting the Windows ZIP over the existing
+installation when they come from the 0.1 series, whose built-in updater cannot install it; the previous release's
+updater can. Keep the existing `game`, `user` and `logs`
 folders. Later updates can use the built-in updater.
 
 ### Standalone
@@ -329,6 +378,12 @@ The easiest way is the launcher's **Bug Report** page: describe the problem, cho
 **Send report**. The log is scrubbed before the preview and the report are built: user and computer names, private
 folders, addresses and secrets become placeholders, while crash and GPU diagnostics stay. The preview shows exactly what
 is sent. When a crash dump was written, **Attach crash report** adds it; clear the box to send the log alone.
+The page can stay open while you play: a session that ends appears in the list within a few seconds, and one that ended
+with a problem is selected unless you already chose a log.
+
+On Android the page lists the game sessions too. A session that crashed, stopped responding or was ended by the system
+is marked with how it ended and is selected first, also after the launcher or the phone restarted. Nothing is sent until
+you review it and press **Send report**.
 
 Every report returns a **Report ID**. **My reports** on the same page shows its status and developer replies, and offers
 the player test answer (`Yes, fixed` / `No, still happening`) when a fix awaits it. It needs no account. If the service
@@ -354,7 +409,8 @@ from the `logs` folder.
 - **Shapes other than 16:9** are labelled experimental in the launcher: the game was authored for 16:9, so some 2D scenes
   may show the edges of their original backgrounds. The boot splash video stays 16:9.
 - **4K and the other resolutions above 1080p** need a powerful graphics card.
-- **Vulkan 1.3 is required**: update the graphics driver if Vulkan device creation fails. On laptops with two graphics
+- **Vulkan 1.3 is recommended**: Vulkan 1.1 and 1.2 drivers start through a compatibility profile that is untested on
+  real hardware. Update the graphics driver if Vulkan device creation fails; the message names what is missing. On laptops with two graphics
   cards, choose the discrete one on the launcher's **Display** page.
 - **Legacy Intel graphics on Windows**: Skylake and Gen9.5 integrated GPUs using an Intel 101.x Windows driver switch
   every guest graphics pass to classic render passes, avoiding a known `igvk64.dll` crash inside
@@ -372,21 +428,60 @@ from the `logs` folder.
 ```powershell
 .\tools\setup.ps1                # checks the prerequisites
 .\tools\build.ps1                # incremental development build
-.\tools\test.ps1                 # the complete headless test suite
+.\tools\test.ps1                 # the current development focus
+.\tools\test.ps1 -Full           # the complete headless test suite
+.\tools\test.ps1 -Preflight      # seconds: stale test scripts, Linux FFmpeg build host, Android signing; builds nothing
 .\tools\package.ps1              # Release build, dist\SonsOfSpartaPC-v<version>-windows-x64\ and its verified ZIP
 .\tools\package-release.ps1      # the whole local release: test gate, Windows ZIP, Linux AppImage, notes
 ```
 
-`tools\test.ps1` checks both supported builds from the sources and needs no game installed; a local boot image or game
-folder only adds evidence, and its absence is reported as `DATA UNAVAILABLE`, never as a pass or a failure.
+One PowerShell session drives every platform; the Linux build and tests run in the WSL distribution `UbuntuBuild` without any
+WSL command, path or `bash` typed by hand, and the Android steps need no device:
 
-`tools\package-release.ps1` builds the Linux AppImage in an Ubuntu 20.04 WSL2 distribution (`-WslDistro <name>` picks it,
+```powershell
+.\tools\build.ps1 -Linux                          # Linux build (UbuntuBuild, incremental)
+.\tools\build.ps1 -Android                        # signed ARM64 Release with FEX and the video core
+.\tools\build.ps1 -All                            # Windows, Linux and Android, one report
+.\tools\test.ps1 -Filter cheats                   # one feature on Windows
+.\tools\test.ps1 -Linux -Filter avplayer          # only these Linux suites (wildcards allowed), never the whole gate
+.\tools\test.ps1 -AndroidTests -Filter native-hooks   # the FEX programs of that feature on the device
+.\tools\test.ps1 -Full -Linux -AndroidTests       # every platform's tests, one report
+.\tools\build-android-device.ps1                  # signed APK to the phone's Download folder (no install, no launch)
+.\tools\android-logs.ps1                          # collects the app and device logs
+```
+
+Every run ends with a report that names the platform of each step (PASS, FAIL, SKIPPED, BLOCKED or INTERRUPTED) and keeps one
+log per step; a missing UbuntuBuild, signing key or tool is BLOCKED with the reason, never a pass. `-FailFast` stops a run at its
+first failed step. See [docs/android/BUILD.md](docs/android/BUILD.md) for the Android commands.
+
+`tools\test.ps1 -Full` checks both supported builds from the sources and needs no game installed; a local boot image or game
+folder only adds evidence, and its absence is reported as `DATA UNAVAILABLE`, never as a pass or a failure. The build
+and test scripts show their progress and end with one report; the full output is in `build\logs\validation`, and
+`build\logs\validation\latest\summary.txt` is the file to share when something fails (`-Verbose` prints everything).
+`.\tools\test.ps1 -AndroidAll` validates the Android builds and `-All` the whole project
+([reports](docs/android/BUILD.md#build-and-test-reports)).
+Independent test groups run three at a time (`-TestJobs 1-4`, `SOS_TEST_JOBS`, or `-Sequential` for one by one); groups that share the
+WSL distribution, the GPU build tree or loopback ports take turns, and groups that measure real time run last, alone. The static
+audit of the selected groups' scripts fails a stale group in seconds, and `-FailFast` stops at the first failure while keeping the report
+and the logs.
+A group that passed is remembered under `build\test-cache` with a fingerprint of the working tree (uncommitted changes included), its test
+scripts, the toolchain and the machine and game data it reads. The next run reports it as `CACHED PASS` with the run it comes from, and
+runs it again as soon as anything it depends on changed; failed, interrupted, skipped or device-bound groups are never reused, so an
+interrupted run resumes where it stopped. Groups that measure real time are reused only inside the run that ran them, and a group whose
+inputs are fully known (the files its compiled test reads) stays cached when only unrelated files changed. The Linux suites run by
+`-Linux` keep their own results the same way, under the same rules, and the report counts them as `CACHED`. `-Fresh` ignores earlier
+results on both platforms and runs every selected check again (compiled test programs whose inputs are unchanged are still reused),
+and `SOS_TEST_CACHE_MODE=off` turns the cache off.
+
+`tools\package-release.ps1` builds the Linux AppImage in the Ubuntu 20.04 WSL2 distribution `UbuntuBuild` (`-WslDistro <name>` picks another,
 see [docs/LINUX.md](docs/LINUX.md)), fails if either platform fails, and writes every VirusTotal entry as PENDING. After the
 four files have been scanned and their URLs recorded, `tools\package-release.ps1 -NotesOnly` regenerates the notes without
 building or touching any package (see [docs/RELEASE_SECURITY.md](docs/RELEASE_SECURITY.md)). Nothing uploads, tags or
 publishes anything. The release version is the project `VERSION` in `CMakeLists.txt`.
 
 ### Linux (Ubuntu 20.04, x86-64)
+
+From Windows use `.\tools\build.ps1 -Linux` and `.\tools\test.ps1 -Linux`. On a Linux machine run the scripts directly:
 
 ```sh
 ./tools/build.sh --release --test

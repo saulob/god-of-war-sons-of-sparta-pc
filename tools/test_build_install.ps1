@@ -14,10 +14,8 @@ function Check([bool]$Ok, [string]$Name) {
     else { Write-Host "  [fail] $Name" -ForegroundColor Red; $failures.Add($Name) }
 }
 
-$tempParent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $tempParent)) { $tempParent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $tempParent ('sos_build_install_' + [guid]::NewGuid().ToString('N'))
-$fixture = Join-Path $root 'build\test-install'
+$temp = New-SosTestDirectory 'build_install'
+$fixture = $null
 $prepared = Join-Path $temp 'prepared'
 $images = Join-Path $temp 'image'
 
@@ -140,7 +138,7 @@ int main(int argc, char** argv) {
     Write-GameFileEvidence '1.01' $updateEboot 'the launcher readiness checks of the update'
     $source = if ($updateEboot) { Split-Path -Parent $updateEboot } else { $null }
     if ($source) {
-        Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
+        $fixture = New-SosBuildFixture 'install'
         $shared = 'eboot.bin', 'sce_discmap.plt', 'sce_module/libc.prx', 'sce_module/libSceFios2.prx',
                   'Media/Modules/PS4Util.prx', 'Media/Modules/Il2cppUserAssemblies.prx', 'sce_sys/param.sfo'
         foreach ($name in $shared + @('sce_discmap_patch.plt')) {
@@ -173,8 +171,8 @@ int main(int argc, char** argv) {
     }
 }
 finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
+    if ($fixture) { Remove-SosBuildFixture $fixture }
 }
 
 Write-Host ''

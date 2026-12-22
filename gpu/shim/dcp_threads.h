@@ -31,6 +31,11 @@ inline unsigned Available() {
 inline void MakeBackground() {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
 }
+
+/// The calling helper gives way to the game's threads but keeps running.
+inline void GiveWay() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+}
 #else
 
 /// Hardware threads available to the process.
@@ -49,6 +54,12 @@ inline void MakeBackground() {
     if (sched_setscheduler(0, SCHED_IDLE, &param) != 0) {
         setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 19);
     }
+}
+
+/// The calling helper gives way to the game's threads but keeps running: SCHED_OTHER has one
+/// priority, so only the nice level tells them apart.
+inline void GiveWay() {
+    setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10);
 }
 #endif
 

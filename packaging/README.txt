@@ -1,4 +1,4 @@
-God of War: Sons of Sparta — PC Port (v0.2.0)
+God of War: Sons of Sparta — PC Port (v0.3.0)
 ==============================================
 
 Native PC port of the PlayStation 4 release of God of War: Sons of Sparta
@@ -10,7 +10,7 @@ NO GAME FILES ARE INCLUDED. Bring your own legally obtained PS4 package.
 
 Supported Versions
 ------------------
-- PC Port Version: 0.2.0
+- PC Port Version: 0.3.0
 - Supported PS4 Game Builds:
     * CUSA57767 1.00 USA (base game)
     * CUSA57767 1.01 USA (official update 1.01, separate or consolidated package)
@@ -32,7 +32,7 @@ Quick Start
 -----------
 1. Extract this archive to a writable folder (Windows) or mark the .AppImage
    executable with `chmod +x` (Linux).
-2. Run `sons_of_sparta.exe` (Windows) or `SonsOfSpartaPC-v0.2.0-x86_64.AppImage`
+2. Run `sons_of_sparta.exe` (Windows) or `SonsOfSpartaPC-v0.3.0-x86_64.AppImage`
    (Linux).
 3. On the Play page, click "Install game..." and choose your CUSA57767 1.00 .pkg,
    or a consolidated USA 1.01 package.

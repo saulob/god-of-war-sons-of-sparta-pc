@@ -62,7 +62,11 @@ int sos_image_glyphs_install_site(uint8_t *image, uint64_t size, const SosImageG
 int sos_image_glyphs_install(uint8_t *image, uint64_t size, const char *build_key, int style, uint8_t *stubs, size_t stubs_capacity,
                              char *message, size_t message_size);
 
+#if defined(__x86_64__) || defined(_M_X64)
 #define SOS_IMAGE_GLYPHS_SYSV __attribute__((sysv_abi))
+#else
+#define SOS_IMAGE_GLYPHS_SYSV
+#endif
 
 typedef struct {
     int32_t(SOS_IMAGE_GLYPHS_SYSV *get_instance_id)(void *object, const void *method);

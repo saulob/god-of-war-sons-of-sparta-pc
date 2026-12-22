@@ -13,11 +13,11 @@ $updater = Join-Path $launcher 'updater'
 $tests = Join-Path $root 'tests'
 $trg = Join-Path $root 'third_party\trg-launcher'
 if ($PSVersionTable.PSEdition -eq 'Core' -and ($IsLinux -or $IsMacOS)) {
-    Write-Host '  [skip] the updater tests are built for Windows'
+    Write-GroupSkipped 'the updater tests are built for Windows'
     exit 0
 }
 if (-not (Test-Path -LiteralPath (Join-Path $trg 'src\download.cpp'))) {
-    Write-Host '  [skip] TRG Launcher is not fetched yet: run tools\build.ps1 once'
+    Write-GroupSkipped 'TRG Launcher is not fetched yet: run tools\build.ps1 once'
     exit 0
 }
 
@@ -28,10 +28,9 @@ if (-not $version) { throw 'CMakeLists.txt has no project version' }
 $originalTempBase = (Resolve-Path -LiteralPath (Get-SosTestTempBase)).ProviderPath.TrimEnd('\')
 $savedTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
 $savedTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
-$temp = New-SosTestDirectory 'updater'
-
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
+$temp = New-SosTestDirectory 'updater'
 $clang = Join-Path $tc.Bin 'clang.exe'
 $clangxx = Join-Path $tc.Bin 'clang++.exe'
 $target = '--target=x86_64-w64-mingw32'
@@ -65,9 +64,14 @@ function Link-Test([string]$Output, [string[]]$Objects, [string[]]$Arguments = @
 $failures = New-Object System.Collections.Generic.List[string]
 function Run-Test([string]$Name, [string]$Exe, [string[]]$Arguments = @()) {
     Write-Host "==> $Name"
+    $base = Get-SosTestTempBase
+    $before = @(Get-ChildItem -LiteralPath $base -Force | ForEach-Object Name)
     & $Exe @Arguments
-    if ($LASTEXITCODE -eq 0) { Write-Host "  [ok]   $Name" -ForegroundColor Green }
-    else { Write-Host "  [fail] $Name (exit $LASTEXITCODE)" -ForegroundColor Red; $failures.Add($Name) }
+    $code = $LASTEXITCODE
+    $left = @(Get-ChildItem -LiteralPath $base -Force | Where-Object { $before -notcontains $_.Name -and $_.Name -match '^(sons-of-sparta-update-|sos-update-|SOS Update Test |u\d+$)' })
+    foreach ($entry in $left) { Write-Host "  [fail] '$Name' left $($entry.FullName)" -ForegroundColor Red; $failures.Add("$Name left $($entry.Name)") }
+    if ($code -eq 0) { Write-Host "  [ok]   $Name" -ForegroundColor Green }
+    else { Write-Host "  [fail] $Name (exit $code)" -ForegroundColor Red; $failures.Add($Name) }
 }
 
 # One mutation, run in its own job: compile the mutated copy of one production file, link it into the suite that guards the
@@ -76,7 +80,7 @@ $mutationWork = {
     param($mutation, $c)
     $ErrorActionPreference = 'Stop'
     . (Join-Path $c.Tools '_mutation.ps1')
-    function Invoke-TimedExe([string]$Exe, [string]$Arguments, [int]$Seconds) {
+    function Invoke-TimedExe([string]$Exe, [string]$Arguments, [int]$Seconds, [string]$TempFolder) {
         $info = New-Object System.Diagnostics.ProcessStartInfo
         $info.FileName = $Exe
         $info.Arguments = $Arguments
@@ -84,18 +88,20 @@ $mutationWork = {
         $info.RedirectStandardOutput = $true
         $info.RedirectStandardError = $true
         $info.CreateNoWindow = $true
+        foreach ($name in 'TMP', 'TEMP') { $info.EnvironmentVariables[$name] = $TempFolder }
         $process = [System.Diagnostics.Process]::Start($info)
         $null = $process.StandardOutput.ReadToEndAsync()
         $null = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit($Seconds * 1000)) {
             try { $process.Kill() } catch { $null = $_ }
+            $null = $process.WaitForExit(10000)
             return 124
         }
         $process.WaitForExit()
         return $process.ExitCode
     }
-    $result = [pscustomobject]@{ Name = $mutation.Name; State = 'broken' }
-    $dir = Join-Path $c.Temp ('mutation_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $result = [pscustomobject]@{ Name = $mutation.Name; State = 'broken'; Left = '' }
+    $dir = Join-Path $c.Temp ('m_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     try {
         $copy = Join-Path $dir 'launcher'
         New-Item -ItemType Directory -Force -Path (Join-Path $copy 'updater') | Out-Null
@@ -137,7 +143,10 @@ $mutationWork = {
         & $c.Clangxx $c.Target $objects.ToArray() $suite.Libraries '-pthread' '-o' $exe 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { return $result }
         $arguments = if ($mutation.ContainsKey('Section')) { $mutation.Section } else { '' }
-        $result.State = if ((Invoke-TimedExe $exe $arguments 120) -eq 0) { 'missed' } else { 'detected' }
+        # A mutant may crash or leak: it works in a folder of its own, removed with the rest of its files.
+        $mutantTemp = (New-Item -ItemType Directory -Path (Join-Path $dir 't')).FullName
+        $result.State = if ((Invoke-TimedExe $exe $arguments 120 $mutantTemp) -eq 0) { 'missed' } else { 'detected' }
+        $result.Left = @(Get-ChildItem -LiteralPath $mutantTemp -Recurse -Force | Where-Object { $_.Name -like 'sons-of-sparta-update-*' } | ForEach-Object Name) -join ', '
     } catch {
         $result.State = 'broken'
     } finally {
@@ -177,10 +186,12 @@ function Invoke-Mutations($suites) {
     }
     $detected = 0
     foreach ($mutation in $UpdaterMutations) {
-        $state = @($results | Where-Object { $_.Name -eq $mutation.Name })[0].State
+        $outcome = @($results | Where-Object { $_.Name -eq $mutation.Name })[0]
+        $state = $outcome.State
         if ($state -eq 'detected') { $detected++; Write-Host "  mutation detected: $($mutation.Name)" }
         elseif ($state -eq 'missed') { Write-Host "  [fail] mutation '$($mutation.Name)' was not detected"; $failures.Add("mutation: $($mutation.Name)") }
         else { Write-Host "  [fail] mutation '$($mutation.Name)' did not build or run"; $failures.Add("mutation: $($mutation.Name)") }
+        if ($outcome.PSObject.Properties['Left'] -and $outcome.Left) { Write-Host "    this mutant left in its own folder: $($outcome.Left)" }
     }
     Write-Host "updater mutations: $detected of $($UpdaterMutations.Count) detected"
 }

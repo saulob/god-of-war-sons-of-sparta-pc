@@ -23,6 +23,65 @@ struct SDL_Window;
 
 namespace sos {
 
+#ifdef __ANDROID__
+// The Android host (android/native/launcher_host_android.cpp): the screens and pickers the activity shows for the
+// launcher, polled by the activity.
+enum class AndroidAction { kNone = 0, kImportPackage = 1, kImportFolder = 2, kRecovery = 3 };
+void RequestAndroidAction(AndroidAction action);
+
+// The picker's answer. kPackage hands over the document's descriptor, which the taker then owns. A folder is first
+// listed (kFolderScanned: its param.sfo, size and largest file); CopyAndroidFolder then copies it into the chosen Game
+// Storage (kCopying, done of total bytes) and it is installed from that copy (kFolder).
+struct AndroidPick {
+    enum class State { kNone, kCopying, kPackage, kFolder, kFolderScanned, kCancelled, kFailed };
+    State state = State::kNone;
+    int fd = -1;
+    std::string path;
+    std::string detail;
+    std::string sfo;
+    uint64_t done = 0, total = 0;
+    uint64_t payload = 0, largest = 0;
+};
+AndroidPick TakeAndroidPick();
+void CancelAndroidPick();
+// Copies the scanned folder into <root>/install-source; an empty root forgets it (the confirmation was cancelled).
+void CopyAndroidFolder(const std::string& root);
+
+// The volumes the activity lists (game_storage.h ParseVolumes text) and a number that changes with every listing, as
+// storage is mounted or removed. RefreshAndroidVolumes asks for a new listing.
+std::string AndroidVolumes(uint64_t* serial = nullptr);
+void RefreshAndroidVolumes();
+// Keeps the screen on while a game storage operation runs.
+void SetAndroidBusy(bool busy);
+float AndroidDisplayDensity();
+
+// The GPU Driver section: commands to the activity, which lists the drivers and applies every change.
+void SendDriverCommand(const std::string& command);
+struct DriverAnswer {
+    bool ready = false;
+    bool ok = true;
+    std::string message;
+    std::string catalog;
+};
+DriverAnswer TakeDriverAnswer();
+
+struct AndroidDriverFacts {
+    int api_level = 0;
+    bool kgsl = false;
+    uint32_t chip_id = 0;
+    bool mali = false;
+    bool drm_render_node = false;
+    bool hooks_ready = false;
+    int page_size = 0;
+    uint32_t gpu_vendor_id = 0;
+    uint32_t gpu_device_id = 0;
+    std::string gpu_name; // the GPU the game process kept at its last start; empty before one
+    std::string gl_renderer, android_release;
+    std::string next; // what the next game start loads (dcp_vulkan_driver_identity)
+};
+AndroidDriverFacts AndroidDriverPolicyFacts();
+#endif
+
 struct HostOptions {
     std::string title;
     int width = 1280;  // logical, scaled by the display's content scale

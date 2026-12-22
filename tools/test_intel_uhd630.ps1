@@ -33,6 +33,7 @@ try {
         'src/runtime_session_log.c',
         'src/crash_guard.h',
         'src/crash_guard.c',
+        'src/cxx_exception_type.h',
         'src/host_module.h',
         'src/host_module.c',
         'src/startup_phase.h',
@@ -71,7 +72,7 @@ try {
             if ($unchanged) {
                 Copy-Item -LiteralPath (Join-Path $Reuse $name) -Destination $obj -Force
             } else {
-                & $clang @cFlags @Extra @inc '-c' (Join-Path $Dir $cSrc) '-o' $obj
+                $null = Invoke-ClangBuild $clang (@($cFlags) + @($Extra) + @($inc) + @('-c', (Join-Path $Dir $cSrc), '-o', $obj)) @($Dir)
                 if ($LASTEXITCODE -ne 0) { return }
             }
             $objs.Add($obj)
@@ -79,7 +80,7 @@ try {
         $rootText = $Dir.Replace('\', '/')
         foreach ($src in @((Join-Path $root 'tests/intel_uhd630_tests.cpp'), (Join-Path $Dir 'launcher/log_scrubber.cpp'))) {
             $obj = Join-Path $Dir ([IO.Path]::GetFileNameWithoutExtension($src) + '.o')
-            & $clangxx @cxxFlags @Extra @inc "-DSOS_SOURCE_DIR=$rootText" '-c' $src '-o' $obj
+            $null = Invoke-ClangBuild $clangxx (@($cxxFlags) + @($Extra) + @($inc) + @("-DSOS_SOURCE_DIR=$rootText", '-c', $src, '-o', $obj)) @($Dir)
             if ($LASTEXITCODE -ne 0) { return }
             $objs.Add($obj)
         }

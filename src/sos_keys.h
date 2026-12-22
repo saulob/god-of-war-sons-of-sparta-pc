@@ -85,6 +85,8 @@ const char *sos_key_name(int scancode, char *buffer, size_t size);
 int sos_pad_button_from_name(const char *name);
 /* The name saved for a gamepad button, written to `buffer`; empty when the button is not bindable. */
 const char *sos_pad_button_name(int button, char *buffer, size_t size);
+/* The PS4 button bit a gamepad button drives in the runtime pad's SDL layout; 0 for one without a PS4 button. */
+unsigned sos_pad_button_ps4_bit(int button);
 
 /* Applies one saved line to the map; false when the key is not an action or the value names no bindable key. */
 int sos_keys_apply(SosKeyMap *map, const char *ini_key, const char *value);

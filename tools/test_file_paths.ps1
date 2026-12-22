@@ -9,6 +9,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
 $temp = New-SosTestDirectory 'file_paths'
+try {
 $source = Join-Path $temp 'test.c'
 @'
 #include "runtime.h"
@@ -350,5 +351,7 @@ $data = Join-Path $temp 'data'
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 & $exe $data
 $result = $LASTEXITCODE
-Remove-SosTestDirectory $temp -AllowSubdirectories
+} finally {
+    Remove-SosTestDirectory $temp -AllowSubdirectories
+}
 exit $result

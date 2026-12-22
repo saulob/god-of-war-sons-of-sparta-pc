@@ -29,7 +29,9 @@
 #include "local_game.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/texture_cache/image.h"
+#include <sirit/sirit.h>
 
 #include <algorithm>
 #include <array>
@@ -41,6 +43,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <utility>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -51,6 +54,7 @@
 #include <system_error>
 #include <vector>
 #include <vk_mem_alloc.h>
+#include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #ifdef MemoryBarrier
 #undef MemoryBarrier // winnt.h macro (through fmt), clashes with vk::MemoryBarrier
 #endif
@@ -206,6 +210,7 @@ Presenter::~Presenter() {
     Check(flip_scheduler.CommandBuffer().reset());
 
     const vk::Device device = instance.GetDevice();
+    DestroyPreRotatePass();
     for (auto& frame : present_frames) {
         vmaDestroyImage(instance.GetAllocator(), frame.image, frame.allocation);
         device.destroyImageView(frame.image_view);
@@ -228,7 +233,8 @@ void Presenter::RecreateFrame(Frame* frame, u32 width, u32 height) {
 
     const vk::Format format = swapchain.GetSurfaceFormat().format;
     const vk::ImageCreateInfo image_info = {
-        .flags = vk::ImageCreateFlagBits::eMutableFormat,
+        .flags = instance.DeclaresViewFormats() ? vk::ImageCreateFlags{}
+                                                : vk::ImageCreateFlagBits::eMutableFormat,
         .imageType = vk::ImageType::e2D,
         .format = format,
         .extent = {width, height, 1},
@@ -418,23 +424,44 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     };
 
     draw_scheduler.EndRendering();
-    const auto cmdbuf = draw_scheduler.CommandBuffer();
+    auto cmdbuf = draw_scheduler.CommandBuffer();
     cmdbuf.pipelineBarrier2(vk::DependencyInfo{
         .imageMemoryBarrierCount = 1,
         .pImageMemoryBarriers = &pre_barrier,
     });
 
     VideoCore::ImageViewInfo view_info{};
-    view_info.format = GetFrameViewFormat(attribute.attrib.pixel_format);
+    const vk::Format frame_format = GetFrameViewFormat(attribute.attrib.pixel_format);
+    view_info.format = frame_format;
     // Exclude alpha from output frame to avoid blending with UI.
     view_info.mapping.a = vk::ComponentSwizzle::eOne;
 
     auto& image = texture_cache.GetImage(image_id);
+    // A BGRA view would cost the game's final image its tiling; the swizzle reads the same texels.
+    if (const auto swapped = VideoCore::RedBlueSwapped(frame_format);
+        swapped != vk::Format::eUndefined && !image.view_formats.Any() &&
+        !image.view_formats.Allows(frame_format) && image.view_formats.Allows(swapped)) {
+        view_info.format = swapped;
+        view_info.mapping.r = vk::ComponentSwizzle::eB;
+        view_info.mapping.b = vk::ComponentSwizzle::eR;
+    }
     vk::ImageView image_view = *image.FindView(view_info).image_view;
     const vk::Extent2D image_size{image.info.size.width, image.info.size.height};
     runtime.Transit(&image, vk::ImageLayout::eShaderReadOnlyOptimal,
                     vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderRead);
     runtime.FlushBarriers();
+
+    double diag_elapsed = 0.0;
+    const int diag_slot = PixelDiag::BeginFlipSample(&diag_elapsed);
+    frame->diag_sample_index = diag_slot;
+    frame->diag_elapsed_sec = diag_elapsed;
+    if (diag_slot >= 0) {
+        // Read in the frame view's channel order: A8R8G8B8 buffers keep RGBA storage.
+        PixelDiag::CaptureImage(instance, draw_scheduler, DcpPixelDiag::Stage::VideoOutSource, diag_slot,
+                                diag_elapsed, image.GetImage(), frame_format, image_size,
+                                vk::ImageLayout::eShaderReadOnlyOptimal, cpu_address, image_id.index);
+        cmdbuf = draw_scheduler.CommandBuffer();
+    }
     expected_ratio = static_cast<float>(image_size.width) / static_cast<float>(image_size.height);
     if (DcpPresent::g_progress.videoout_images.fetch_add(1, std::memory_order_relaxed) == 0 &&
         DcpPresent::GamescopeSession()) {
@@ -447,8 +474,12 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // the post process pass still sRGB encoded and has to be decoded there instead.
     pp_settings.srgb_input =
         attribute.attrib.pixel_format == Libraries::VideoOut::PixelFormat::A2R10G10B10Srgb;
+    auto* const frame_time = draw_scheduler.FrameTime();
     if (graphics.smaa) {
-        image_view = smaa_pass.Render(cmdbuf, draw_scheduler, image_view, image_size, !pp_settings.srgb_input);
+        if (frame_time) frame_time->MarkSmaa(cmdbuf, false);
+        image_view = smaa_pass.Render(cmdbuf, draw_scheduler, image_view, view_info.format, image_size,
+                                      !pp_settings.srgb_input);
+        if (frame_time) frame_time->MarkSmaa(cmdbuf, true);
     }
     // The host's stream is the game's own image at the game's own size: it takes the post-process pass once more into a
     // capture image of the stream's size, before FSR and RCAS (which work at the window's size) and before any overlay or
@@ -505,10 +536,17 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
 
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
 
+    if (diag_slot >= 0) {
+        PixelDiag::CaptureImage(instance, draw_scheduler, DcpPixelDiag::Stage::PostProcessOutput, diag_slot,
+                                diag_elapsed, frame->image, swapchain.GetSurfaceFormat().format,
+                                {frame->width, frame->height}, vk::ImageLayout::eGeneral, cpu_address, frame->id);
+    }
+
     // Flush frame creation commands.
     frame->ready_semaphore = draw_scheduler.GetWorkSemaphore()->Handle();
     frame->ready_tick = draw_scheduler.CurrentTick();
     SubmitInfo info{};
+    if (frame_time) frame_time->EndFrame();
     draw_scheduler.Flush(info);
     if (stream_recorded) {
         stream_capture.Submitted(frame->ready_tick);
@@ -518,6 +556,7 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     // ran ahead and then blocked wherever a resource ran out, so flips (and the game's frame timing)
     // came in bursts.
     if (previous_frame_tick) {
+        DcpStats::WaitTimer timer{DcpStats::frame_wait_ns};
         draw_scheduler.Wait(previous_frame_tick);
     }
     previous_frame_tick = frame->ready_tick;
@@ -600,6 +639,7 @@ Frame* Presenter::PrepareBlankFrame(bool present_thread) {
 }
 
 void Presenter::PresentLoadingFrame() {
+    ReleaseReplacedSurface();
     // Nothing to show on a minimized or hidden window, and FIFO may block a present to it.
     if (!GateVisibility().Visible() || window.GetWidth() == 0 || window.GetHeight() == 0) {
         return;
@@ -644,7 +684,8 @@ void Presenter::PresentLoadingFrame() {
                            range);
     barrier(vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eColorAttachmentOptimal,
             vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eColorAttachmentWrite);
-    DcpOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
+    DcpOverlay::Render(cmdbuf, swapchain.ImageView(), extent, swapchain.GetDisplayExtent(),
+                       static_cast<u32>(swapchain.GetTransform()));
     barrier(vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::ePresentSrcKHR,
             vk::AccessFlagBits::eColorAttachmentWrite, {});
     SubmitInfo info{};
@@ -661,19 +702,354 @@ void Presenter::PresentLoadingFrame() {
     present_scheduler.Finish();
 }
 
+namespace {
+std::vector<u32> BuildPreRotateVertSpv() {
+    Sirit::Module m{0x00010300};
+    m.AddCapability(spv::Capability::Shader);
+    m.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+
+    const auto void_t = m.TypeVoid();
+    const auto u32_t = m.TypeUInt(32);
+    const auto f32_t = m.TypeFloat(32);
+    const auto v2_t = m.TypeVector(f32_t, 2);
+    const auto v4_t = m.TypeVector(f32_t, 4);
+
+    const auto vid_var =
+        m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Input, u32_t), spv::StorageClass::Input);
+    m.Decorate(vid_var, spv::Decoration::BuiltIn, spv::BuiltIn::VertexIndex);
+
+    const auto pos_var = m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Output, v4_t),
+                                             spv::StorageClass::Output);
+    m.Decorate(pos_var, spv::Decoration::BuiltIn, spv::BuiltIn::Position);
+
+    const auto uv_var = m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Output, v2_t),
+                                            spv::StorageClass::Output);
+    m.Decorate(uv_var, spv::Decoration::Location, 0u);
+
+    const auto fn = m.OpFunction(void_t, spv::FunctionControlMask::MaskNone, m.TypeFunction(void_t));
+    m.AddLabel(m.OpLabel());
+
+    const auto vid = m.OpLoad(u32_t, vid_var);
+    const auto x_u = m.OpBitwiseAnd(u32_t, m.OpShiftLeftLogical(u32_t, vid, m.Constant(u32_t, 1u)),
+                                    m.Constant(u32_t, 2u));
+    const auto y_u = m.OpBitwiseAnd(u32_t, vid, m.Constant(u32_t, 2u));
+    const auto x = m.OpConvertUToF(f32_t, x_u);
+    const auto y = m.OpConvertUToF(f32_t, y_u);
+    const auto uv = m.OpCompositeConstruct(v2_t, x, y);
+    const auto c2 = m.Constant(f32_t, 2.0f);
+    const auto c1 = m.Constant(f32_t, 1.0f);
+    const auto c0 = m.Constant(f32_t, 0.0f);
+    const auto ndc_x = m.OpFSub(f32_t, m.OpFMul(f32_t, x, c2), c1);
+    const auto ndc_y = m.OpFSub(f32_t, m.OpFMul(f32_t, y, c2), c1);
+    const auto pos = m.OpCompositeConstruct(v4_t, ndc_x, ndc_y, c0, c1);
+    m.OpStore(uv_var, uv);
+    m.OpStore(pos_var, pos);
+    m.OpReturn();
+    m.OpFunctionEnd();
+
+    m.AddEntryPoint(spv::ExecutionModel::Vertex, fn, "main", vid_var, pos_var, uv_var);
+    return m.Assemble();
+}
+
+std::vector<u32> BuildPreRotateFragSpv() {
+    Sirit::Module m{0x00010300};
+    m.AddCapability(spv::Capability::Shader);
+    m.SetMemoryModel(spv::AddressingModel::Logical, spv::MemoryModel::GLSL450);
+
+    const auto void_t = m.TypeVoid();
+    const auto b_t = m.TypeBool();
+    const auto u32_t = m.TypeUInt(32);
+    const auto f32_t = m.TypeFloat(32);
+    const auto v2_t = m.TypeVector(f32_t, 2);
+    const auto v4_t = m.TypeVector(f32_t, 4);
+    const auto img_t = m.TypeImage(f32_t, spv::Dim::Dim2D, 0, 0, 0, 1, spv::ImageFormat::Unknown);
+    const auto samp_img_t = m.TypeSampledImage(img_t);
+
+    const auto uv_var =
+        m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Input, v2_t), spv::StorageClass::Input);
+    m.Decorate(uv_var, spv::Decoration::Location, 0u);
+
+    const auto out_var = m.AddGlobalVariable(m.TypePointer(spv::StorageClass::Output, v4_t),
+                                             spv::StorageClass::Output);
+    m.Decorate(out_var, spv::Decoration::Location, 0u);
+
+    const auto tex_var = m.AddGlobalVariable(
+        m.TypePointer(spv::StorageClass::UniformConstant, samp_img_t),
+        spv::StorageClass::UniformConstant);
+    m.Decorate(tex_var, spv::Decoration::DescriptorSet, 0u);
+    m.Decorate(tex_var, spv::Decoration::Binding, 0u);
+
+    const auto pc_struct = m.TypeStruct(u32_t);
+    m.Decorate(pc_struct, spv::Decoration::Block);
+    m.MemberDecorate(pc_struct, 0u, spv::Decoration::Offset, 0u);
+    const auto pc_var = m.AddGlobalVariable(
+        m.TypePointer(spv::StorageClass::PushConstant, pc_struct), spv::StorageClass::PushConstant);
+
+    const auto fn = m.OpFunction(void_t, spv::FunctionControlMask::MaskNone, m.TypeFunction(void_t));
+    m.AddLabel(m.OpLabel());
+
+    const auto uv = m.OpLoad(v2_t, uv_var);
+    const auto u = m.OpCompositeExtract(f32_t, uv, 0u);
+    const auto v = m.OpCompositeExtract(f32_t, uv, 1u);
+    const auto c1 = m.Constant(f32_t, 1.0f);
+    const auto inv_u = m.OpFSub(f32_t, c1, u);
+    const auto inv_v = m.OpFSub(f32_t, c1, v);
+
+    const auto rot_ptr =
+        m.OpAccessChain(m.TypePointer(spv::StorageClass::PushConstant, u32_t), pc_var,
+                        m.Constant(u32_t, 0u));
+    const auto rot = m.OpLoad(u32_t, rot_ptr);
+
+    const auto is_90 = m.OpIEqual(b_t, rot, m.Constant(u32_t, 1u));
+    const auto is_180 = m.OpIEqual(b_t, rot, m.Constant(u32_t, 2u));
+    const auto is_270 = m.OpIEqual(b_t, rot, m.Constant(u32_t, 3u));
+
+    const auto su_270 = m.OpSelect(f32_t, is_270, inv_v, u);
+    const auto sv_270 = m.OpSelect(f32_t, is_270, u, v);
+    const auto su_180 = m.OpSelect(f32_t, is_180, inv_u, su_270);
+    const auto sv_180 = m.OpSelect(f32_t, is_180, inv_v, sv_270);
+    const auto su = m.OpSelect(f32_t, is_90, v, su_180);
+    const auto sv = m.OpSelect(f32_t, is_90, inv_u, sv_180);
+
+    const auto sample_uv = m.OpCompositeConstruct(v2_t, su, sv);
+    const auto sampled = m.OpLoad(samp_img_t, tex_var);
+    const auto color = m.OpImageSampleImplicitLod(v4_t, sampled, sample_uv);
+    m.OpStore(out_var, color);
+    m.OpReturn();
+    m.OpFunctionEnd();
+
+    m.AddEntryPoint(spv::ExecutionModel::Fragment, fn, "main", uv_var, out_var);
+    m.AddExecutionMode(fn, spv::ExecutionMode::OriginUpperLeft);
+    return m.Assemble();
+}
+} // namespace
+
+void Presenter::DestroyPreRotatePass() {
+    const vk::Device device = instance.GetDevice();
+    if (pre_rotate.pipeline) {
+        device.destroyPipeline(pre_rotate.pipeline);
+        pre_rotate.pipeline = nullptr;
+    }
+    if (pre_rotate.vert_module) {
+        device.destroyShaderModule(pre_rotate.vert_module);
+        pre_rotate.vert_module = nullptr;
+    }
+    if (pre_rotate.frag_module) {
+        device.destroyShaderModule(pre_rotate.frag_module);
+        pre_rotate.frag_module = nullptr;
+    }
+    if (pre_rotate.pipeline_layout) {
+        device.destroyPipelineLayout(pre_rotate.pipeline_layout);
+        pre_rotate.pipeline_layout = nullptr;
+    }
+    if (pre_rotate.set_layout) {
+        device.destroyDescriptorSetLayout(pre_rotate.set_layout);
+        pre_rotate.set_layout = nullptr;
+    }
+    if (pre_rotate.sampler) {
+        device.destroySampler(pre_rotate.sampler);
+        pre_rotate.sampler = nullptr;
+    }
+    pre_rotate.format = vk::Format::eUndefined;
+}
+
+bool Presenter::EnsurePreRotatePass(vk::Format color_format) {
+    if (pre_rotate.pipeline && pre_rotate.format == color_format) {
+        return true;
+    }
+    const vk::Device device = instance.GetDevice();
+    if (pre_rotate.pipeline) {
+        device.destroyPipeline(pre_rotate.pipeline);
+        pre_rotate.pipeline = nullptr;
+    }
+    if (!pre_rotate.sampler) {
+        auto [sres, samp] = device.createSampler(vk::SamplerCreateInfo{
+            .magFilter = vk::Filter::eLinear,
+            .minFilter = vk::Filter::eLinear,
+            .mipmapMode = vk::SamplerMipmapMode::eNearest,
+            .addressModeU = vk::SamplerAddressMode::eClampToEdge,
+            .addressModeV = vk::SamplerAddressMode::eClampToEdge,
+            .addressModeW = vk::SamplerAddressMode::eClampToEdge,
+        });
+        if (sres != vk::Result::eSuccess) {
+            return false;
+        }
+        pre_rotate.sampler = samp;
+    }
+    if (!pre_rotate.set_layout) {
+        const vk::DescriptorSetLayoutBinding binding{
+            .binding = 0,
+            .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+            .descriptorCount = 1,
+            .stageFlags = vk::ShaderStageFlagBits::eFragment,
+        };
+        auto [lres, sl] = device.createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo{
+            .flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR,
+            .bindingCount = 1,
+            .pBindings = &binding,
+        });
+        if (lres != vk::Result::eSuccess) {
+            return false;
+        }
+        pre_rotate.set_layout = sl;
+    }
+    if (!pre_rotate.pipeline_layout) {
+        const vk::PushConstantRange push{vk::ShaderStageFlagBits::eFragment, 0, sizeof(u32)};
+        auto [plres, pl] = device.createPipelineLayout(vk::PipelineLayoutCreateInfo{
+            .setLayoutCount = 1,
+            .pSetLayouts = &pre_rotate.set_layout,
+            .pushConstantRangeCount = 1,
+            .pPushConstantRanges = &push,
+        });
+        if (plres != vk::Result::eSuccess) {
+            return false;
+        }
+        pre_rotate.pipeline_layout = pl;
+    }
+    if (!pre_rotate.vert_module) {
+        pre_rotate.vert_module = CompileSPV(BuildPreRotateVertSpv(), device);
+    }
+    if (!pre_rotate.frag_module) {
+        pre_rotate.frag_module = CompileSPV(BuildPreRotateFragSpv(), device);
+    }
+    const std::array stages = {
+        vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eVertex,
+            .module = pre_rotate.vert_module,
+            .pName = "main",
+        },
+        vk::PipelineShaderStageCreateInfo{
+            .stage = vk::ShaderStageFlagBits::eFragment,
+            .module = pre_rotate.frag_module,
+            .pName = "main",
+        },
+    };
+    const vk::PipelineVertexInputStateCreateInfo vertex_input{};
+    const vk::PipelineInputAssemblyStateCreateInfo input_assembly{
+        .topology = vk::PrimitiveTopology::eTriangleList,
+    };
+    const vk::PipelineViewportStateCreateInfo viewport_info{
+        .viewportCount = 1,
+        .scissorCount = 1,
+    };
+    const vk::PipelineRasterizationStateCreateInfo raster{
+        .polygonMode = vk::PolygonMode::eFill,
+        .cullMode = vk::CullModeFlagBits::eNone,
+        .frontFace = vk::FrontFace::eCounterClockwise,
+        .lineWidth = 1.0f,
+    };
+    const vk::PipelineMultisampleStateCreateInfo multisampling{
+        .rasterizationSamples = vk::SampleCountFlagBits::e1,
+    };
+    const vk::PipelineDepthStencilStateCreateInfo depth_stencil{};
+    const vk::PipelineColorBlendAttachmentState blend_att{
+        .blendEnable = false,
+        .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
+                          vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA,
+    };
+    const vk::PipelineColorBlendStateCreateInfo blending{
+        .attachmentCount = 1,
+        .pAttachments = &blend_att,
+    };
+    const std::array dyn_states = {vk::DynamicState::eViewport, vk::DynamicState::eScissor};
+    const vk::PipelineDynamicStateCreateInfo dyn_info{
+        .dynamicStateCount = static_cast<u32>(dyn_states.size()),
+        .pDynamicStates = dyn_states.data(),
+    };
+    const vk::PipelineRenderingCreateInfo rendering{
+        .colorAttachmentCount = 1,
+        .pColorAttachmentFormats = &color_format,
+    };
+    auto [pres, pipe] = device.createGraphicsPipeline(
+        VK_NULL_HANDLE, vk::GraphicsPipelineCreateInfo{
+                            .pNext = &rendering,
+                            .stageCount = static_cast<u32>(stages.size()),
+                            .pStages = stages.data(),
+                            .pVertexInputState = &vertex_input,
+                            .pInputAssemblyState = &input_assembly,
+                            .pViewportState = &viewport_info,
+                            .pRasterizationState = &raster,
+                            .pMultisampleState = &multisampling,
+                            .pDepthStencilState = &depth_stencil,
+                            .pColorBlendState = &blending,
+                            .pDynamicState = &dyn_info,
+                            .layout = pre_rotate.pipeline_layout,
+                        });
+    if (pres != vk::Result::eSuccess) {
+        LOG_WARNING(Render_Vulkan, "Pre-rotate present pipeline creation failed: {}",
+                    vk::to_string(pres));
+        return false;
+    }
+    pre_rotate.pipeline = pipe;
+    pre_rotate.format = color_format;
+    return true;
+}
+
+void Presenter::DrawPreRotatedFrame(vk::CommandBuffer cmdbuf, vk::ImageView source, vk::ImageView dst_view,
+                                    vk::Extent2D swap_extent, DcpPresent::Region dst_rect, u32 pre_transform) {
+    const vk::RenderingAttachmentInfo color_att{
+        .imageView = dst_view,
+        .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
+        .loadOp = vk::AttachmentLoadOp::eClear,
+        .storeOp = vk::AttachmentStoreOp::eStore,
+        .clearValue = {vk::ClearColorValue{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}}},
+    };
+    cmdbuf.beginRendering(vk::RenderingInfo{
+        .renderArea = {{0, 0}, swap_extent},
+        .layerCount = 1,
+        .colorAttachmentCount = 1,
+        .pColorAttachments = &color_att,
+    });
+    cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pre_rotate.pipeline);
+    const vk::Viewport viewport{
+        .x = static_cast<float>(dst_rect.x),
+        .y = static_cast<float>(dst_rect.y),
+        .width = static_cast<float>(dst_rect.width),
+        .height = static_cast<float>(dst_rect.height),
+        .minDepth = 0.0f,
+        .maxDepth = 1.0f,
+    };
+    const vk::Rect2D scissor{{dst_rect.x, dst_rect.y}, {dst_rect.width, dst_rect.height}};
+    cmdbuf.setViewport(0, 1, &viewport);
+    cmdbuf.setScissor(0, 1, &scissor);
+    const vk::DescriptorImageInfo image_info{
+        .sampler = pre_rotate.sampler,
+        .imageView = source,
+        .imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+    };
+    const vk::WriteDescriptorSet write{
+        .dstSet = VK_NULL_HANDLE,
+        .dstBinding = 0,
+        .descriptorCount = 1,
+        .descriptorType = vk::DescriptorType::eCombinedImageSampler,
+        .pImageInfo = &image_info,
+    };
+    cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, pre_rotate.pipeline_layout, 0, 1,
+                                &write);
+    const u32 rot_mode = DcpPresent::PreRotateMode(pre_transform);
+    cmdbuf.pushConstants(pre_rotate.pipeline_layout, vk::ShaderStageFlagBits::eFragment, 0,
+                         sizeof(rot_mode), &rot_mode);
+    cmdbuf.draw(3, 1, 0, 0);
+    cmdbuf.endRendering();
+}
+
 /// Blacks out the ultrawide side areas of the already-blitted swapchain picture, the real loading or saving fade or
 /// the fixed-screen transition fallback asked for it: nothing after this, only the layout transition to present,
 /// can put colour back into them. `attachment` must already be bound as colour attachment 0, `eColorAttachmentOptimal`.
 void PresentUltrawideSideMask(vk::CommandBuffer cmdbuf, vk::ImageView attachment, s32 width, s32 height,
-                              s32 offset_x, s32 offset_y) {
+                              s32 offset_x, s32 offset_y, vk::Extent2D display, vk::Extent2D swap_extent,
+                              u32 pre_transform) {
     const bool wanted = g_ultrawide_side_mask.load(std::memory_order_relaxed) && width > 0 && height > 0;
     const auto sides = wanted ? DcpUltrawide::SidesOf({u32(width), u32(height)}) : DcpUltrawide::SideAreas{};
     if (sides.left.Empty()) {
         return;
     }
     const auto to_rect = [&](const DcpUltrawide::Rect& r) {
+        const DcpPresent::Region area = DcpPresent::OrientRegion(
+            {offset_x + s32(r.left), offset_y + s32(r.top), r.right - r.left, r.bottom - r.top},
+            {display.width, display.height}, pre_transform);
         return vk::ClearRect{
-            .rect = {{offset_x + s32(r.left), offset_y + s32(r.top)}, {r.right - r.left, r.bottom - r.top}},
+            .rect = {{area.x, area.y}, {area.width, area.height}},
             .baseArrayLayer = 0,
             .layerCount = 1,
         };
@@ -692,7 +1068,7 @@ void PresentUltrawideSideMask(vk::CommandBuffer cmdbuf, vk::ImageView attachment
         .storeOp = vk::AttachmentStoreOp::eStore,
     };
     const vk::RenderingInfo rendering_info{
-        .renderArea = {{0, 0}, {u32(offset_x) + u32(width), u32(offset_y) + u32(height)}},
+        .renderArea = {{0, 0}, swap_extent},
         .layerCount = 1,
         .colorAttachmentCount = 1,
         .pColorAttachments = &attachment_info,
@@ -805,8 +1181,13 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
 
     bool stream_watching = false;
+    bool waits_submitted = false;
     {
-        const vk::Extent2D extent = swapchain.GetExtent();
+        // `extent` is the upright picture the game, the overlay and the destination rectangle are laid out in; the
+        // swapchain image is `swap_extent`, turned by `transform` when Android pre-rotation is in use.
+        const vk::Extent2D extent = swapchain.GetDisplayExtent();
+        const vk::Extent2D swap_extent = swapchain.GetExtent();
+        const u32 transform = static_cast<u32>(swapchain.GetTransform());
         SetExpectedGameSize(s32(extent.width), s32(extent.height));
         // A guest shows the host's picture instead of the local game's frame.
         stream_watching = DcpStream::GuestLive() &&
@@ -818,39 +1199,6 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             .baseArrayLayer = 0,
             .layerCount = VK_REMAINING_ARRAY_LAYERS,
         };
-        const std::array pre_barriers{
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eNone,
-                .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .oldLayout = vk::ImageLayout::eUndefined,
-                .newLayout = vk::ImageLayout::eTransferDstOptimal,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = swapchain_image,
-                .subresourceRange = color_range,
-            },
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .dstAccessMask = vk::AccessFlagBits::eTransferRead,
-                .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eTransferSrcOptimal,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = frame->image,
-                .subresourceRange = color_range,
-            },
-        };
-        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
-                               vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion,
-                               {}, {}, pre_barriers);
-        const vk::ClearColorValue black{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}};
-        cmdbuf.clearColorImage(swapchain_image, vk::ImageLayout::eTransferDstOptimal, black, color_range);
-        const vk::MemoryBarrier clear_done{
-            .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
-            .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
-        };
-        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer,
-                               vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
         const bool stretch = DcpSettings::Get().presentation.load() == DcpGraphics::Stretch;
         const u32 shown_width = stream_watching ? stream_view.width() : frame->width;
         const u32 shown_height = stream_watching ? stream_view.height() : frame->height;
@@ -858,41 +1206,136 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             {shown_width, shown_height}, {extent.width, extent.height}, stretch);
         const vk::ImageBlit blit = MakeImageBlit(shown_width, shown_height, s32(destination.width),
                                                  s32(destination.height), destination.x, destination.y);
-        cmdbuf.blitImage(stream_watching ? stream_view.image() : frame->image, vk::ImageLayout::eTransferSrcOptimal,
-                         swapchain_image, vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
-        ReportPresentGeometry(frame, extent, blit, stretch, is_reusing_frame);
-        // The overlay and the ultrawide side mask over the frame, at display resolution: both need the swapchain
-        // image as a colour attachment, so every path goes through it now.
-        const bool overlay = DcpOverlay::Visible();
-        const std::array post_barriers{
-            vk::ImageMemoryBarrier{
+        const vk::Format swap_format =
+            swapchain.GetHDR() ? vk::Format::eA2B10G10R10UnormPack32 : swapchain.GetSurfaceFormat().format;
+        const bool pre_rotated = transform != DcpPresent::kTransformIdentity && EnsurePreRotatePass(swap_format);
+        if (pre_rotated) {
+            // The shown image is sampled once into the turned swapchain image: no copy beyond the blit it replaces.
+            const vk::Image source = stream_watching ? stream_view.image() : frame->image;
+            const vk::ImageLayout source_layout =
+                stream_watching ? vk::ImageLayout::eTransferSrcOptimal : vk::ImageLayout::eGeneral;
+            const std::array pre_barriers{
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eNone,
+                    .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .oldLayout = vk::ImageLayout::eUndefined,
+                    .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = swapchain_image,
+                    .subresourceRange = color_range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eTransferWrite,
+                    .dstAccessMask = vk::AccessFlagBits::eShaderRead,
+                    .oldLayout = source_layout,
+                    .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = source,
+                    .subresourceRange = color_range,
+                },
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                                       vk::PipelineStageFlagBits::eFragmentShader,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, pre_barriers);
+            const DcpPresent::Region rotated = DcpPresent::OrientRegion(destination, {extent.width, extent.height}, transform);
+            DrawPreRotatedFrame(cmdbuf, stream_watching ? stream_view.view() : frame->image_view, swapchain.ImageView(),
+                                swap_extent, rotated, transform);
+            const vk::ImageMemoryBarrier source_back{
+                .srcAccessMask = vk::AccessFlagBits::eShaderRead,
+                .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eTransferRead,
+                .oldLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+                .newLayout = source_layout,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = source,
+                .subresourceRange = color_range,
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eFragmentShader, vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, source_back);
+            const vk::MemoryBarrier drawn{
+                .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                .dstAccessMask = vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite,
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
+                                   vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::DependencyFlagBits::eByRegion,
+                                   drawn, {}, {});
+        } else {
+            const std::array pre_barriers{
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eNone,
+                    .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+                    .oldLayout = vk::ImageLayout::eUndefined,
+                    .newLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = swapchain_image,
+                    .subresourceRange = color_range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .dstAccessMask = vk::AccessFlagBits::eTransferRead,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = frame->image,
+                    .subresourceRange = color_range,
+                },
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion,
+                                   {}, {}, pre_barriers);
+            const vk::ClearColorValue black{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}};
+            cmdbuf.clearColorImage(swapchain_image, vk::ImageLayout::eTransferDstOptimal, black, color_range);
+            const vk::MemoryBarrier clear_done{
                 .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .dstAccessMask = vk::AccessFlagBits::eColorAttachmentRead |
-                                 vk::AccessFlagBits::eColorAttachmentWrite,
-                .oldLayout = vk::ImageLayout::eTransferDstOptimal,
-                .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = swapchain_image,
-                .subresourceRange = color_range,
-            },
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eTransferRead,
-                .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = frame->image,
-                .subresourceRange = color_range,
-            },
-        };
-        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                               vk::PipelineStageFlagBits::eAllCommands,
-                               vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
+                .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eTransfer,
+                                   vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
+            cmdbuf.blitImage(stream_watching ? stream_view.image() : frame->image, vk::ImageLayout::eTransferSrcOptimal,
+                             swapchain_image, vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
+            // The overlay and the ultrawide side mask over the frame, at display resolution: both need the swapchain
+            // image as a colour attachment, so every path goes through it now.
+            const std::array post_barriers{
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+                    .dstAccessMask = vk::AccessFlagBits::eColorAttachmentRead |
+                                     vk::AccessFlagBits::eColorAttachmentWrite,
+                    .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = swapchain_image,
+                    .subresourceRange = color_range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eTransferRead,
+                    .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = frame->image,
+                    .subresourceRange = color_range,
+                },
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                                   vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
+        }
+        ReportPresentGeometry(frame, extent, blit, stretch, is_reusing_frame);
+        PixelDiag::LogPresentGeometry(swap_extent, swap_format, transform, extent, shown_width, shown_height,
+                                      blit.dstOffsets[0].x, blit.dstOffsets[0].y,
+                                      u32(blit.dstOffsets[1].x - blit.dstOffsets[0].x),
+                                      u32(blit.dstOffsets[1].y - blit.dstOffsets[0].y));
+        const bool overlay = DcpOverlay::Visible();
         PresentUltrawideSideMask(cmdbuf, swapchain.ImageView(), blit.dstOffsets[1].x - blit.dstOffsets[0].x,
                                  blit.dstOffsets[1].y - blit.dstOffsets[0].y, blit.dstOffsets[0].x,
-                                 blit.dstOffsets[0].y);
+                                 blit.dstOffsets[0].y, extent, swap_extent, transform);
         // A paced local game flips rarely; the online pump keeps the display's rate on the redraws.
         if (is_game_frame && (!is_reusing_frame || sos::local_game::paced.load())) {
             DcpOverlay::LogPresent();
@@ -901,7 +1344,19 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         if (overlay) {
             DcpOverlay::SetContentRegion(float(blit.dstOffsets[0].x), float(blit.dstOffsets[0].y),
                                          float(blit.dstOffsets[1].x), float(blit.dstOffsets[1].y));
-            DcpOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
+            DcpOverlay::Render(cmdbuf, swapchain.ImageView(), swap_extent, extent, transform);
+        }
+        // The final image is read after everything drawn over it and before the layout change for presenting.
+        if (is_game_frame && !is_reusing_frame && !stream_watching && frame->diag_sample_index >= 0) {
+            const int sample = std::exchange(frame->diag_sample_index, -1);
+            SubmitInfo draw_wait{};
+            draw_wait.AddWait(swapchain.GetImageAcquiredSemaphore());
+            draw_wait.AddWait(frame->ready_semaphore, frame->ready_tick);
+            scheduler.Flush(draw_wait);
+            waits_submitted = true;
+            PixelDiag::CaptureImage(instance, scheduler, DcpPixelDiag::Stage::SwapchainPrePresent, sample,
+                                    frame->diag_elapsed_sec, swapchain_image, swapchain.GetSurfaceFormat().format,
+                                    swap_extent, vk::ImageLayout::eColorAttachmentOptimal, 0, frame->id);
         }
         const vk::ImageMemoryBarrier to_present{
             .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
@@ -913,19 +1368,21 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             .image = swapchain_image,
             .subresourceRange = color_range,
         };
-        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
-                               vk::PipelineStageFlagBits::eBottomOfPipe,
-                               vk::DependencyFlagBits::eByRegion, {}, {}, to_present);
+        scheduler.CommandBuffer().pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
+                                                  vk::PipelineStageFlagBits::eBottomOfPipe,
+                                                  vk::DependencyFlagBits::eByRegion, {}, {}, to_present);
     }
     if (EmulatorSettings.IsVkHostMarkersEnabled() && DebugLabelsAvailable()) {
-        cmdbuf.endDebugUtilsLabelEXT();
+        scheduler.CommandBuffer().endDebugUtilsLabelEXT();
     }
 
     // Flush vulkan commands.
 
     SubmitInfo info{};
-    info.AddWait(swapchain.GetImageAcquiredSemaphore());
-    info.AddWait(frame->ready_semaphore, frame->ready_tick);
+    if (!waits_submitted) {
+        info.AddWait(swapchain.GetImageAcquiredSemaphore());
+        info.AddWait(frame->ready_semaphore, frame->ready_tick);
+    }
     info.AddSignal(swapchain.GetPresentReadySemaphore());
     info.AddSignal(frame->present_done);
     const u64 submitted_tick = scheduler.CurrentTick();
@@ -955,6 +1412,14 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
 }
 
+void Presenter::ReleaseReplacedSurface() {
+#ifdef __ANDROID__
+    if (swapchain.SurfaceReplaced()) {
+        swapchain.ReleaseSurface();
+    }
+#endif
+}
+
 DcpPresent::WindowVisibility Presenter::GateVisibility() const {
     // Gamescope has no minimize of its own to follow: presenting there never pauses for SDL's visibility.
     return DcpPresent::GamescopeSession() ? DcpPresent::WindowVisibility{} : window.Visibility();
@@ -963,6 +1428,7 @@ DcpPresent::WindowVisibility Presenter::GateVisibility() const {
 // Swap thread. Normally two relaxed loads and no Vulkan call: the surface is only queried while presentation is
 // suspended or a recreation is pending.
 bool Presenter::CanPresent() {
+    ReleaseReplacedSurface();
     const bool check_surface = gate.Suspended() || swapchain.NeedsRecreation();
     const auto step = gate.Update({GateVisibility(), u32(std::max(window.GetWidth(), 0)),
                                    u32(std::max(window.GetHeight(), 0)), check_surface && !swapchain.SurfaceHasArea()});

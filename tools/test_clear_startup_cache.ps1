@@ -9,10 +9,9 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $script = Join-Path $PSScriptRoot 'clear-startup-cache.ps1'
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_clear_cache_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+. (Join-Path $PSScriptRoot '_common.ps1')
+. (Join-Path $PSScriptRoot '_test_links.ps1')
+$temp = New-SosTestDirectory 'clear_cache'
 
 $failures = 0
 function Check([bool]$ok, [string]$what) {
@@ -47,7 +46,7 @@ function New-Repo([string]$name) {
 function Invoke-Clear([string]$repo, [switch]$Status) {
     $arguments = @{ RepoRoot = $repo }
     if ($Status) { $arguments.Status = $true }
-    $output = (& $script @arguments *>&1 | Out-String)
+    $output = (@(& $script @arguments *>&1 | ForEach-Object { "$_" }) -join "`n")
     return [pscustomobject]@{ Output = $output; Code = $LASTEXITCODE }
 }
 
@@ -71,6 +70,15 @@ try {
         'reports that no cache exists yet, and that this is not an error'
     $s = Invoke-Clear $repo -Status
     Check ($s.Code -eq 0 -and $s.Output.Contains('Exists: no')) 'Status reports the missing cache with exit code 0'
+
+    Write-Host 'resolved path in the output'
+    foreach ($case in @{ short = 'p'; spaced = 'folder with spaces'; long = ('long ' + 'x' * 150) }.GetEnumerator()) {
+        $repo = New-Repo (Join-Path $case.Value 'repo')
+        Remove-Item -LiteralPath (& $redzone $repo) -Recurse -Force
+        $r = Invoke-Clear $repo
+        Check ($r.Output.Contains((& $redzone $repo)) -and (& $redzone $repo).Length -gt 0) "prints the whole resolved path ($($case.Key), $((& $redzone $repo).Length) characters)"
+        Check (-not $r.Output.Contains((& $redzone $repo).Substring(0, (& $redzone $repo).Length - 1) + 'X')) "a different path is not accepted ($($case.Key))"
+    }
 
     Write-Host 'present cache, Status'
     $repo = New-Repo 'status'
@@ -106,10 +114,13 @@ try {
     New-Item -ItemType Directory -Force -Path $victim | Out-Null
     Set-Content -LiteralPath (Join-Path $victim 'keep.bin') -Value 'keep' -Encoding ascii
     Remove-Item -LiteralPath (& $redzone $repo) -Recurse -Force
-    cmd /c "mklink /J `"$(& $redzone $repo)`" `"$victim`"" | Out-Null
-    $r = Invoke-Clear $repo
-    Check ($r.Code -eq 1 -and $r.Output.Contains('Refused')) 'a junction at the cache path is refused'
-    Check (Test-Path -LiteralPath (Join-Path $victim 'keep.bin')) 'the junction target survives'
+    Use-SosTestJunction (& $redzone $repo) $victim {
+        $r = Invoke-Clear $repo
+        Check ($r.Code -eq 1 -and $r.Output.Contains('Refused')) 'a junction at the cache path is refused'
+        Check (Test-Path -LiteralPath (Join-Path $victim 'keep.bin')) 'the junction target survives'
+    }
+    Check (-not (Test-Path -LiteralPath (& $redzone $repo))) 'the scenario removes its own junction'
+    Check ((Get-Content -LiteralPath (Join-Path $victim 'keep.bin') -Raw).Trim() -eq 'keep') 'the junction target still holds its sentinel'
 
     $repo = New-Repo 'file'
     Remove-Item -LiteralPath (& $redzone $repo) -Recurse -Force
@@ -128,7 +139,7 @@ try {
     Check ($r.Code -eq 0 -and $r.Output.Contains('No startup red-zone cache exists yet')) 'a root without a user folder is only reported'
 }
 finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 
 Write-Host ''

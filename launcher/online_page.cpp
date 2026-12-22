@@ -360,7 +360,7 @@ void OnlinePage::DrawInvitations(trg::Ui& ui) {
         ImGui::PushID(("invite" + invitation.invitation).c_str());
         BeginCard(ImVec4(t.panel.x, t.panel.y, t.panel.z, 0.96f), ImVec4(t.accent.x, t.accent.y, t.accent.z, 0.55f), 1.0f);
         ImGui::PushFont(ui.fonts().semibold, 0.0f);
-        ImGui::TextUnformatted((invitation.name + Tr(" invited you to The Pit")).c_str());
+        ImGui::TextUnformatted(TrValue(invitation.name + " invited you to The Pit").c_str());
         ImGui::PopFont();
         ImGui::PushStyleColor(ImGuiCol_Text, t.dim);
         ImGui::TextUnformatted(TrValue(SquadInvitationText(invitation, build_)).c_str());

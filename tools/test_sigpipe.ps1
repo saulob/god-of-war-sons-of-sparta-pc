@@ -1,6 +1,6 @@
 # SIGPIPE policy of the POSIX loader. The source gate runs everywhere: the loader installs the policy at the start of main
 # on non-Windows targets only. The behaviour test (a write to a socketpair whose peer closed: killed by default, EPIPE with
-# the startup policy, unrelated signals untouched) needs a POSIX host; on Windows it runs under WSL when a gcc is there
+# the startup policy, unrelated signals untouched) needs a POSIX host; on Windows it runs under WSL when a compiler is there
 # and otherwise reports as not applicable. A copy of the policy without SIG_IGN must fail it. No network, no game.
 [CmdletBinding()]
 param()
@@ -47,33 +47,24 @@ Report 'GPU page faults are dispatched on every platform and a recovered fault u
 Report 'mutation detected: GPU faults dispatched on Windows only fail the source gate' (-not (Test-PosixGpuFaults $loader.Replace("            gpu_enabled = 1;`n", "#ifdef _WIN32`n            gpu_enabled = 1;`n#endif`n")))
 Report 'mutation detected: a recovered fault that stays blocked fails the source gate' (-not (Test-PosixGpuFaults $loader.Replace('pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);', '')))
 
-$wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-$posixHost = $false
 function Convert-ToWslPath([string]$Path) {
-    $converted = & wsl.exe -e wslpath -a ($Path.Replace('\', '/')) 2>$null
+    $converted = & wsl.exe -d UbuntuBuild -e wslpath -a ($Path.Replace('\', '/')) 2>$null
     if ($LASTEXITCODE -ne 0) { return $null }
     return ($converted | Select-Object -First 1).Trim()
 }
-if ($wsl) {
-    $probe = & wsl.exe -e sh -c 'command -v gcc >/dev/null 2>&1 && echo gcc' 2>$null
-    $posixHost = ($probe -join '').Trim() -eq 'gcc'
-}
-if (-not $posixHost) {
-    Write-Host '  [n/a]  POSIX socketpair behaviour: this host has no POSIX environment with gcc (not applicable, not a failure)'
+if (-not (Test-WslCompiler)) {
+    Write-Host '  [n/a]  POSIX socketpair behaviour: this host has no WSL with a C compiler (not applicable, not a failure)'
     exit $failures
 }
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_sigpipe_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'sigpipe'
 try {
     $testWsl = Convert-ToWslPath (Join-Path $root 'tests\sigpipe_tests.c')
     $srcWsl = Convert-ToWslPath (Join-Path $root 'src')
     $tempWsl = Convert-ToWslPath $temp
     function Invoke-Posix([string]$Include, [string]$Name) {
-        $script = "set -e; gcc -std=gnu11 -Wall -Wextra -Werror -I '$Include' '$testWsl' -o '/tmp/$Name'; '/tmp/$Name'; code=`$?; rm -f '/tmp/$Name'; exit `$code"
-        $output = & wsl.exe -e sh -c $script 2>&1
+        $script = $script:WslCompilers + "set -e; `$GCC -std=gnu11 -Wall -Wextra -Werror -I '$Include' '$testWsl' -o '/tmp/$Name' || exit 97; set +e; '/tmp/$Name'; code=`$?; rm -f '/tmp/$Name'; exit `$code"
+        $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
         return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($output) }
     }
     $name = 'sos_sigpipe_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
@@ -85,9 +76,9 @@ try {
     $copy = Copy-ToWorkspace $work $header 'sos_posix_signals.h'
     Edit-WorkspaceText $copy '    ignore.sa_handler = SIG_IGN;' '    ignore.sa_handler = SIG_DFL;'
     $mutated = Invoke-Posix (Convert-ToWslPath $work) ($name + 'm')
-    if ($mutated.Code -ne 0) { Write-Host '  mutation detected: the startup policy no longer ignores SIGPIPE' }
+    if ($mutated.Code -notin 0, 97) { Write-Host '  mutation detected: the startup policy no longer ignores SIGPIPE' }
     else { Write-Host '  [fail] mutation was not detected: the startup policy no longer ignores SIGPIPE'; $failures++ }
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $failures

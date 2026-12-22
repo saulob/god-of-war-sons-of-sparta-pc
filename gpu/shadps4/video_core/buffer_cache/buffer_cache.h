@@ -13,6 +13,7 @@
 
 #include "common/interval_set.h"
 #include "common/types.h"
+#include "shader_recompiler/profile.h"
 #include "video_core/buffer_cache/arena_layout.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/fault_manager.h"
@@ -42,6 +43,8 @@ class PageManager;
 
 class BufferCache {
     static constexpr u64 ADDRESS_SPACE_BITS = ArenaLayout::ADDRESS_SPACE_BITS;
+    static_assert(ADDRESS_SPACE_BITS == Shader::GuestAddressBits,
+                  "get_bda_pointer rejects addresses past the page tables");
     // dcp: sparse arena pages are 4 GiB unless the driver's buffer size limit is lower (AMD's
     // Windows driver: 2 GiB); an arena spans up to two pages, so they shrink to half the limit.
     // Without sparse buffers the arenas are fully resident (arena_layout.h).
@@ -114,6 +117,13 @@ public:
 
     /// Processes the fault buffer.
     void ProcessFaultBuffer();
+
+    /// Makes the pages reported by completed fault passes resident.
+    void ResolveFaults();
+
+    [[nodiscard]] bool HasDeferredFaults() const noexcept {
+        return fault_manager->HasDeferredFaults();
+    }
 
     /// Synchronizes all buffers needed for DMA.
     void SynchronizeDmaBuffers();

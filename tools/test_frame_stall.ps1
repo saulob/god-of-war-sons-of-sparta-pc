@@ -1,6 +1,7 @@
 # SOS-8RNBA6 DEBUG_SAULO frame stall report, headless:
-# 1. src/runtime_stall.c (episodes, return-address filter, report text) with stubbed runtime and video core, on Windows
-#    and, when WSL has gcc, on Linux.
+# 1. src/runtime_stall.c (episodes, return-address filter, report text, stall cause) and src/host_costs.c with stubbed
+#    runtime and video core, on Windows
+#    and, when WSL has a C compiler, on Linux.
 # 2. The real src/runtime_thread.c wait snapshot (stack copy under the registry lock, bounds, GPU fault waits), Windows.
 # 3. GnmDriver submit and GPU idle waits are noted (source check).
 # Mutated copies must fail. No game, launcher, window or GPU; the repository is only read.
@@ -17,10 +18,10 @@ function Report([string]$Name, [bool]$Ok) {
     if ($Ok) { Write-Host "  [ok]   $Name" } else { Write-Host "  [fail] $Name"; $script:failures++ }
 }
 
-$reportFiles = @('src/runtime_stall.c', 'src/runtime_stall.h', 'src/runtime.h', 'src/compat_win.h', 'src/dcpgpu.h',
-    'src/runtime_log.h', 'tests/stall_report_tests.c')
-$waitFiles = @('src/runtime_thread.c', 'src/runtime.h', 'src/compat_win.h', 'src/guest_entry.c', 'src/guest_entry.h',
-    'src/startup_profile.h', 'src/startup_phase.h', 'tests/stall_wait_tests.c')
+$reportFiles = @('src/runtime_stall.c', 'src/runtime_stall.h', 'src/runtime_performance.h', 'src/host_costs.c', 'src/startup_profile.h', 'src/guest_cpu.h',
+    'src/runtime.h', 'src/compat_win.h', 'src/dcpgpu.h', 'src/runtime_log.h', 'tests/stall_report_tests.c')
+$waitFiles = @('src/runtime_thread.c', 'src/runtime_wait.h', 'src/runtime.h', 'src/compat_win.h', 'src/guest_entry.c', 'src/guest_entry.h',
+    'src/guest_cpu_native.c', 'src/guest_cpu.h', 'src/startup_profile.h', 'src/startup_phase.h', 'tests/stall_wait_tests.c')
 
 $reportMutations = @(
     @{ Name = 'a stall reported a second early'; File = 'src/runtime_stall.c'; Old = 'stopped >= SOS_STALL_FIRST_MS ? 1u'; New = 'stopped + 1000 >= SOS_STALL_FIRST_MS ? 1u' },
@@ -29,7 +30,10 @@ $reportMutations = @(
     @{ Name = 'a jump read as a call'; File = 'src/runtime_stall.c'; Old = 'if (r[-5] == 0xE8) return 1;'; New = 'if (r[-5] == 0xE8 || r[-5] == 0xE9) return 1;' },
     @{ Name = 'stack words kept without a call before them'; File = 'src/runtime_stall.c'; Old = 'if (sos_stall_follows_call(before + sizeof(before))) out[found++] = word;'; New = 'out[found++] = word;' },
     @{ Name = 'the faulting instruction not described'; File = 'src/runtime_stall.c'; Old = 'if (runtime_is_guest_code(rows[i].object))'; New = 'if (0 && runtime_is_guest_code(rows[i].object))' },
-    @{ Name = 'the PS4 call history left out of the report'; File = 'src/runtime_stall.c'; Old = "    runtime_history_dump();`n"; New = '' }
+    @{ Name = 'the PS4 call history left out of the report'; File = 'src/runtime_stall.c'; Old = "    runtime_history_dump();`n"; New = '' },
+    @{ Name = 'a stall cause named by its largest part however small'; File = 'src/runtime_stall.c'; Old = 'if (most * 5 < wall * 2) {'; New = 'if (0) {' },
+    @{ Name = 'other threads counted as the main thread'; File = 'src/host_costs.c'; Old = 'if (on_main_thread) add('; New = 'add(' },
+    @{ Name = 'costs counted before anything watches them'; File = 'src/host_costs.c'; Old = '__atomic_load_n(&watching, __ATOMIC_RELAXED) ? now_ns() : 0'; New = 'now_ns()' }
 )
 $waitMutations = @(
     @{ Name = 'the stack copied without the thread stack bounds'; File = 'src/runtime_thread.c'; Old = 'if (from>=t->stack_low && from<t->stack_high) {'; New = 'if (from) {' },
@@ -51,14 +55,15 @@ try {
         '-DNTDDI_VERSION=0x0A000007', '-pthread')
     $buildReport = {
         param([string]$Dir, [string]$Exe, [string[]]$Extra)
-        & $clang @flags @Extra '-I' (Join-Path $Dir 'src') (Join-Path $Dir 'tests/stall_report_tests.c') `
-            (Join-Path $Dir 'src/runtime_stall.c') '-o' $Exe
+        $null = Invoke-ClangBuild $clang (@($flags) + @($Extra) + @('-I', (Join-Path $Dir 'src'), (Join-Path $Dir 'tests/stall_report_tests.c'),
+            (Join-Path $Dir 'src/runtime_stall.c'), (Join-Path $Dir 'src/host_costs.c'), '-o', $Exe)) @($Dir)
     }
     $buildWait = {
         param([string]$Dir, [string]$Exe, [string[]]$Extra)
-        & $clang @flags @Extra '-I' (Join-Path $Dir 'src') '-I' (Join-Path $root 'launcher') '-I' (Join-Path $root 'gpu/shim') `
-            (Join-Path $Dir 'tests/stall_wait_tests.c') (Join-Path $Dir 'src/runtime_thread.c') (Join-Path $Dir 'src/guest_entry.c') `
-            (Join-Path $PSScriptRoot 'startup_profile_stubs.c') '-o' $Exe
+        $null = Invoke-ClangBuild $clang (@($flags) + @($Extra) + @('-I', (Join-Path $Dir 'src'), '-I', (Join-Path $root 'launcher'), '-I', (Join-Path $root 'gpu/shim'),
+            (Join-Path $Dir 'tests/stall_wait_tests.c'), (Join-Path $Dir 'src/runtime_thread.c'), (Join-Path $Dir 'src/guest_entry.c'),
+            (Join-Path $Dir 'src/guest_cpu_native.c'),
+            (Join-Path $PSScriptRoot 'startup_profile_stubs.c'), '-o', $Exe)) @($Dir)
     }
 
     foreach ($suite in @(
@@ -92,22 +97,19 @@ try {
     Report 'GnmDriver notes the GPU idle and submit lock waits' (
         $gnm -match 'runtime_thread_note_wait\("GPU idle wait"' -and $gnm -match 'runtime_thread_note_wait\("GPU submit lock"')
 
-    $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-    $gcc = $false
-    if ($wsl) { $gcc = ((& wsl.exe -e sh -c 'command -v gcc >/dev/null 2>&1 && echo gcc' 2>$null) -join '').Trim() -eq 'gcc' }
-    if (-not $gcc) {
-        Write-Host '  [n/a]  stall report test (Linux): no WSL with gcc (not applicable, not a failure)'
+    if (-not (Test-WslCompiler)) {
+        Write-Host '  [n/a]  stall report test (Linux): no WSL with a C compiler (not applicable, not a failure)'
     } else {
         $linux = Join-Path $temp 'linux'
         New-Workspace $linux $reportFiles
-        $dirWsl = ((& wsl.exe -e wslpath -a ($linux.Replace('\', '/'))) | Select-Object -First 1).Trim()
+        $dirWsl = ((& wsl.exe -d UbuntuBuild -e wslpath -a ($linux.Replace('\', '/'))) | Select-Object -First 1).Trim()
         $exe = '/tmp/sos_frame_stall_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-        $script = "cd '$dirWsl' && gcc -std=gnu11 -Wall -Wextra -Werror -O1 -pthread -I src tests/stall_report_tests.c src/runtime_stall.c -o '$exe' || exit 97; timeout 30 '$exe'; code=`$?; rm -f '$exe'; exit `$code"
-        $output = & wsl.exe -e sh -c $script 2>&1
+        $script = $script:WslCompilers + "cd '$dirWsl' && `$GCC -std=gnu11 -Wall -Wextra -Werror -O1 -pthread -I src tests/stall_report_tests.c src/runtime_stall.c src/host_costs.c -o '$exe' || exit 97; timeout 30 '$exe'; code=`$?; rm -f '$exe'; exit `$code"
+        $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
         $code = $LASTEXITCODE
         $output | ForEach-Object { Write-Host "  $_" }
         if ($code -eq 97) { throw 'the stall report test did not compile under WSL' }
-        Report 'stall report test (Linux, WSL gcc)' ($code -eq 0)
+        Report 'stall report test (Linux, WSL)' ($code -eq 0)
     }
 } finally {
     Remove-SosTestDirectory $temp -AllowSubdirectories

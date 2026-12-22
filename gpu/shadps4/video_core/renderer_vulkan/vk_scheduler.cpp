@@ -12,6 +12,7 @@
 #include <functional>
 
 #include "dcp_copy_pool.h"
+#include "dcp_milestone.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "dcp_toggles.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
@@ -25,8 +26,12 @@
 #include "startup_phase.h"
 #include "video_core/renderer_vulkan/vk_gpu_compat.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pass_merge.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "dcp_cpu.h"
 #include "dcp_threads.h"
+#include "dcp_adpf_thread.h"
+#include "dcp_switch.h"
 
 namespace Vulkan {
 
@@ -34,11 +39,16 @@ std::mutex Scheduler::submit_mutex;
 
 Scheduler::Scheduler(const Instance& instance, bool threaded_recording,
                      Common::DeviceLost::Timeline timeline)
-    : instance{instance}, work_semaphore{instance, timeline}, command_pool{instance, &work_semaphore} {
+    : instance{instance}, work_semaphore{instance, timeline},
+      command_pool{instance, &work_semaphore}, merge_passes{instance.MergesPasses()} {
     if (threaded_recording) {
         record_chunk = AcquireChunk();
         recorder_thread = std::jthread([this](std::stop_token stop) { RecorderThread(stop); });
         recording_threaded = true;
+    }
+    if (timeline == Common::DeviceLost::Timeline::Draw &&
+        DcpSwitch::OnAndroid("SOS_GPU_TIME", "debug.sos.gpu_time")) {
+        frame_time = std::make_unique<GpuFrameTime>(instance, work_semaphore);
     }
 #if TRACY_GPU_ENABLED
     profiler_scope = reinterpret_cast<tracy::VkCtxScope*>(std::malloc(sizeof(tracy::VkCtxScope)));
@@ -46,6 +56,7 @@ Scheduler::Scheduler(const Instance& instance, bool threaded_recording,
     AllocateWorkerCommandBuffers();
     priority_pending_ops_thread =
         std::jthread([this](std::stop_token stop) { PriorityPendingOpsThread(stop); });
+    DCP_GPU_MILESTONE("Command pools and schedulers initialized");
 }
 
 Scheduler::~Scheduler() {
@@ -109,12 +120,20 @@ GpuCompat::ClassicPass DescribeClassicPass(const RenderState& state) {
 } // namespace
 
 void Scheduler::BeginRendering(const RenderState& new_state) {
-    if (is_rendering && render_state == new_state) {
+    if (IsRenderingWith(new_state)) {
         return;
     }
-    EndRendering();
+    EndRendering(DcpStats::PassEnd::Targets);
+    DcpStats::passes.fetch_add(1, std::memory_order_relaxed);
+    if (pass_serial != 0 && PassMerge::SameTargets(render_state, new_state)) {
+        DcpStats::passes_reopened.fetch_add(1, std::memory_order_relaxed);
+    }
     is_rendering = true;
     render_state = new_state;
+    ++pass_serial;
+    if (merge_passes) {
+        open_state = PassMerge::WithoutClears(new_state);
+    }
 
     if (instance.UsesClassicRenderPass()) {
         const auto desc = DescribeClassicPass(new_state);
@@ -352,10 +371,11 @@ void Scheduler::ReplayEndRendering(vk::CommandBuffer cmdbuf) {
     trace.End();
 }
 
-void Scheduler::EndRendering() {
+void Scheduler::EndRendering(DcpStats::PassEnd cause) {
     if (!is_rendering) {
         return;
     }
+    DcpStats::pass_ends[static_cast<unsigned>(cause)].fetch_add(1, std::memory_order_relaxed);
     is_rendering = false;
     Record([this](vk::CommandBuffer cmdbuf) { ReplayEndRendering(cmdbuf); });
 }
@@ -502,6 +522,8 @@ void Scheduler::SyncRecording() {
 
 void Scheduler::RecorderThread(std::stop_token stoken) {
     Common::SetCurrentThreadName("dcp:VkRecorder");
+    [[maybe_unused]] DcpAdpf::FrameThread adpf_thread;
+    DcpStats::recorder_thread.Set();
     while (true) {
         // Spin briefly before sleeping: the next chunk usually follows within microseconds,
         // and a sleeping recorder costs the GPU thread a wake-up syscall per kick. With few
@@ -510,7 +532,7 @@ void Scheduler::RecorderThread(std::stop_token stoken) {
             DcpThreads::Available() >= 12 ? 200 : 20);
         const auto spin_until = std::chrono::steady_clock::now() + spin_time;
         for (u32 spins = 1; queued_chunks.load(std::memory_order_acquire) == 0; ++spins) {
-            __builtin_ia32_pause();
+            DcpCpuPause();
             // The clock is read every 256 pauses, not per iteration.
             if (!(spins & 255) &&
                 (stoken.stop_requested() || std::chrono::steady_clock::now() >= spin_until)) {
@@ -624,6 +646,9 @@ void Scheduler::AllocateWorkerCommandBuffers() {
     current_cmdbuf = command_pool.Commit();
     Check(current_cmdbuf.begin(begin_info));
     replay_rendering.Reset();
+    if (frame_time) {
+        frame_time->BeginBuffer(current_cmdbuf);
+    }
 
     // Invalidate dynamic state so it gets applied to the new command buffer.
     dynamic_state.Invalidate();
@@ -658,7 +683,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
         on_submit(info);
     }
 
-    EndRendering();
+    EndRendering(DcpStats::PassEnd::Submit);
     if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Records(this)) {
         // Until the next submission's first timestamp: mostly the GPU waiting for it.
         profiler->Mark(0x5B317ull, [] { return std::string{"(between submissions: GPU idle)"}; });
@@ -669,6 +694,9 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     if (replay_rendering.IsOpen()) {
         ReportRenderingMismatch(RenderingMismatch::OpenAtSubmit);
         ReplayEndRendering(current_cmdbuf);
+    }
+    if (frame_time) {
+        frame_time->EndBuffer(current_cmdbuf, signal_value);
     }
     Check(current_cmdbuf.end());
 
@@ -758,7 +786,9 @@ void Scheduler::PriorityPendingOpsThread(std::stop_token stoken) {
 void DynamicState::Commit(const Instance& instance, const vk::CommandBuffer& cmdbuf) {
     // A null command buffer only updates the dirty flags, exactly as recording would.
     CommitWith(instance.IsDepthBoundsSupported(), instance.IsDynamicColorWriteMaskSupported(),
-               instance.IsAttachmentFeedbackLoopLayoutSupported(), [&](auto&& command) {
+               instance.IsAttachmentFeedbackLoopLayoutSupported(),
+               instance.IsExtendedDynamicStateSupported(),
+               instance.IsExtendedDynamicState2Supported(), [&](auto&& command) {
                    if (cmdbuf) {
                        command(cmdbuf);
                    }

@@ -91,22 +91,11 @@ ImageViewInfo::ImageViewInfo(const AmdGpu::DepthBuffer& depth_buffer, AmdGpu::De
     type = range.extent.layers > 1 ? AmdGpu::ImageType::Color2DArray : AmdGpu::ImageType::Color2D;
 }
 
-ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info_,
-                     const Image& image)
-    : info{info_} {
-    vk::ImageViewUsageCreateInfo usage_ci{.usage = image.usage_flags};
-    if (!info.is_storage) {
-        usage_ci.usage &= ~vk::ImageUsageFlagBits::eStorage;
-    }
-    vk::ImageViewMinLodCreateInfoEXT min_lod_ci{};
-    if (info.min_lod != 0 && instance.IsImageViewMinLodSupported()) {
-        const float last_level =
-            static_cast<float>(info.range.base.level + info.range.extent.levels - 1);
-        min_lod_ci.minLod = std::min(static_cast<float>(info.min_lod) / 256.f, last_level);
-        usage_ci.pNext = &min_lod_ci;
-    }
+std::pair<vk::Format, vk::ImageAspectFlags> ImageView::Resolve(const Vulkan::Instance& instance,
+                                                               const ImageViewInfo& info,
+                                                               const Image& image) {
     // When sampling D32/D16 texture from shader, the T# specifies R32/R16 format so adjust it.
-    format = info.format;
+    vk::Format format = info.format;
     vk::ImageAspectFlags aspect = image.aspect_mask;
     if (image.aspect_mask & vk::ImageAspectFlagBits::eDepth &&
         Vulkan::LiverpoolToVK::IsFormatDepthCompatible(format)) {
@@ -144,7 +133,25 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         }
     }
 
-    format = instance.GetSupportedFormat(format, image.format_features);
+    return {instance.GetSupportedFormat(format, image.format_features), aspect};
+}
+
+ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info_,
+                     const Image& image)
+    : info{info_} {
+    vk::ImageViewUsageCreateInfo usage_ci{.usage = image.usage_flags};
+    if (!info.is_storage) {
+        usage_ci.usage &= ~vk::ImageUsageFlagBits::eStorage;
+    }
+    vk::ImageViewMinLodCreateInfoEXT min_lod_ci{};
+    if (info.min_lod != 0 && instance.IsImageViewMinLodSupported()) {
+        const float last_level =
+            static_cast<float>(info.range.base.level + info.range.extent.levels - 1);
+        min_lod_ci.minLod = std::min(static_cast<float>(info.min_lod) / 256.f, last_level);
+        usage_ci.pNext = &min_lod_ci;
+    }
+    const auto [host_format, aspect] = Resolve(instance, info, image);
+    format = host_format;
     const vk::ImageViewCreateInfo image_view_ci = {
         .pNext = &usage_ci,
         .image = image.GetImage(),

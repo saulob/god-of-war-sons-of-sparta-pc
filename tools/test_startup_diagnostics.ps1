@@ -8,10 +8,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_startup_diag_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'startup_diag'
 
 try {
     $tc = Resolve-Toolchain 'auto'
@@ -49,6 +46,7 @@ try {
         'launcher/utf8.h',
         'launcher/localization/ui_text.h',
         'launcher/localization/ui_text.cpp',
+        'launcher/localization/pt_br_ui_text.inc',
         'src/net/json.h',
         'src/net/json.cpp'
     )
@@ -66,7 +64,7 @@ try {
                  '-I', (Join-Path $Dir 'gpu/shadps4'), '-I', (Join-Path $prefix 'include'))
         $rootText = $Dir.Replace('\', '/')
         $phaseObj = Join-Path $Dir 'startup_phase.o'
-        & $clang $target '-std=c11' '-Wall' '-Wextra' '-O1' @Extra @inc '-c' (Join-Path $Dir 'src/startup_phase.c') '-o' $phaseObj
+        $null = Invoke-ClangBuild $clang (@($target, '-std=c11', '-Wall', '-Wextra', '-O1') + @($Extra) + @($inc) + @('-c', (Join-Path $Dir 'src/startup_phase.c'), '-o', $phaseObj)) @($Dir)
         if ($LASTEXITCODE -ne 0) { return }
         $objs = New-Object System.Collections.Generic.List[string]
         $objs.Add($phaseObj)
@@ -82,9 +80,9 @@ try {
         )
         foreach ($src in $cxxSources) {
             $obj = Join-Path $Dir ([IO.Path]::GetFileNameWithoutExtension($src) + '.o')
-            & $clangxx $target '-std=gnu++23' '-Wall' '-Wextra' '-O1' '-DNOMINMAX' '-Wno-deprecated-declarations' `
-                '-Wno-missing-field-initializers' '-include' (Join-Path $Dir 'gpu/shim/dcp_win_compat.h') `
-                "-DSOS_SOURCE_DIR=$rootText" @Extra @inc '-c' $src '-o' $obj
+            $null = Invoke-ClangBuild $clangxx (@($target, '-std=gnu++23', '-Wall', '-Wextra', '-O1', '-DNOMINMAX', '-Wno-deprecated-declarations',
+                '-Wno-missing-field-initializers', '-include', (Join-Path $Dir 'gpu/shim/dcp_win_compat.h'),
+                "-DSOS_SOURCE_DIR=$rootText") + @($Extra) + @($inc) + @('-c', $src, '-o', $obj)) @($Dir)
             if ($LASTEXITCODE -ne 0) { return }
             $objs.Add($obj)
         }
@@ -101,8 +99,10 @@ try {
     $result = $run.Code
 
     $mutations = @(
+        @{ Name = 'the startup times cut in the middle of an entry'; File = 'src/startup_phase.c'; Old = 'if (size) out[used] = 0;'; New = '' },
+        @{ Name = 'the startup times not kept'; File = 'src/startup_phase.c'; Old = '    __atomic_store_n(&milestones[number - 1].ready, 1, __ATOMIC_RELEASE);'; New = '' },
         @{ Name = 'Vulkan device creation startup stage missing'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp'; Old = '    sos_startup_phase("Vulkan device creation");'; New = '' },
-        @{ Name = 'swapchain creation startup stage missing'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_swapchain.cpp'; Old = '      surface{(sos_startup_phase("swapchain creation"), CreateSurface(instance.GetInstance(), window))},'; New = '      surface{CreateSurface(instance.GetInstance(), window)},' },
+        @{ Name = 'swapchain creation startup stage missing'; File = 'gpu/shadps4/video_core/renderer_vulkan/vk_swapchain.cpp'; Old = '    sos_startup_phase("swapchain creation");'; New = '' },
         @{ Name = 'boot image load startup stage missing'; File = 'src/loader.c'; Old = '    sos_startup_phase("boot image load");'; New = '' },
         @{ Name = 'crash context omits current startup phase'; File = 'src/startup_phase.c'; Old = '    at = append(out, size, at, sos_startup_phase_current());'; New = '    at = append(out, size, at, "unknown");' }
     )
@@ -119,5 +119,5 @@ try {
     Write-Host "startup-diagnostics mutations: $detected of $($mutations.Count) detected"
     exit $result
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }

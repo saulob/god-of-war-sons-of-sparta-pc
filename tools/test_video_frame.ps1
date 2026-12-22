@@ -16,10 +16,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $ffmpeg 'include\libavutil\frame.h')
     exit 0
 }
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_video_frame_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'video_frame'
 
 try {
     $tc = Resolve-Toolchain 'auto'
@@ -39,7 +36,7 @@ try {
     $link = @('-L', (Join-Path $prefix 'lib'), '-lfmt')
 
     $exe = Join-Path $temp 'video_frame_tests.exe'
-    & $clang @flags @include $test $utils @support @link '-o' $exe
+    $null = Invoke-ClangBuild $clang (@($flags) + @($include) + @($test, $utils) + @($support) + @($link) + @('-o', $exe)) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the video frame test' }
     & $exe
     $result = $LASTEXITCODE
@@ -57,11 +54,11 @@ try {
         $null = Copy-ToWorkspace $work $header 'video_utils.h'
         Edit-WorkspaceText $copy $mutation.Old $mutation.New
         $mutatedExe = Join-Path $work 'video_frame_tests.exe'
-        $build = { & $clang @flags '-w' @include $test $copy @support @link '-o' $mutatedExe }
+        $build = { $null = Invoke-ClangBuild $clang (@($flags) + @('-w') + @($include) + @($test, $copy) + @($support) + @($link) + @('-o', $mutatedExe)) @($work) }
         if (Test-MutationDetected $mutation.Name $build $mutatedExe) { $detected++ } else { $result = 1 }
     }
     Write-Host "video frame mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

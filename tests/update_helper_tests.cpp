@@ -21,6 +21,9 @@
 #endif
 #include <windows.h>
 
+#include "update_test_folder.h"
+#include "updater/update_paths.h"
+
 namespace {
 
 int g_failures = 0;
@@ -35,19 +38,9 @@ int g_checks = 0;
     }                                                               \
   } while (0)
 
-class TempDir {
+class TempDir : public update_test::TestFolder {
  public:
-  TempDir() {
-    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-    path = std::filesystem::temp_directory_path() / ("SOS Update Test " + std::to_string(now));
-    std::error_code ec;
-    std::filesystem::create_directories(path, ec);
-  }
-  ~TempDir() {
-    std::error_code ec;
-    std::filesystem::remove_all(path, ec);
-  }
-  std::filesystem::path path;
+  TempDir() : TestFolder("SOS Update Test ") {}
 };
 
 class ScopedEnvironment {
@@ -208,20 +201,19 @@ bool IsSystemLibrary(std::string name) {
   return false;
 }
 
-}  // namespace
-
-int main(int argc, char** argv) {
-  std::setvbuf(stdout, nullptr, _IONBF, 0);
-  const std::filesystem::path updater =
-      argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::path(SOS_UPDATER_EXE);
+void TestHelperFlow(const std::filesystem::path& updater) {
   ScopedEnvironment environment;
   TempDir temp;
   const std::filesystem::path helper_dir = temp.path / "helper dir";
   const std::filesystem::path helper = helper_dir / "trg-updater.exe";
   const std::filesystem::path standalone = temp.path / "standalone dir";
   const std::filesystem::path install = temp.path / "install dir";
-  const std::filesystem::path staging = temp.path / "staging dir";
-  const std::filesystem::path backup = temp.path / "backup dir";
+  // Staging and backup live in a workspace of the program's own, as the launcher makes it: only those are cleaned up.
+  const std::filesystem::path owned = std::filesystem::temp_directory_path() /
+                                      (std::string(trg::update::kWorkspacePrefix) + "helper-test-" +
+                                       temp.path.filename().string().substr(16));
+  const std::filesystem::path staging = owned / "staging";
+  const std::filesystem::path backup = owned / "backup";
   const std::filesystem::path workspace = temp.path / "update workspace";
   const std::filesystem::path manifest = workspace / "manifest.txt";
   const std::filesystem::path job = workspace / "job.txt";
@@ -269,6 +261,7 @@ int main(int argc, char** argv) {
   std::filesystem::create_directories(workspace);
   std::filesystem::create_directories(install);
   std::filesystem::create_directories(staging);
+  WriteFile(owned / std::string(trg::update::kWorkspaceOwnerName), std::string(trg::update::kWorkspaceOwner));
   WriteFile(install / "app.exe", "DEVELOPMENT_BUILD");
   WriteFile(install / "user" / "sons_of_sparta.ini", "player settings");
   WriteFile(install / "game" / "eboot.bin", "game files");
@@ -339,7 +332,19 @@ int main(int argc, char** argv) {
   CHECK(!std::filesystem::exists(job));
   CHECK(!std::filesystem::exists(backup));
   CHECK(!std::filesystem::exists(staging));
+  CHECK(!std::filesystem::exists(install / std::string(trg::update::kInstallJournalName)));
+  std::filesystem::remove_all(owned, ec);
+  CHECK(!ec);
+}
 
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const std::filesystem::path updater =
+      argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::path(SOS_UPDATER_EXE);
+  update_test::RunScenario("helper flow", [&updater] { TestHelperFlow(updater); });
+  g_failures += update_test::FolderFailures();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

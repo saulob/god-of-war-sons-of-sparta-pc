@@ -27,6 +27,7 @@
 #include "shader_recompiler/resource.h"
 #include "video_core/multi_level_page_table.h"
 #include "video_core/texture_cache/blit_helper.h"
+#include "video_core/texture_cache/gc_pressure.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/sampler.h"
@@ -148,8 +149,10 @@ public:
     /// Retrieves the render target with specified properties
     [[nodiscard]] ImageView& FindRenderTarget(ImageId image_id, const ImageDesc& desc);
 
-    /// Retrieves the depth target with specified properties
-    [[nodiscard]] ImageView& FindDepthTarget(ImageId image_id, const ImageDesc& desc);
+    /// Retrieves the depth target with specified properties. `shared_view` gives draws that write
+    /// depth and draws that only test it the same view.
+    [[nodiscard]] ImageView& FindDepthTarget(ImageId image_id, const ImageDesc& desc,
+                                             bool shared_view = false);
 
     /// Links the stencil plane of a depth surface to its depth image.
     void AssociateStencil(ImageId depth_id, const ImageInfo& depth_info);
@@ -436,7 +439,10 @@ private:
     tsl::robin_map<u64, Sampler> samplers;
     std::unordered_set<ImageId> download_images;
     u64 total_used_memory = 0;
+    u64 free_block_memory = 0; ///< dcp: the part of total_used_memory new images can take
     u64 gc_evictions = 0, gc_downloads = 0; ///< dcp: pressure report
+    EvictedImages evicted_images;
+    u64 image_returned_tick = 0; ///< gc_tick when an evicted image was last needed again
     std::chrono::steady_clock::time_point gc_report_time{};
     u64 trigger_gc_memory = 0;
     u64 pressure_gc_memory = 0;

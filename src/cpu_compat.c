@@ -1,6 +1,8 @@
 #include "cpu_compat.h"
 
+#if defined(__x86_64__)
 #include <cpuid.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -323,13 +325,20 @@ static int build_stub(const uint8_t *site, const CpuCompatSite *s, unsigned kind
 
 /* The guest thread's registers and flags as the shared routine saved them (rax..r15 in encoding order, rsp as the
  * guest had it, rflags, then the routine's return address and the site's slot), and its 16 ymm registers. */
-__attribute__((sysv_abi)) static void emulate_site(uint64_t *frame, uint8_t (*ymm)[32]) {
+#if defined(__x86_64__) || defined(_M_X64)
+__attribute__((sysv_abi))
+#endif
+static void emulate_site(uint64_t *frame, uint8_t (*ymm)[32]) {
     const unsigned index = (unsigned)frame[18];
     const Emulated *e = index < EMULATED_MAX ? &emulated[index] : NULL;
     size_t length = 0;
     if (e) {
         length = isa_emulate(e->bytes, e->rip, frame, &frame[16], NULL);
+#if defined(__x86_64__) || defined(_M_X64)
         if (!length) length = isa_emulate_f16c(e->bytes, e->rip, frame, ymm, __builtin_ia32_stmxcsr());
+#else
+        (void)ymm;
+#endif
     }
     if (!length) {
         fprintf(stderr, "CPU compatibility: instruction at %#llx not carried out\n", e ? (unsigned long long)e->rip : 0ull);
@@ -486,6 +495,11 @@ int cpu_compat_processor_usable(IsaHostFeatures host, char *cause, size_t cause_
 enum { ESSENTIAL = CPU_COMPAT_LZCNT | CPU_COMPAT_TZCNT | CPU_COMPAT_F16C };
 
 CpuCompatPlan cpu_compat_plan(CpuCompatScope scope, const char *name, IsaHostFeatures host, unsigned forced) {
+#if !defined(__x86_64__) && !defined(_M_X64)
+    /* FEX translates every instruction its CPUID reports; the native stubs and emulate_site are x86-64 only. */
+    host = (IsaHostFeatures){~0u, ~0u, ~0u};
+    forced = 0;
+#endif
     CpuCompatPlan plan = {cpu_compat_needed(host) | forced, 0, 0, forced, NULL, 0};
     if (!plan.kinds) return plan;
     plan.table = named(name);

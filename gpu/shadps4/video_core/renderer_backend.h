@@ -83,6 +83,11 @@ public:
     virtual void Finish() = 0;
     virtual void OnSubmit() = 0;
 
+    /// Own work of the GPU command thread while the game submits nothing; false when none is left.
+    virtual bool PumpIdle() {
+        return false;
+    }
+
     /// The draw preparation workers; null when a renderer has none.
     virtual Vulkan::DrawPreparation* DrawPreparationOrNull() = 0;
 };
@@ -109,6 +114,9 @@ public:
     virtual void RetireFrame(PresentFrame* frame) = 0;
 
     virtual void ReportCompilerStats() = 0;
+
+    /// Lets go of a window surface the Android activity replaced or destroyed. Swap thread only.
+    virtual void ReleaseReplacedSurface() {}
 };
 
 /// Creates the renderer DcpRenderer::Active() names.

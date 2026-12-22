@@ -3,6 +3,19 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if !defined(__x86_64__) && !defined(_M_X64)
+/* The guest CPUID bits that cpuid.h names on x86-64 hosts. */
+#define bit_SSE4a (1u << 6)
+#define bit_LZCNT (1u << 5)
+#define bit_MOVBE (1u << 22)
+#define bit_POPCNT (1u << 23)
+#define bit_AVX (1u << 28)
+#define bit_F16C (1u << 29)
+#define bit_OSXSAVE (1u << 27)
+#define bit_CMPXCHG16B (1u << 13)
+#define bit_BMI (1u << 3)
+#endif
+
 /* gpr uses x86 register numbering (rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8-r15). Executes the MOVBE at
  * code (15 readable bytes), whose address is rip, and returns its length; 0 leaves gpr and memory untouched. */
 size_t isa_emulate_movbe(const uint8_t *code, uint64_t rip, uint64_t gpr[16]);

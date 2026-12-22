@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Mirrors a Windows working tree into ~/.cache/god-of-war-sons-of-sparta-pc-build inside Ubuntu 20.04 WSL,
+# Mirrors a Windows working tree into $SOS_WSL_MIRROR, else $UB_WORK (UbuntuBuild), else ~/.cache/god-of-war-sons-of-sparta-pc-build,
 # runs tools/build.sh --release --test and tools/package-linux.sh, and copies dist/ artifacts back
 # (SonsOfSpartaPC-v<version>-x86_64.AppImage + .sha256; Windows counterpart is SonsOfSpartaPC-v<version>-windows-x64.zip).
 set -euo pipefail
+[[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project gow --config release -- bash "$0" "$@"
 src_repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
-mirror="${SOS_WSL_MIRROR:-$HOME/.cache/god-of-war-sons-of-sparta-pc-build}"
+mirror="${SOS_WSL_MIRROR:-${UB_WORK:-$HOME/.cache/god-of-war-sons-of-sparta-pc-build}}"
 
 command -v rsync >/dev/null || { echo "ERROR: rsync is required" >&2; exit 1; }
 

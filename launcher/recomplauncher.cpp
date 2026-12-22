@@ -161,7 +161,13 @@ int ExitFor(InstallStatus status) {
 
 } // namespace
 
-bool RecompLauncherManaged() { return Environment("RECOMPLAUNCHER") == "1"; }
+bool RecompLauncherManaged() {
+#ifdef __ANDROID__
+    return false; // the APK runs the game itself, never under RecompLauncher
+#else
+    return Environment("RECOMPLAUNCHER") == "1";
+#endif
+}
 
 RecompData ValidateRecompData(const fs::path& data, const fs::path& executable_dir) {
     const auto invalid = [](const char* reason) {

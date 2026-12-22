@@ -9,10 +9,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_exit_game_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'exit_game'
 
 $tc = Resolve-Toolchain 'auto'
 $env:PATH = "$($tc.Bin);$env:PATH"
@@ -31,7 +28,7 @@ function Build-Objects([string]$Folder, [hashtable]$Replace) {
         $name = [IO.Path]::GetFileName($source)
         if ($Replace.ContainsKey($name)) { $source = $Replace[$name] }
         $object = Join-Path $Folder ([IO.Path]::GetFileNameWithoutExtension($source) + '_' + [IO.Path]::GetFileNameWithoutExtension($name) + '.o')
-        & (Join-Path $tc.Bin 'clang.exe') '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-Werror' '-O1' '-D_WIN32_WINNT=0x0A00' '-I' $src '-I' $launcher '-c' $source '-o' $object
+        $null = Invoke-ClangBuild (Join-Path $tc.Bin 'clang.exe') @('--target=x86_64-w64-mingw32', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', '-D_WIN32_WINNT=0x0A00', '-I', $src, '-I', $launcher, '-c', $source, '-o', $object) @($Folder)
         if ($LASTEXITCODE -ne 0) { throw "could not compile $source" }
         $objects += $object
     }
@@ -39,8 +36,8 @@ function Build-Objects([string]$Folder, [hashtable]$Replace) {
 }
 
 function Build-Test([string]$Folder, [string[]]$Objects, [string]$Exe) {
-    & (Join-Path $tc.Bin 'clang++.exe') '--target=x86_64-w64-mingw32' '-std=c++20' '-Wall' '-Wextra' '-Werror' '-O1' (Get-StringDefine 'SOS_SOURCE_DIR' $rootText) '-I' $src '-I' $launcher `
-        (Join-Path $root 'tests\exit_game_tests.cpp') @Objects '-L' (Join-Path (Split-Path $tc.Bin) 'lib') '-lZydis' '-lZycore' '-o' $Exe
+    $null = Invoke-ClangBuild (Join-Path $tc.Bin 'clang++.exe') (@('--target=x86_64-w64-mingw32', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-O1', (Get-StringDefine 'SOS_SOURCE_DIR' $rootText), '-I', $src, '-I', $launcher,
+        (Join-Path $root 'tests\exit_game_tests.cpp')) + @($Objects) + @('-L', (Join-Path (Split-Path $tc.Bin) 'lib'), '-lZydis', '-lZycore', '-o', $Exe)) @($Folder)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile exit_game_tests.cpp' }
 }
 
@@ -65,8 +62,11 @@ try {
 
     $sharedObjs = @($baseObjects | Where-Object { [IO.Path]::GetFileName($_) -notlike '*sos_exit_game*' })
     $mutations = @(
-        @{ Old = '    if (!atomic_exchange(&g_exit.installed_logged, 1)) puts("Exit Game: title menu installed");
-    return 1;'; New = '    return 0;'; What = 'row count stays 5 (toggle hook stops keeping QuitButton active)'; Real = $false }
+        @{ Old = '        if (g_title_handler) g_title_handler();'; New = ''; What = 'the built title menu not reported'; Real = $false }
+        @{ Old = '        if (g_title_handler) g_title_handler();
+    }
+    return 1;'; New = '    }
+    return 0;'; What = 'row count stays 5 (toggle hook stops keeping QuitButton active)'; Real = $false }
         @{ Old = 'SOS_EXIT_GAME_SYSV int sos_exit_game_on_confirm(void *anim_event) {
     if (!g_exit.armed) return 0;
     title_animation_event(anim_event);
@@ -111,7 +111,7 @@ const SosExitGameLanguage'; What = 'unknown build accepts patch'; Real = $false 
         $mutObj = Join-Path $folder 'sos_exit_game.o'
         $mutExe = Join-Path $folder 'test.exe'
         $compile = {
-            & (Join-Path $tc.Bin 'clang.exe') '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-Werror' '-O1' '-D_WIN32_WINNT=0x0A00' '-I' $src '-I' $launcher '-c' $workspace '-o' $mutObj
+            $null = Invoke-ClangBuild (Join-Path $tc.Bin 'clang.exe') @('--target=x86_64-w64-mingw32', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', '-D_WIN32_WINNT=0x0A00', '-I', $src, '-I', $launcher, '-c', $workspace, '-o', $mutObj) @($folder)
             if ($LASTEXITCODE -ne 0) { throw "compile failed" }
             Build-Test $folder (@($mutObj) + $sharedObjs) $mutExe
             $global:LASTEXITCODE = 0
@@ -126,6 +126,6 @@ const SosExitGameLanguage'; What = 'unknown build accepts patch'; Real = $false 
     }
     Write-Host "Exit Game C mutations: $detected of $($mutations.Count) rejected (CUSA57767 1.00 and CUSA57767 1.01)"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

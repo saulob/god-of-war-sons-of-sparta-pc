@@ -92,6 +92,14 @@ std::string UserFolder() { return {}; }
 } // namespace DcpSettings
 
 namespace {
+std::vector<std::string> host_encoders = {"libx264"};
+} // namespace
+
+namespace DcpStreamCodec {
+std::vector<std::string> EncoderCandidates() { return host_encoders; }
+} // namespace DcpStreamCodec
+
+namespace {
 std::deque<TrophyRuntimeNotice> raw_notices;
 int chimes;
 float last_gain = -1.0f;
@@ -366,6 +374,13 @@ void PickerTests() {
     Frames(2);
     Check(Tap(SDL_SCANCODE_DOWN, SDLK_DOWN) && online_rows.selected() == 1, "keyboard Down selects the second friend");
     Check(Tap(SDL_SCANCODE_UP, SDLK_UP) && online_rows.selected() == 0, "keyboard Up selects the first friend");
+    host_encoders.clear();
+    Check(Press(Key(SDL_SCANCODE_RETURN, SDLK_RETURN)) && (Frame(), invite_presses == 0) && online_inviting.empty() &&
+              online_error.find("cannot host") != std::string::npos && online_open,
+          "a build without a video encoder (Android) does not invite and says it can only join");
+    Press(Key(SDL_SCANCODE_RETURN, SDLK_RETURN, false));
+    host_encoders = {"libx264"};
+    online_error.clear();
     Check(Press(Key(SDL_SCANCODE_RETURN, SDLK_RETURN)), "Enter is consumed by the picker");
     Frame();
     Check(invite_presses == 1 && invited_friend == "AAAA-0001" && online_inviting == "AAAA-0001",

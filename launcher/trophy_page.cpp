@@ -288,7 +288,7 @@ void TrophyPage::DrawModals(trg::Ui& ui) {
         ImGui::CloseCurrentPopup();
     };
     const ImVec2 button(150 * scale, 0);
-    const bool escape = LauncherEscape().Take();
+    const bool escape = trg::TouchDismissed() || LauncherEscape().Take();
     ImGui::PushFont(ui.fonts().semibold, 0.0f);
     switch (shown) {
     case Modal::kEnter: ImGui::TextUnformatted(Tr("Enter Trophy Key")); break;

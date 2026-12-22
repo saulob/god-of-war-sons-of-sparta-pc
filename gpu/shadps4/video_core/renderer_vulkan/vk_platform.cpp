@@ -14,6 +14,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -26,6 +27,9 @@
 #include "core/emulator_settings.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#ifdef __ANDROID__
+#include "vulkan_driver.h"
+#endif
 
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -35,6 +39,30 @@ namespace Vulkan {
 
 static const char* const VALIDATION_LAYER_NAME = "VK_LAYER_KHRONOS_validation";
 static const char* const CRASH_DIAGNOSTIC_LAYER_NAME = "VK_LAYER_LUNARG_crash_diagnostic";
+static std::atomic<bool> g_debug_utils_enabled{false};
+
+bool IsDebugUtilsEnabled() noexcept {
+    return g_debug_utils_enabled.load(std::memory_order_acquire);
+}
+
+void SetDebugUtilsEnabled(bool enabled) noexcept {
+    g_debug_utils_enabled.store(enabled, std::memory_order_release);
+}
+
+void ClearDebugUtilsDispatch() noexcept {
+    auto& d = VULKAN_HPP_DEFAULT_DISPATCHER;
+    d.vkCreateDebugUtilsMessengerEXT = nullptr;
+    d.vkDestroyDebugUtilsMessengerEXT = nullptr;
+    d.vkSubmitDebugUtilsMessageEXT = nullptr;
+    d.vkSetDebugUtilsObjectNameEXT = nullptr;
+    d.vkSetDebugUtilsObjectTagEXT = nullptr;
+    d.vkQueueBeginDebugUtilsLabelEXT = nullptr;
+    d.vkQueueEndDebugUtilsLabelEXT = nullptr;
+    d.vkQueueInsertDebugUtilsLabelEXT = nullptr;
+    d.vkCmdBeginDebugUtilsLabelEXT = nullptr;
+    d.vkCmdEndDebugUtilsLabelEXT = nullptr;
+    d.vkCmdInsertDebugUtilsLabelEXT = nullptr;
+}
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsCallback(
     vk::DebugUtilsMessageSeverityFlagBitsEXT severity, vk::DebugUtilsMessageTypeFlagsEXT type,
@@ -65,8 +93,12 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL DebugUtilsCallback(
 
 // dcp: the SDL video driver the window came from, for surface diagnostics.
 static const char* SdlVideoDriverName() {
+#ifdef __ANDROID__
+    return "android";
+#else
     const char* driver = SDL_GetCurrentVideoDriver();
     return driver ? driver : "none";
+#endif
 }
 
 // dcp: whether the Vulkan loader offers an instance extension (enabled or not).
@@ -97,7 +129,20 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::WindowSDL& e
     const auto& window_info = emu_window.GetWindowInfo();
     vk::SurfaceKHR surface{};
 
-#if defined(VK_USE_PLATFORM_WIN32_KHR)
+#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+    if (window_info.type == Frontend::WindowSystemType::Android) {
+        if (!window_info.render_surface) {
+            return surface; // the activity has no surface now; vkCreateAndroidSurfaceKHR would dereference it
+        }
+        const vk::AndroidSurfaceCreateInfoKHR android_ci = {
+            .window = static_cast<ANativeWindow*>(window_info.render_surface),
+        };
+        if (instance.createAndroidSurfaceKHR(&android_ci, nullptr, &surface) != vk::Result::eSuccess) {
+            LOG_CRITICAL(Render_Vulkan, "Failed to initialize Android surface");
+            UNREACHABLE();
+        }
+    }
+#elif defined(VK_USE_PLATFORM_WIN32_KHR)
     if (window_info.type == Frontend::WindowSystemType::Windows) {
         if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateWin32SurfaceKHR) {
             ReportMissingSurfaceExtension(VK_KHR_WIN32_SURFACE_EXTENSION_NAME, "");
@@ -231,7 +276,11 @@ std::vector<const char*> GetInstanceExtensions(Frontend::WindowSystemType window
     switch (window_type) {
     case Frontend::WindowSystemType::Headless:
         break;
-#if defined(VK_USE_PLATFORM_WIN32_KHR)
+#if defined(VK_USE_PLATFORM_ANDROID_KHR)
+    case Frontend::WindowSystemType::Android:
+        extensions.push_back(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+        break;
+#elif defined(VK_USE_PLATFORM_WIN32_KHR)
     case Frontend::WindowSystemType::Windows:
         extensions.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
         break;
@@ -283,9 +332,20 @@ std::vector<const char*> GetInstanceExtensions(Frontend::WindowSystemType window
 
 std::vector<const char*> GetInstanceLayers(bool enable_validation, bool enable_crash_diagnostic) {
     const auto [properties_result, properties] = vk::enumerateInstanceLayerProperties();
-    if (properties_result != vk::Result::eSuccess || properties.empty()) {
+    if (properties_result != vk::Result::eSuccess) {
         LOG_ERROR(Render_Vulkan, "Failed to query layer properties: {}",
                   vk::to_string(properties_result));
+        return {};
+    }
+    if (properties.empty()) {
+        if (enable_validation) {
+            LOG_WARNING(Render_Vulkan, "Requested layer {} is not available (0 layers installed)",
+                        VALIDATION_LAYER_NAME);
+        }
+        if (enable_crash_diagnostic) {
+            LOG_WARNING(Render_Vulkan, "Requested layer {} is not available (0 layers installed)",
+                        CRASH_DIAGNOSTIC_LAYER_NAME);
+        }
         return {};
     }
 
@@ -328,7 +388,7 @@ static void LogAvailableLayers() {
 }
 
 vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool enable_validation,
-                                  bool enable_crash_diagnostic) {
+                                  bool enable_crash_diagnostic, u32 api_version) {
     LOG_INFO(Render_Vulkan, "Creating vulkan instance");
 
 #if defined(__APPLE__)
@@ -343,9 +403,18 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     setenv("VK_DRIVER_FILES", icd_path.c_str(), true);
 #endif
 
+#ifdef __ANDROID__
+    // One driver per process (system or bundled): VMA and every dispatch table take its pointers from here.
+    char driver_error[512] = "";
+    const auto driver_gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        dcp_vulkan_driver_gipa(driver_error, sizeof(driver_error)));
+    ASSERT_MSG(driver_gipa, "Vulkan driver: {}", driver_error);
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(driver_gipa);
+#else
     static vk::detail::DynamicLoader dl;
     VULKAN_HPP_DEFAULT_DISPATCHER.init(
         dl.getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr"));
+#endif
 
     const auto [available_version_result, available_version] =
         VULKAN_HPP_DEFAULT_DISPATCHER.vkEnumerateInstanceVersion
@@ -353,10 +422,11 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
             : vk::ResultValue(vk::Result::eSuccess, VK_API_VERSION_1_0);
     ASSERT_MSG(available_version_result == vk::Result::eSuccess,
                "Failed to query Vulkan API version: {}", vk::to_string(available_version_result));
-    ASSERT_MSG(available_version >= TargetVulkanApiVersion,
+    ASSERT_MSG(available_version >= MinimumVulkanApiVersion,
                "Vulkan {}.{} is required, but only {}.{} is supported by instance!",
-               VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion),
+               VK_VERSION_MAJOR(MinimumVulkanApiVersion), VK_VERSION_MINOR(MinimumVulkanApiVersion),
                VK_VERSION_MAJOR(available_version), VK_VERSION_MINOR(available_version));
+    const u32 requested_version = api_version ? std::min(api_version, available_version) : available_version;
 
     const auto layers = GetInstanceLayers(enable_validation, enable_crash_diagnostic);
     auto extensions = GetLayerExtensions(GetInstanceExtensions(window_type, true), layers);
@@ -366,7 +436,7 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
         .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
         .pEngineName = "shadPS4 Vulkan",
         .engineVersion = VK_MAKE_VERSION(1, 0, 0),
-        .apiVersion = available_version,
+        .apiVersion = requested_version,
     };
 
     const std::string extensions_string = fmt::format("{}", fmt::join(extensions, ", "));
@@ -376,9 +446,10 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     // dcp: the game's instance only; the launcher's device list is headless.
     if (window_type != Frontend::WindowSystemType::Headless) {
         LogAvailableLayers();
-        std::printf("GPU: Vulkan instance %u.%u.%u, layers requested: %s, extensions: %s\n",
+        std::printf("GPU: Vulkan loader %u.%u.%u, instance %u.%u, layers requested: %s, extensions: %s\n",
                     VK_API_VERSION_MAJOR(available_version), VK_API_VERSION_MINOR(available_version),
-                    VK_API_VERSION_PATCH(available_version),
+                    VK_API_VERSION_PATCH(available_version), VK_API_VERSION_MAJOR(requested_version),
+                    VK_API_VERSION_MINOR(requested_version),
                     layers.empty() ? "none" : layers_string.c_str(), extensions_string.c_str());
     }
 
@@ -498,7 +569,16 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
     ASSERT_MSG(instance_result == vk::Result::eSuccess, "Failed to create instance: {}",
                vk::to_string(instance_result));
 
+    const bool has_debug_utils =
+        std::ranges::any_of(extensions, [](const char* ext) {
+            return std::strcmp(ext, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
+        });
+    SetDebugUtilsEnabled(has_debug_utils);
+
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*instance);
+    if (!has_debug_utils) {
+        ClearDebugUtilsDispatch();
+    }
 
     // Vulkan-Hpp's header-only dispatcher only fills the VK_USE_PLATFORM_* surface entry points when
     // those macros are defined in the translation unit that provides DispatchLoaderDynamic::init.
@@ -534,8 +614,8 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
 }
 
 // dcp: init(Instance) must run in this file, the only one that defines VK_USE_PLATFORM_*.
-vk::ResultValue<vk::UniqueInstance> CreateProbeInstance() {
-    const vk::ApplicationInfo application{.apiVersion = TargetVulkanApiVersion};
+vk::ResultValue<vk::UniqueInstance> CreateProbeInstance(u32 api_version) {
+    const vk::ApplicationInfo application{.apiVersion = api_version};
     auto created = vk::createInstanceUnique({.pApplicationInfo = &application});
     if (created.result == vk::Result::eSuccess) {
         VULKAN_HPP_DEFAULT_DISPATCHER.init(*created.value);

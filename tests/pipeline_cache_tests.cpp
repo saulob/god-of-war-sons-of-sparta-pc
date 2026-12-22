@@ -6,6 +6,7 @@
 // failure modes. Plus source contracts of the wiring (cache_storage.cpp, vk_pipeline_*.cpp, dcpgpu, loader.c).
 // Every file it writes is in a scratch folder under the system temp folder: never the user's cache or the game.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -23,10 +24,15 @@
 #include <unordered_map>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 #include "common/serdes.h"
 #include "video_core/cache_files.h"
 #include "video_core/cache_request_queue.h"
 #include "video_core/pipeline_cache_policy.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_route.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
 
 #define SOS_STRING_(x) #x
@@ -55,13 +61,21 @@ constexpr const char* Serial = "CUSA57767";
 constexpr const char* V100 = "1.00";
 constexpr const char* V101 = "1.01";
 
+#ifdef _WIN32
+unsigned long ProcessId() { return GetCurrentProcessId(); }
+bool IsLink(const fs::path& path) { return (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0; }
+#else
+unsigned long ProcessId() { return static_cast<unsigned long>(getpid()); }
+bool IsLink(const fs::path& path) { return fs::is_symlink(fs::symlink_status(path)); }
+#endif
+
 /// A scratch folder of this process under the system temp folder, removed afterwards.
 struct TempDir {
     fs::path path;
     explicit TempDir(const char* name) {
         static std::atomic<int> sequence{0};
         path = fs::canonical(fs::temp_directory_path()) /
-               ("sos-pipeline-cache-" + std::to_string(GetCurrentProcessId()) + "-" +
+               ("sos-pipeline-cache-" + std::to_string(ProcessId()) + "-" +
                 std::to_string(sequence++) + "-" + name);
         if (!fs::create_directory(path)) {
             throw std::runtime_error("cache test directory already exists: " + path.string());
@@ -72,7 +86,7 @@ struct TempDir {
             throw std::runtime_error("unexpected cache test directory: " + path.string());
         }
         for (const auto& entry : fs::recursive_directory_iterator(path)) {
-            if ((GetFileAttributesW(entry.path().c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+            if (IsLink(entry.path()) ||
                 entry.path().filename() == ".git" || entry.path().filename() == ".claude") {
                 throw std::runtime_error("unexpected cache test entry: " + entry.path().string());
             }
@@ -619,6 +633,14 @@ void TestEachBuildHasItsOwnFolderAndIdentity() {
         CHECK(CheckStore(EncodeStoreIdentity(a), CurrentStoreIdentity(Serial, V100, changed)) ==
               StoreVerdict::Incompatible);
     }
+    // Android: Qualcomm's driver (8) and Turnip (18), or Arm's (9) and PanVK (20), share one GPU's vendor and device ids.
+    for (const auto& [vendor, system, mesa] :
+         {std::array<std::uint32_t, 3>{0x5143, 8, 18}, std::array<std::uint32_t, 3>{0x13b5, 9, 20}}) {
+        const auto stock = CurrentStoreIdentity(Serial, V101, StoreFormat{vendor, 0x43050a01, system, 9, 8, 6});
+        const auto bundled = CurrentStoreIdentity(Serial, V101, StoreFormat{vendor, 0x43050a01, mesa, 9, 8, 6});
+        CHECK(CheckStore(EncodeStoreIdentity(stock), bundled) == StoreVerdict::Incompatible);
+        CHECK(CheckStore(EncodeStoreIdentity(bundled), stock) == StoreVerdict::Incompatible);
+    }
     // What the store does: the record is sealed on disk and unsealed on load.
     auto on_disk = Sealed(EncodeStoreIdentity(b));
     CHECK(Unseal(on_disk) && CheckStore(on_disk, b) == StoreVerdict::Reuse);
@@ -799,6 +821,17 @@ void TestWarmupFailureOnlySkipsThatEntry() {
     }
     CHECK(first.Overlapped() && OnWarmupBuildFailure(first.Overlapped()).record_serial);
     CHECK(gate.EnableSerial() && !gate.EnableSerial() && gate.Serial());
+
+    // One bounded line per failure for the bug report, whatever the driver text holds.
+    CHECK(FailureLine(1, FailureAction::RetryWithWarmUpPaused, "pipeline 0x1 (vs): failed: ErrorUnknown") ==
+          "Pipeline creation: failure 1 (game, retried with the warm-up paused): pipeline 0x1 (vs): failed: "
+          "ErrorUnknown");
+    CHECK(FailureLine(2, FailureAction::DropCachedEntry, "x").starts_with(
+        "Pipeline creation: failure 2 (warm-up, left to the game): "));
+    CHECK(FailureLine(3, FailureAction::Fatal, "a\nb\rc").ends_with("(game, fatal): a b c"));
+    CHECK(FailureLine(kMaxFailureLines, FailureAction::Fatal, std::string(4096, 'x')).size() < 400);
+    CHECK(FailureLine(kMaxFailureLines + 1, FailureAction::Fatal, "x").empty());
+    CHECK(FailureLine(0, FailureAction::Fatal, "x").empty());
 }
 
 struct Fatal {};
@@ -1057,7 +1090,7 @@ void TestStorageWiring() {
           Has(storage, "queue->Failed()"));
     CHECK(Has(storage, "throw std::runtime_error{\"cache write failed\"};"));
     // One folder per build, named from the version the GPU side was given.
-    CHECK(Has(storage, "CacheFolderName(serial, game_info.AppVer(),"));
+    CHECK(Has(storage, "CacheFolderName(game_info.GameSerial(), game_info.AppVer(),"));
     // The emulated Intel Gen9 profile has a store of its own and never takes over the legacy one.
     CHECK(Has(storage, "EmulatesIntelGen9(std::getenv(\"SOS_EMULATE_GPU\"))") &&
           Has(storage, "emulated ? \"intel-gen9\" : \"\""));
@@ -1100,6 +1133,14 @@ void TestPipelineWiring() {
     CHECK(Count(serialization, "PipelineCachePolicy::OnWarmupBuildFailure(") == 3);
     CHECK(Has(serialization, "OnWarmupBuildFailure(slot.Overlapped())"));
     CHECK(Count(serialization, "DropCachedPipeline(") >= 4);
+
+    // Only the vertex stage carries the fetch shader: neither the blocking nor the background load lets a later stage
+    // erase it, and a stored pipeline starts from an empty selection.
+    CHECK(Has(serialization, "if (spec.fetch_shader_data) {\n        fetch_shader_data = spec.fetch_shader_data;"));
+    CHECK(!Has(serialization, "    fetch_shader_data = spec.fetch_shader_data;\n    return true;"));
+    CHECK(Has(serialization, "if (stage.fetch) {\n                    fetch = stage.fetch;"));
+    CHECK(Before(serialization, "sel.fetch_shader.reset();", "sel.graphics_key.Deserialize(ar);"));
+    CHECK(Has(serialization, "sel.infos.fill(nullptr);") && Has(serialization, "sel.modules.fill(nullptr);"));
     CHECK(Has(serialization, "build_gate.WaitForParallelBuilds(WarmupPauseLimit)"));
     CHECK(Has(serialization, "std::getenv(\"SOS_PIPELINE_ON_DEMAND\")"));
     CHECK(Before(serialization, "bool PipelineCache::StartBackgroundWarmUp() {",
@@ -1118,6 +1159,81 @@ void TestPipelineWiring() {
     CHECK(Count(compute, "throw PipelineCreationFailed") == 1);
     CHECK(!Has(compute, "Failed to create compute pipeline: {}"));
     CHECK(Has(graphics, "Storage::PipelineBinaryDirectory()"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Vertex input route: chosen by the device, kept apart in the cache, checked before a pipeline is reused
+
+void TestVertexInputRouteChoice() {
+    namespace Route = Vulkan::VertexInputRoute;
+    const Route::Device x2{.windows = true, .vendor_id = Route::kQualcommVendorId,
+                           .driver_id = Route::kQualcommProprietaryDriverId, .name = "Qualcomm(R) Adreno(TM) X2-45 GPU"};
+    CHECK(Route::Choose(x2, "").fixed);
+    CHECK(!Route::Choose(x2, "dynamic").fixed && Route::Choose(Route::Device{}, "static").fixed);
+    // Other Adreno models, other drivers (Turnip on Android, Mesa), other hosts and other vendors keep the extension.
+    for (const Route::Device& device :
+         {Route::Device{true, Route::kQualcommVendorId, Route::kQualcommProprietaryDriverId, "Adreno X1-85"},
+          Route::Device{true, Route::kQualcommVendorId, Route::kQualcommProprietaryDriverId, "Adreno X2-450"},
+          Route::Device{false, Route::kQualcommVendorId, Route::kQualcommProprietaryDriverId, "Adreno X2-45"},
+          Route::Device{true, Route::kQualcommVendorId, 18u, "Turnip Adreno X2-45"},
+          Route::Device{false, Route::kQualcommVendorId, 18u, "Turnip Adreno (TM) 830"},
+          Route::Device{true, 0x10de, 4u, "NVIDIA GeForce RTX 4090"}, Route::Device{true, 0x8086, 22u, "Intel(R) Arc(TM)"},
+          Route::Device{true, 0x1002, 1u, "AMD Radeon RX 7900 XTX"}}) {
+        CHECK(!Route::Choose(device, "").fixed);
+        CHECK(std::string(Route::CacheSuffix(Route::Choose(device, ""))).empty());
+    }
+    CHECK(std::string(Route::CacheSuffix(Route::Choose(x2, ""))) == Route::kCacheSuffix);
+    CHECK(Route::Choose(x2, "nonsense").fixed && !Route::IsKnownRequest("nonsense") && Route::IsKnownRequest(""));
+
+    // A request never stands in for a missing extension; without extended dynamic state the strides are fixed too.
+    CHECK(Route::Resolve({}, true, true) == Route::Mode::Dynamic);
+    CHECK(Route::Resolve({}, false, true) == Route::Mode::DynamicStrides);
+    CHECK(Route::Resolve({}, false, false) == Route::Mode::Fixed);
+    CHECK(Route::Resolve({true, "x"}, true, true) == Route::Mode::Fixed);
+
+    const std::string line = Route::Describe(Route::Choose(x2, ""), Route::Mode::Fixed, "", {0x5143, 0x44050001, 8, 1});
+    CHECK(Has(line, "GPU: vertex input static (Qualcomm Adreno X2-45 Windows driver)"));
+    CHECK(Has(Route::Describe({}, Route::Mode::DynamicStrides, "", {}), "VK_EXT_vertex_input_dynamic_state unavailable"));
+    CHECK(Has(Route::Describe({}, Route::Mode::Dynamic, "fast", {}), "unknown SOS_VERTEX_INPUT value ignored"));
+}
+
+void TestVertexInputWiring() {
+    const auto route = Source("gpu/shadps4/video_core/renderer_vulkan/vk_vertex_input_state.cpp");
+    const auto instance = Source("gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp");
+    const auto cache = Source("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp");
+    const auto serialization = Source("gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp");
+    const auto graphics = Source("gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp");
+    const auto rasterizer = Source("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp");
+    const auto fetch = Source("gpu/shadps4/shader_recompiler/frontend/fetch_shader.h");
+
+    // The route is chosen before the cache namespace and the device, and the fixed route keeps its own caches.
+    CHECK(Before(instance, "vertex_input_choice = VertexInputRoute::Choose(", "Storage::DataBase::SetNamespace("));
+    CHECK(Has(instance, "DriverCacheSuffix() +\n                                    VertexInputRoute::CacheSuffix(vertex_input_choice)"));
+    CHECK(Has(instance, "!vertex_input_choice.fixed && reported.vertex_input_dynamic.vertexInputDynamicState"));
+    CHECK(Before(instance, "if (!CreateDevice()) {", "LogVertexInput();"));
+
+    // A worker never asserts on a V# the guest is still writing, and its key is checked again before the reuse.
+    CHECK(Has(cache, "VertexInputRoute::WriteKey(*sel.fetch_shader, *vs_info, instance.GetVertexInputMode(),"));
+    CHECK(Has(cache, "sel.worker != nullptr, profile.unpack_packed_float_vertex_input, key)"));
+    CHECK(Has(route, "if (worker && buffer.GetDataFmt() != AmdGpu::DataFormat::FormatInvalid &&"));
+    CHECK(Before(cache, "const auto it = graphics_pipelines.find(prepared.key);", "if (fetch && !VertexInputRoute::MatchesKey("));
+    // The packed float conversion of GPUs without B10G11R11 vertex input stays in the key and in the check.
+    CHECK(Count(route, "LiverpoolToVK::VertexInputFormat(") == 2);
+
+    // A new pipeline is described from its key, and a stored one only loads when its descriptions fit its key.
+    CHECK(Has(graphics, "VertexInputRoute::DescribeFixedInputs(fetch_shader, *infos[u32(Shader::SwStage::Vertex)]"));
+    CHECK(Has(graphics, "VertexInputRoute::PipelineDynamicState(vertex_input_mode, !sdata.vertex_bindings.empty())"));
+    CHECK(Before(serialization, "if (!VertexInputRoute::StoredInputsFit(sel.fetch_shader,",
+                 "sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, true);"));
+    CHECK(Before(serialization, "VertexInputRoute::StoredInputsFit(vertex->fetch,", "warm.read.Push(std::move(entry));"));
+    CHECK(Has(serialization, "divisors.size() > MaxVertexBufferCount) {\n        throw Serialization::CorruptData{};"));
+
+    // Draws bind by the same mode; an instance rate of 0 without the divisor extension keeps stride 0.
+    CHECK(Has(rasterizer, "if (mode == VertexInputRoute::Mode::Dynamic) {"));
+    CHECK(Has(rasterizer, "VertexInputRoute::BindStreams(cmdbuf, mode, {buffers, offsets, sizes, strides});"));
+    CHECK(Has(rasterizer, "VertexInputRoute::StreamStride(bindings[host_strides.size()],"));
+    // Equal fetch shaders compare every field, the offset and the format overrides included.
+    CHECK(Has(fetch, "bool operator==(const VertexAttribute&) const = default;"));
 }
 
 void TestVersionReachesTheGpuSide() {
@@ -1167,6 +1283,8 @@ int main() {
     TestWarmupInboxAndPublishFirst();
     TestStorageWiring();
     TestPipelineWiring();
+    TestVertexInputRouteChoice();
+    TestVertexInputWiring();
     TestVersionReachesTheGpuSide();
     std::printf("pipeline cache tests: %d checks, %d failures\n", g_checks.load(), g_failures.load());
     return g_failures.load() == 0 ? 0 : 1;

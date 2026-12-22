@@ -21,7 +21,22 @@ function Invoke-LeaderboardWorkerTests([string[]]$Files) {
     }
 }
 
+# The store's C entry points run inside the game's saves: none may let an exception through, and a container fingerprint
+# reads each file with one allocation of its size.
+function Test-SaveIntegrityBoundary {
+    $source = [IO.File]::ReadAllText((Join-Path $root 'launcher\save_integrity.cpp'))
+    $entries = @([regex]::Matches($source, '(?ms)^extern "C" \w+ (sos_save_integrity_\w+)\(.*?^\}'))
+    $unguarded = @($entries | Where-Object { $_.Value -notmatch 'return sos::Guarded\("' } | ForEach-Object { $_.Groups[1].Value })
+    if ($entries.Count -lt 5 -or $unguarded.Count) { throw "save integrity: C entry points without the exception guard: $($unguarded -join ', ') ($($entries.Count) found)" }
+    $guard = [regex]::Match($source, '(?s)Result Guarded\(.*?\n\}').Value
+    if ($guard -notmatch 'noexcept' -or $guard -notmatch 'catch \(const std::exception& error\)' -or $guard -notmatch 'catch \(\.\.\.\)') { throw 'save integrity: the guard does not catch every exception' }
+    $read = [regex]::Match($source, '(?s)ReadAll\(const std::filesystem::path& path, bool& readable\) \{.*?\n\}').Value
+    if (-not $read -or $read -match 'istreambuf_iterator' -or $read -notmatch 'std::ios::ate' -or $read -notmatch 'bytes\.resize\(static_cast<size_t>\(in\.gcount\(\)\)\)') { throw 'save integrity: ReadAll does not read a file with one allocation of its size' }
+    Write-Host "  [ok  ] save integrity: $($entries.Count) C entry points guarded, files read with one allocation"
+}
+
 function Invoke-LeaderboardNativeTests {
+    Test-SaveIntegrityBoundary
     $temp = New-SosTestDirectory 'leaderboards'
     try {
         $tc = Resolve-Toolchain 'auto'

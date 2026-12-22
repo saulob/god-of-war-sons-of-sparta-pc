@@ -1,6 +1,7 @@
 /* FreeBSD _umtx_op and the pthread/POSIX semaphores the guest libc builds on it. Unity's IL2CPP runtime and
  * GC depend on correct wait/wake semantics here, so this is a real futex-style implementation, not a no-op. */
 #include "runtime.h"
+#include "runtime_wait.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -42,7 +43,8 @@ static int cas32(void *addr, uint32_t *expected, uint32_t desired) {
     return atomic_compare_exchange_strong((_Atomic uint32_t *)addr, expected, desired);
 }
 
-/* Waits on `addr` while the 32-bit word still reads `expect`, with an optional FreeBSD timespec. */
+/* Waits on `addr` while the 32-bit word still reads `expect`, with an optional FreeBSD timespec. 0, -ETIMEDOUT, or
+ * -ECANCELED once a cooperative stop was requested. */
 static int wait_on(void *addr, uint32_t expect, const void *timeout, int absolute, uint32_t clock_id) {
     Queue *q = queue_for(addr);
     struct timespec deadline;
@@ -77,6 +79,7 @@ static int wait_on(void *addr, uint32_t expect, const void *timeout, int absolut
     }
     pthread_mutex_lock(&q->lock);
     while (load32(addr) == expect) {
+        if (runtime_is_cancelled()) { pthread_mutex_unlock(&q->lock); return -ECANCELED; }
         runtime_thread_wait_enter(runtime_thread_wake_condition, &q->cond, &q->lock);
         int rc = has_deadline ? pthread_cond_timedwait(&q->cond, &q->lock, &deadline) : pthread_cond_wait(&q->cond, &q->lock);
         runtime_thread_wait_end();
@@ -94,12 +97,21 @@ static void wake_on(void *addr, int count) {
     pthread_mutex_unlock(&q->lock);
 }
 
+void runtime_umtx_cancel_all(void) {
+    pthread_once(&queues_ready, queues_init);
+    for (int i = 0; i < SLOTS; ++i) {
+        pthread_mutex_lock(&queues[i].lock);
+        pthread_cond_broadcast(&queues[i].cond);
+        pthread_mutex_unlock(&queues[i].lock);
+    }
+}
+
 /* UMTX_OP_LOCK/UNLOCK/MUTEX_*: the lock word stores the owner token. */
 static ABI int32_t umtx_mutex_lock(void *obj, uint32_t owner) {
     for (;;) {
         uint32_t expected = 0;
         if (cas32(obj, &expected, owner)) return 0;
-        wait_on(obj, expected, NULL, 0, 0);
+        if (wait_on(obj, expected, NULL, 0, 0) == -ECANCELED) return EINTR;
     }
 }
 static ABI int32_t umtx_mutex_trylock(void *obj, uint32_t owner) {
@@ -120,7 +132,8 @@ static int32_t posix_error(int error) {
 /* struct _usem: waiters flag at +0, count at +4; the timeout is relative. */
 static int32_t umtx_sem_wait(void *usem, const void *timeout) {
     store32(usem, 1);
-    return wait_on((unsigned char *)usem + 4, 0, timeout, 0, 0) ? posix_error(ETIMEDOUT) : 0;
+    const int rc = wait_on((unsigned char *)usem + 4, 0, timeout, 0, 0);
+    return rc ? posix_error(rc == -ECANCELED ? EINTR : ETIMEDOUT) : 0;
 }
 
 /* FreeBSD sem_t: magic at +0, kernel word at +4, count at +8, pshared at +12. */
@@ -131,7 +144,7 @@ static ABI int32_t sem_wait_op(void *sem) {
     for (;;) {
         uint32_t value = load32(value_addr);
         if ((int32_t)value > 0 && cas32(value_addr, &value, value - 1)) return 0;
-        wait_on(value_addr, 0, NULL, 0, 0);
+        if (wait_on(value_addr, 0, NULL, 0, 0) == -ECANCELED) return posix_error(EINTR);
     }
 }
 static ABI int32_t sem_trywait_op(void *sem) {
@@ -191,8 +204,12 @@ static ABI int32_t sce_sem_wait(SceSem **slot) {
     pthread_mutex_lock(&sem->lock);
     while (sem->value == 0) {
         runtime_thread_wait_enter(runtime_thread_wake_condition, &sem->changed, &sem->lock);
-        pthread_cond_wait(&sem->changed, &sem->lock);
+        const int rc = dcp_cond_wait(&sem->changed, &sem->lock, NULL, CLOCK_REALTIME, DCP_CANCELLED);
         runtime_thread_wait_end();
+        if (rc == ECANCELED) {
+            pthread_mutex_unlock(&sem->lock);
+            return SCE_ERR(4);
+        }
     }
     --sem->value;
     pthread_mutex_unlock(&sem->lock);
@@ -221,11 +238,11 @@ static ABI int32_t sce_sem_timedwait(SceSem **slot, uint32_t usec) {
     pthread_mutex_lock(&sem->lock);
     while (sem->value == 0) {
         runtime_thread_wait_enter(runtime_thread_wake_condition, &sem->changed, &sem->lock);
-        const int rc = pthread_cond_timedwait(&sem->changed, &sem->lock, &deadline);
+        const int rc = dcp_cond_wait(&sem->changed, &sem->lock, &deadline, CLOCK_REALTIME, DCP_CANCELLED);
         runtime_thread_wait_end();
-        if (rc == ETIMEDOUT) {
+        if (rc == ETIMEDOUT || rc == ECANCELED) {
             pthread_mutex_unlock(&sem->lock);
-            return SCE_ERR(60);
+            return SCE_ERR(rc == ETIMEDOUT ? 60 : 4);
         }
     }
     --sem->value;
@@ -267,7 +284,8 @@ static ABI int32_t umtx_op(void *obj, int op, uint64_t val, void *uaddr1, void *
         const size_t tsize = (size_t)(uintptr_t)uaddr1;
         const uint32_t *flags = tsize >= 20 && uaddr2 ? (const uint32_t *)((const unsigned char *)uaddr2 + 16) : NULL;
         const uint32_t clock_id = tsize >= 24 && uaddr2 ? *(const uint32_t *)((const unsigned char *)uaddr2 + 20) : 0;
-        return wait_on(obj, (uint32_t)(val & 0xffffffffu), uaddr2, flags && (*flags & 1), clock_id) ? GUEST_ETIMEDOUT : 0;
+        const int rc = wait_on(obj, (uint32_t)(val & 0xffffffffu), uaddr2, flags && (*flags & 1), clock_id);
+        return rc == 0 ? 0 : rc == -ECANCELED ? EINTR : GUEST_ETIMEDOUT;
     }
     case UMTX_OP_WAKE: case UMTX_OP_WAKE_PRIVATE: case UMTX_OP_MUTEX_WAKE:
         wake_on(obj, (int)val);

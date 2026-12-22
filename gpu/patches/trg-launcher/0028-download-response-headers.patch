@@ -1,0 +1,291 @@
+diff --git a/src/download.cpp b/src/download.cpp
+index 7a6dcef..7571191 100644
+--- a/src/download.cpp
++++ b/src/download.cpp
+@@ -50,7 +50,7 @@ constexpr const char* kTooManyRedirects = "The server redirected too many times.
+ constexpr const char* kInsecureRedirect = "The server redirected to an insecure address.";
+ constexpr const char* kBadAddress = "Not a valid web address.";
+ constexpr const char* kBadRedirect = "The server sent an invalid redirect.";
+-[[maybe_unused]] constexpr const char* kBadLength = "The server sent an invalid size.";
++constexpr const char* kBadLength = "The server sent an invalid size.";
+ constexpr const char* kStatusPrefix = "The server answered ";
+ constexpr const char* kNotAllowed = "The download address is not allowed.";
+ constexpr const char* kNotSaved = "The download could not be saved.";
+@@ -254,7 +254,7 @@ bool IsTransientStatus(int status) {
+ }
+ 
+ // Digits only and short enough that the value cannot overflow; anything else is not a length.
+-[[maybe_unused]] bool ParseDecimal(const std::string& text, long long& value) {
++bool ParseDecimal(const std::string& text, long long& value) {
+   const size_t first = text.find_first_not_of(" \t");
+   const size_t last = text.find_last_not_of(" \t");
+   if (first == std::string::npos) {
+@@ -276,7 +276,7 @@ bool IsTransientStatus(int status) {
+ 
+ constexpr long long kMaxRetryAfterMs = 24ll * 60 * 60 * 1000;
+ 
+-[[maybe_unused]] long long RetryAfterMs(const std::string& text) {
++long long RetryAfterMs(const std::string& text) {
+   long long seconds = 0;
+   if (!ParseDecimal(text, seconds)) {
+     return -1;
+@@ -883,29 +883,76 @@ bool SpawnCurl(const std::vector<std::string>& arguments, Child& child) {
+ constexpr const char* kResultMarker = "SOSHTTP ";
+ constexpr size_t kHoldBytes = size_t(64) << 10;
+ 
+-struct CurlResult {
++int ResultStatus(const std::string& text) {
++  const size_t at = text.rfind(kResultMarker);
++  return at == std::string::npos ? 0 : std::atoi(text.c_str() + at + std::char_traits<char>::length(kResultMarker));
++}
++
++struct ResponseHead {
+   int status = 0;
+-  std::string redirect;
++  bool complete = false;
++  bool transfer_coded = false;
++  std::vector<std::string> lengths;
++  std::string location;
++  std::string retry_after;
+ };
+ 
+-CurlResult ParseResultLine(const std::string& text) {
+-  CurlResult result;
+-  const size_t at = text.rfind(kResultMarker);
+-  if (at == std::string::npos) {
+-    return result;
++// The response headers curl dumps to stderr (-D). The last block is this hop's own response, past any 1xx block.
++ResponseHead LastResponseHead(const std::string& text) {
++  ResponseHead head;
++  size_t at = 0;
++  for (size_t end; (end = text.find('\n', at)) != std::string::npos; at = end + 1) {
++    std::string line = text.substr(at, end - at);
++    if (!line.empty() && line.back() == '\r') {
++      line.pop_back();
++    }
++    if (line.rfind("HTTP/", 0) == 0) {
++      head = ResponseHead{};
++      const size_t space = line.find(' ');
++      head.status = space == std::string::npos ? 0 : std::atoi(line.c_str() + space + 1);
++    } else if (head.status != 0 && !head.complete) {
++      const size_t colon = line.find(':');
++      if (line.empty()) {
++        head.complete = true;
++      } else if (colon != std::string::npos) {
++        const std::string name = Lower(line.substr(0, colon));
++        std::string value = line.substr(colon + 1);
++        value.erase(0, value.find_first_not_of(" \t"));
++        value.erase(value.find_last_not_of(" \t") + 1);
++        if (name == "content-length") {
++          head.lengths.push_back(value);
++        } else if (name == "transfer-encoding") {
++          head.transfer_coded = true;
++        } else if (name == "location" && head.location.empty()) {
++          head.location = value;
++        } else if (name == "retry-after" && head.retry_after.empty()) {
++          head.retry_after = value;
++        }
++      }
++    }
++  }
++  return head;
++}
++
++// False for a length that is not one plain number. A transfer coding overrides any length, as curl itself treats it.
++bool DeclaredLength(const ResponseHead& head, long long& length) {
++  length = -1;
++  if (head.transfer_coded) {
++    return true;
+   }
+-  const size_t line_end = text.find('\n', at);
+-  const std::string line = text.substr(at + std::char_traits<char>::length(kResultMarker),
+-                                       line_end == std::string::npos ? std::string::npos : line_end - at - 8);
+-  result.status = std::atoi(line.c_str());
+-  if (const size_t space = line.find(' '); space != std::string::npos) {
+-    result.redirect = line.substr(space + 1);
++  for (const std::string& field : head.lengths) {
++    long long value = 0;
++    if (!ParseDecimal(field, value) || (length >= 0 && value != length)) {
++      length = -1;
++      return false;
++    }
++    length = value;
+   }
+-  return result;
++  return true;
+ }
+ 
+-// One request without curl's own redirect handling. A response body is held back until curl exits or enough has
+-// arrived that it cannot be a redirect page, so a redirect's body never reaches the caller's sink.
++// One request without curl's own redirect handling. The body reaches the caller's sink only once the headers show a
++// 200 with a sound length, so a redirect's or a refusal's body never does.
+ Hop FetchHop(const std::string& url, const ParsedUrl& target, bool first_origin, Clock::time_point started,
+              const HttpOptions& options, const Sink& sink, Task* task, HttpReport& report, std::string& error,
+              std::string& location) {
+@@ -914,11 +961,14 @@ Hop FetchHop(const std::string& url, const ParsedUrl& target, bool first_origin,
+   report.expected = -1;
+   report.system_error = 0;
+ 
++  // -q must stay first: it keeps a user's .curlrc from turning off certificate checks or following redirects. -v marks
++  // when the request was sent ("> GET"), which separates a connect timeout from a receive timeout.
+   std::vector<std::string> arguments = {
+-      "-sS", "-f", "-N", "--proto", target.Secure() ? "=https" : "=http", "--connect-timeout",
++      "-q", "-sS", "-v", "-N", "--proto", target.Secure() ? "=https" : "=http", "--connect-timeout",
+       std::to_string(Seconds(options.connect_timeout_ms)), "--speed-limit", "1", "--speed-time",
+-      std::to_string(Seconds(options.receive_timeout_ms)), "-A", options.user_agent, "-w",
+-      "%{stderr}" + std::string(kResultMarker) + "%{http_code} %{redirect_url}\\n"};
++      std::to_string(Seconds(options.receive_timeout_ms)), "-A", options.user_agent,
++      "--suppress-connect-headers", "-D", "/dev/stderr", "-w",
++      "%{stderr}" + std::string(kResultMarker) + "%{http_code}\\n"};
+   if (options.total_timeout_ms > 0) {
+     const long long remaining = options.total_timeout_ms - ElapsedMs(started);
+     arguments.push_back("--max-time");
+@@ -944,7 +994,8 @@ Hop FetchHop(const std::string& url, const ParsedUrl& target, bool first_origin,
+                                                                               options.receive_timeout_ms);
+   std::string diagnostics;
+   std::string held;
+-  bool releasing = false;
++  bool accepted = false;
++  bool sent = false;
+   bool receiving = false;
+   bool out_open = true;
+   bool err_open = true;
+@@ -966,6 +1017,30 @@ Hop FetchHop(const std::string& url, const ParsedUrl& target, bool first_origin,
+     return true;
+   };
+ 
++  // False once the headers have settled the hop without a body to keep: `ended` says how.
++  Hop ended = Hop::kFailed;
++  const auto read_head = [&] {
++    const ResponseHead head = LastResponseHead(diagnostics);
++    if (accepted || !head.complete || head.status < 200) {
++      return true;
++    }
++    report.status = head.status;
++    if (IsRedirectStatus(head.status) && !head.location.empty()) {
++      location = head.location;
++      ended = Hop::kRedirect;
++    } else if (head.status != 200) {
++      report.retry_after_ms = RetryAfterMs(head.retry_after);
++      error = StatusError(report);
++    } else if (!DeclaredLength(head, report.expected)) {
++      error = Fail(report, HttpFailure::kContentLength, false, kBadLength);
++    } else if (options.max_bytes > 0 && report.expected > options.max_bytes) {
++      error = Fail(report, HttpFailure::kSizeLimit, false, kTooMuch);
++    } else {
++      accepted = true;
++    }
++    return accepted;
++  };
++
+   while (out_open || err_open) {
+     pollfd fds[2] = {{out_open ? child.out : -1, POLLIN, 0}, {err_open ? child.err : -1, POLLIN, 0}};
+     const int ready = poll(fds, 2, 100);
+@@ -986,7 +1061,7 @@ Hop FetchHop(const std::string& url, const ParsedUrl& target, bool first_origin,
+     }
+     if (now >= stage_deadline) {
+       report.timed_out = true;
+-      error = Fail(report, receiving ? HttpFailure::kReceiveTimeout : HttpFailure::kConnectTimeout, true, kTooSlow);
++      error = Fail(report, sent ? HttpFailure::kReceiveTimeout : HttpFailure::kConnectTimeout, true, kTooSlow);
+       return Hop::kFailed;
+     }
+     if (ready <= 0) {
+@@ -997,20 +1072,7 @@ Hop FetchHop(const std::string& url, const ParsedUrl& target, bool first_origin,
+       if (count > 0) {
+         receiving = true;
+         stage_deadline = now + std::chrono::milliseconds(options.receive_timeout_ms);
+-        if (releasing) {
+-          if (!deliver(buffer.data(), size_t(count))) {
+-            return Hop::kFailed;
+-          }
+-        } else {
+-          held.append(buffer.data(), size_t(count));
+-          if (held.size() > kHoldBytes) {
+-            releasing = true;
+-            if (!deliver(held.data(), held.size())) {
+-              return Hop::kFailed;
+-            }
+-            held.clear();
+-          }
+-        }
++        held.append(buffer.data(), size_t(count));
+       } else if (count == 0 || errno != EINTR) {
+         out_open = false;
+       }
+@@ -1021,42 +1083,51 @@ Hop FetchHop(const std::string& url, const ParsedUrl& target, bool first_origin,
+         if (diagnostics.size() < (size_t(1) << 16)) {
+           diagnostics.append(buffer.data(), size_t(count));
+         }
++        if (!sent && diagnostics.find("> GET ") != std::string::npos) {
++          sent = true;
++          stage_deadline = now + std::chrono::milliseconds(options.receive_timeout_ms);
++        }
++        if (!accepted && !read_head()) {
++          return ended;
++        }
+       } else if (count == 0 || errno != EINTR) {
+         err_open = false;
+       }
+     }
++    if (accepted && !held.empty()) {
++      if (!deliver(held.data(), held.size())) {
++        return Hop::kFailed;
++      }
++      held.clear();
++    } else if (held.size() > kHoldBytes) {
++      error = Fail(report, HttpFailure::kNetwork, false, kInterrupted);
++      return Hop::kFailed;
++    }
+   }
+ 
+   const int exit_code = child.Wait();
+-  const CurlResult result = ParseResultLine(diagnostics);
+-  report.status = result.status;
++  if (report.status == 0) {
++    report.status = ResultStatus(diagnostics);
++  }
+   report.system_error = static_cast<unsigned long>(exit_code < 0 ? 0 : exit_code);
+ 
+-  if (exit_code == 0 && IsRedirectStatus(report.status)) {
+-    location = result.redirect;
+-    if (!location.empty()) {
+-      return Hop::kRedirect;
+-    }
+-    error = StatusError(report);
+-    return Hop::kFailed;
+-  }
+   if (exit_code == 0) {
+-    if (report.status != 200 && report.status != 0) {
+-      error = StatusError(report);
++    if (!accepted) {
++      error = report.status != 200 && report.status != 0 ? StatusError(report)
++                                                         : Fail(report, HttpFailure::kNetwork, false, kInterrupted);
+       return Hop::kFailed;
+     }
+-    if (!releasing && !held.empty() && !deliver(held.data(), held.size())) {
++    if (report.expected >= 0 && report.bytes != report.expected) {
++      report.interrupted = true;
++      error = Fail(report, HttpFailure::kContentLength, true, kInterrupted);
+       return Hop::kFailed;
+     }
+     return Hop::kDone;
+   }
+   switch (exit_code) {
+-    case 22:
+-      error = StatusError(report);
+-      break;
+     case 28:
+       report.timed_out = true;
+-      error = Fail(report, receiving ? HttpFailure::kReceiveTimeout : HttpFailure::kConnectTimeout, true, kTooSlow);
++      error = Fail(report, sent ? HttpFailure::kReceiveTimeout : HttpFailure::kConnectTimeout, true, kTooSlow);
+       break;
+     case 18:
+     case 52:
+@@ -1068,6 +1139,7 @@ Hop FetchHop(const std::string& url, const ParsedUrl& target, bool first_origin,
+       break;
+     case 1:
+     case 3:
++    case 8:
+     case 35:
+     case 51:
+     case 58:

@@ -14,25 +14,9 @@
 
 static int window, active;
 static LARGE_INTEGER window_start;
-static struct { volatile LONG64 calls, ticks, amount; } costs[SOS_COST_COUNT];
+static SosCostSnapshot costs_at_start;
 
 int sos_startup_profile_active(void) { return __atomic_load_n(&window, __ATOMIC_RELAXED); }
-
-int64_t sos_cost_begin(void) {
-    if (!__atomic_load_n(&active, __ATOMIC_RELAXED)) return 0;
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    return now.QuadPart;
-}
-
-void sos_cost_end(SosCost kind, int64_t start, uint64_t amount) {
-    if (!start) return;
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    InterlockedIncrement64(&costs[kind].calls);
-    InterlockedAdd64(&costs[kind].ticks, now.QuadPart - start);
-    InterlockedAdd64(&costs[kind].amount, (LONG64)amount);
-}
 
 /* Samples of the guest main thread. A guest sample is keyed by its address (256-byte buckets), a host one by its host
  * module and the nearest guest return address on the stack, which names the guest code that is waiting or calling. */
@@ -154,6 +138,8 @@ void sos_startup_profile_begin(const void *image, uint64_t image_size) {
     GetThreadTimes(main_thread, &unused, &unused, &main_cpu_start[0], &main_cpu_start[1]);
     GetProcessTimes(GetCurrentProcess(), &unused, &unused, &process_cpu_start[0], &process_cpu_start[1]);
     QueryPerformanceCounter(&window_start);
+    sos_cost_watch();
+    sos_cost_snapshot(&costs_at_start);
     __atomic_store_n(&active, 1, __ATOMIC_RELEASE);
     sampler_thread = CreateThread(NULL, 64 << 10, sampler, NULL, 0, NULL);
     if (sampler_thread) SetThreadPriority(sampler_thread, THREAD_PRIORITY_TIME_CRITICAL);
@@ -220,15 +206,16 @@ static void report(double wall) {
         "file opens", "file reads", "file stats", "memory maps", "memory unmaps and protections", "thread creations",
         "module loads", "dlsym", "sleeps", "GPU page faults", "emulated instructions",
     };
-    LARGE_INTEGER hz;
-    QueryPerformanceFrequency(&hz);
+    SosCostSnapshot costs;
+    sos_cost_snapshot(&costs);
     at = snprintf(line, sizeof(line), "Startup profile: host services, wall time summed over threads:");
     for (int k = 0; k < SOS_COST_COUNT && at > 0 && (size_t)at < sizeof(line); ++k) {
-        const double seconds = (double)costs[k].ticks / (double)hz.QuadPart;
+        const SosCostTotal *from = &costs_at_start.process[k], *to = &costs.process[k];
+        const double seconds = (double)(to->ns - from->ns) / 1e9, amount = (double)(to->amount - from->amount);
         at += snprintf(line + at, sizeof(line) - (size_t)at, "%s %s %lld (%.2f s", k ? "," : "", names[k],
-                       (long long)costs[k].calls, seconds);
-        if (k == SOS_COST_FILE_READ) at += snprintf(line + at, sizeof(line) - (size_t)at, ", %.0f MiB", costs[k].amount / 1048576.0);
-        if (k == SOS_COST_SLEEP) at += snprintf(line + at, sizeof(line) - (size_t)at, ", %.2f s asked", costs[k].amount / 1e9);
+                       (long long)(to->calls - from->calls), seconds);
+        if (k == SOS_COST_FILE_READ) at += snprintf(line + at, sizeof(line) - (size_t)at, ", %.0f MiB", amount / 1048576.0);
+        if (k == SOS_COST_SLEEP) at += snprintf(line + at, sizeof(line) - (size_t)at, ", %.2f s asked", amount / 1e9);
         if (at > 0 && (size_t)at < sizeof(line)) at += snprintf(line + at, sizeof(line) - (size_t)at, ")");
     }
     puts(line);
@@ -248,8 +235,6 @@ void sos_startup_profile_end(void) {
 }
 #else
 int sos_startup_profile_active(void) { return 0; }
-int64_t sos_cost_begin(void) { return 0; }
-void sos_cost_end(SosCost kind, int64_t start, uint64_t amount) { (void)kind; (void)start; (void)amount; }
 void sos_startup_profile_begin(const void *image, uint64_t image_size) { (void)image; (void)image_size; }
 void sos_startup_profile_end(void) {}
 #endif

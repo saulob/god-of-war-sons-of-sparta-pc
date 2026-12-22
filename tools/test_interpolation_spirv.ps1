@@ -85,7 +85,7 @@ if ($Native) { exit (Invoke-NativePackedVertexTest) }
 
 $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
 $probe = if ($wsl) {
-    (& wsl.exe -e sh -c 'command -v clang++ >/dev/null && command -v spirv-val >/dev/null && command -v spirv-dis >/dev/null && test -d /usr/include/fmt && test -f /usr/include/Zydis/Zydis.h && test -d /usr/include/boost && echo ready' 2>$null) -join ''
+    (& wsl.exe -d UbuntuBuild -e sh -c 'command -v clang++ >/dev/null && command -v spirv-val >/dev/null && command -v spirv-dis >/dev/null && test -d /usr/include/fmt && test -f /usr/include/Zydis/Zydis.h && test -d /usr/include/boost && echo ready' 2>$null) -join ''
 } else { '' }
 if ($probe.Trim() -ne 'ready') {
     Write-Host '  [n/a]  WSL interpolation fixtures unavailable. Running the native packed vertex fixtures.'
@@ -93,7 +93,7 @@ if ($probe.Trim() -ne 'ready') {
 }
 
 function ConvertTo-WslPath([string]$Path) {
-    return ((& wsl.exe -e wslpath -a ($Path.Replace('\', '/'))) | Select-Object -First 1).Trim()
+    return ((& wsl.exe -d UbuntuBuild -e wslpath -a ($Path.Replace('\', '/'))) | Select-Object -First 1).Trim()
 }
 
 function Quote-Sh([string]$Value) {
@@ -109,7 +109,7 @@ function Invoke-SpirvTest([string]$Overlay, [string]$Label) {
     # Windows PowerShell 5.1 turns native stderr into terminating errors under Stop.
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $output = & wsl.exe -e sh -c $script 2>&1 | ForEach-Object { "$_" } }
+    try { $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1 | ForEach-Object { "$_" } }
     finally { $ErrorActionPreference = $previous }
     return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($output) }
 }

@@ -5,8 +5,13 @@
 
 #include "../src/sos_skip_dialogue.c"
 #undef printf
+#include "guest_start.h"
+#include "sos_guest_call.h"
 #include "sos_reveal_full_map.h"
 #include "sos_skip_intro.h"
+#ifdef PAD_DRIVER
+#include "pad_driver.h"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -25,11 +30,15 @@ int runtime_log_printf(const char *format, ...) {
 static unsigned checks, failures;
 #define CHECK(test) do { ++checks; if (!(test)) { ++failures; printf("FAIL line %d: %s\n", __LINE__, #test); } } while (0)
 
+/* What guest code calls: the mock itself natively, its veneer on FEX. */
+#define GUEST_FN(fn) ((__typeof__(&fn))(uintptr_t)sos_guest_handler((const void *)fn, #fn))
+
 static uintptr_t stack_end;
 static uint32_t focus = 1;
 uintptr_t runtime_thread_stack_end(void) { return stack_end; }
 uint32_t dcpgpu_input_focus(void) { return focus; }
-int dcpgpu_overlay_captures_input(void) { return 0; }
+static int overlay;
+int dcpgpu_overlay_captures_input(void) { return overlay; }
 
 static const Handle graph = {11, 9, 0}, root = {12, 4, 0}, origin = {13, 2, 0}, mixer = {14, 7, 0};
 static uintptr_t director[8], conversation[16], view[24], sequencer[8], subtitles[2][16], dialogue_entries[2][8];
@@ -116,22 +125,37 @@ static void make_string(uint16_t *chars, int32_t *length, const char *s) {
     for (int32_t i = 0; i < *length; ++i) chars[i] = (uint8_t)s[i];
 }
 
+#ifdef PAD_DRIVER
+static PadDriverOrigin origin_used;
+static void sample(int down) {
+    pad_driver_hold(origin_used, PAD_DRIVER_SKIP, down);
+    /* A released on-screen button still owes the game the reads of its tap latch. */
+    for (int reads = down ? 1 : 4; reads > 0; --reads) pad_driver_read();
+}
+#else
+static void sample(int down) { sos_skip_dialogue_input(down ? RUNTIME_SKIP_FROM_GAMEPAD : 0, 0, (uint64_t)focus << 32); }
+#endif
+
 static void setup(void) {
+    free(destroyed_view);
+    destroyed_view = NULL;
     game.acceleration = (Acceleration){0};
     game.manual = (ManualAdvance){0};
     reset_context("test");
     game.profile = &profiles[0];
     game.image = NULL;
-    game.paused = is_paused;
+    game.paused = GUEST_FN(is_paused);
     game.playables_state = 1;
     game.menu_open = false;
-    game.api = (Playables){handle_valid, get_graph_mock, graph_valid, graph_playing, root_count, get_root,
-        resolver, get_speed, set_speed, get_duration, director_graph, get_time, get_director_time};
+    game.api = (Playables){GUEST_FN(handle_valid), GUEST_FN(get_graph_mock), GUEST_FN(graph_valid), GUEST_FN(graph_playing),
+        GUEST_FN(root_count), GUEST_FN(get_root), GUEST_FN(resolver), GUEST_FN(get_speed), GUEST_FN(set_speed),
+        GUEST_FN(get_duration), GUEST_FN(director_graph), GUEST_FN(get_time), GUEST_FN(get_director_time)};
     game_thread = true;
     input.source = 0;
     input.released = input.sampled = false;
     focus = 1;
-    sos_skip_dialogue_input(0, 0, (uint64_t)focus << 32);
+    overlay = 0;
+    sample(0);
     graph_alive = playing = root_alive = mixer_alive = true;
     paused = ignore_click = final_line = refuse_speed = false;
     root_replaced = director_graph_changed = mixer_graph_changed = false;
@@ -170,7 +194,6 @@ static void update(void) {
     if (on_update_return(&epilogue, NULL)) click(epilogue.rdi, (const void *)epilogue.rsi);
     if (game_thread) complete_advance(&entry, monotonic_ms());
 }
-static void sample(int down) { sos_skip_dialogue_input(down, 0, (uint64_t)focus << 32); }
 static void press(void) { sample(0); sample(1); update(); }
 
 static void *input_worker(void *unused) {
@@ -250,6 +273,7 @@ static void test_input_and_dialogue(void) {
     CHECK(clicks == 0);
 }
 
+#ifndef PAD_DRIVER
 static void test_input_gate(void) {
     setup();
     press();
@@ -273,6 +297,120 @@ static void test_input_gate(void) {
     press();
     CHECK(clicks == 2);
 }
+#endif
+
+static void test_diagnostics(void) {
+#define COUNT(field) atomic_load(&activity.field)
+    setup();
+    const unsigned requests = COUNT(requests), skipped = COUNT(skipped), no_line = COUNT(no_line), scenes = COUNT(scenes);
+    const uint64_t updates = COUNT(runs[Update]);
+    press();
+    CHECK(COUNT(requests) == requests + 1 && COUNT(skipped) == skipped + 1 && COUNT(scenes) == scenes + 1);
+    handlers[Update](&(SosCheatContext){0}, NULL);
+    CHECK(COUNT(runs[Update]) == updates + 1);
+    on_responses(&(SosCheatContext){.rdi = (uintptr_t)view}, NULL);
+    press();
+    CHECK(COUNT(no_line) == no_line + 1 && COUNT(requests) == requests + 1);
+    sos_skip_dialogue_report();
+#undef COUNT
+}
+
+#ifdef PAD_DRIVER
+/* From the control the player holds, through the game's own pad read, to the line and the scene speed. */
+static void test_pad(PadDriverOrigin used) {
+    const unsigned origin_count = atomic_load(&activity.presses[used]);
+    origin_used = used;
+    setup();
+    press();
+    CHECK(clicks == 1 && speed == 10 && atomic_load(&activity.presses[used]) == origin_count + 1);
+    update();
+    sample(1);
+    update();
+    CHECK(clicks == 1);
+
+    setup();
+    pad_driver_hold(used, PAD_DRIVER_CONFIRM, 1);
+    CHECK(pad_driver_read() != 0);
+    update();
+    CHECK(clicks == 0);
+    pad_driver_hold(used, PAD_DRIVER_CONFIRM, 0);
+    while (pad_driver_read()) {}
+
+    if (used != PAD_DRIVER_KEYBOARD) {
+        setup();
+        pad_driver_bind(1);
+        press();
+        CHECK(clicks == 0);
+        sample(0);
+        pad_driver_hold(used, PAD_DRIVER_WEST, 1);
+        CHECK(pad_driver_read() != 0);
+        update();
+        CHECK(clicks == 1);
+        pad_driver_hold(used, PAD_DRIVER_WEST, 0);
+        while (pad_driver_read()) {}
+        pad_driver_bind(0);
+        press();
+        CHECK(clicks == 2);
+    }
+
+    setup();
+    overlay = 1;
+    sample(1);
+    update();
+    overlay = 0;
+    pad_driver_read();
+    update();
+    CHECK(clicks == 0);
+    sample(0);
+    overlay = 1;
+    sample(1);
+    overlay = 0;
+    sample(0);
+    update();
+    CHECK(clicks == 0);
+    press();
+    CHECK(clicks == 1);
+
+    setup();
+    focus = 2;
+    sample(0);
+    sample(1);
+    update();
+    CHECK(clicks == 0);
+    focus = 1;
+    sample(0);
+    press();
+    CHECK(clicks == 1);
+
+    setup();
+    if (used == PAD_DRIVER_SCREEN) {
+        pad_driver_hold(used, PAD_DRIVER_SKIP, 1);
+        pad_driver_hold(used, PAD_DRIVER_SKIP, 0);
+        pad_driver_read();
+        update();
+        CHECK(clicks == 1);
+        sample(0);
+        pad_driver_gamepad(0);
+        sample(0);
+        press();
+        CHECK(clicks == 2);
+        pad_driver_gamepad(1);
+        sample(0);
+    }
+    handlers[SceneChange](&(SosCheatContext){0}, NULL);
+    press();
+    CHECK(clicks == (used == PAD_DRIVER_SCREEN ? 2 : 0));
+    setup();
+    press();
+    CHECK(clicks == 1);
+    handlers[SaveLoad](&(SosCheatContext){0}, NULL);
+    CHECK(speed == 0.75);
+    setup();
+    press();
+    CHECK(clicks == 1 && speed == 10);
+    sample(0);
+}
+#endif
 
 static void test_timeline(void) {
     setup();
@@ -529,23 +667,31 @@ static void test_conversation_boundaries(void) {
 static int return_from_stub;
 static int ABI stub_handler(SosCheatContext *context, SosCheatVector *vectors) {
     (void)vectors;
+#if defined(__x86_64__)
     __asm__ __volatile__("vxorps %%ymm15, %%ymm15, %%ymm15" ::: "xmm15");
+#endif
     CHECK(context->rdi != 0);
     return return_from_stub;
 }
 
-static void (ABI *native_update)(uintptr_t, const void *);
 static const uint8_t *native_return;
 
+static int call_guest(const uint8_t *code, uint64_t first, uint64_t second) {
+    return (int)sos_guest_call_ints(code, (const uint64_t[]){first, second}, 2);
+}
+
 static void ABI native_click(uintptr_t view_arg, const void *method, uintptr_t entry_rsp) {
-    CHECK(__builtin_return_address(0) == native_return);
+    CHECK(*(const uint8_t *const *)entry_rsp == native_return);
     CHECK(game.manual.return_slot == entry_rsp && (entry_rsp & 15) == 8);
     CHECK(game.manual.dispatched && !game.manual.finished);
     click(view_arg, method);
 }
 
 static void test_native_stub(void) {
-    if (!__builtin_cpu_supports("avx")) return;
+    if (!sos_guest_avx()) {
+        printf("  native stub: NOT RUN, no AVX\n");
+        return;
+    }
     enum { Page = 4096, Code = 64, Stub = 128, UpdateCode = 768, UpdateExit = 784, Caller = 832,
            UpdateStub = 1024, ExitStub = 1536, ClickCode = 2048, MixerCode = 2176, MixerStub = 2304, AbiCheck = 2816 };
 #ifdef _WIN32
@@ -578,12 +724,12 @@ static void test_native_stub(void) {
         0x5e, 0x5f, 0x5d, 0x48, 0x89, 0xe2,           // pop rsi; pop rdi; pop rbp; mov rdx,rsp
         0xff, 0x25, 0, 0, 0, 0,
     };
-    void (ABI *target)(uintptr_t, const void *, uintptr_t) = native_click;
+    const uint64_t target = sos_guest_handler((const void *)native_click, "native_click");
     memcpy(memory + ClickCode, click_code, sizeof(click_code));
     memcpy(memory + ClickCode + sizeof(click_code), &target, sizeof(target));
-    CHECK(sos_cheat_stub_build(memory + UpdateStub, SOS_CHEAT_STUB_SIZE, memory, &update_site, on_update));
+    CHECK(sos_cheat_stub_build(memory + UpdateStub, SOS_CHEAT_STUB_SIZE, memory, &update_site, handlers[Update]));
     CHECK(sos_cheat_stub_build_with_tail(memory + ExitStub, SOS_CHEAT_STUB_SIZE, memory, &exit_site,
-                                        on_update_return, memory + ClickCode));
+                                        handlers[UpdateReturn], memory + ClickCode));
     SosCheatDetour update_detour, exit_detour;
     const bool native_prepared =
         sos_cheat_detour_prepare(&update_detour, memory, &update_site, memory + UpdateStub) &&
@@ -633,40 +779,45 @@ static void test_native_stub(void) {
 #else
         const bool executable = mprotect(memory, Page, PROT_READ | PROT_EXEC) == 0;
 #endif
+        sos_guest_code_changed(memory, Page);
         CHECK(executable);
         if (executable) {
-            void (ABI *guest)(int *) = (void (ABI *)(int *))memory;
             int value = 0;
             return_from_stub = 1;
-            guest(&value);
+            call_guest(memory, SOS_GUEST_ARG(&value), 0);
             CHECK(value == 0);
             return_from_stub = 0;
-            guest(&value);
+            call_guest(memory, SOS_GUEST_ARG(&value), 0);
             CHECK(value == 7);
             if (branch_prepared) {
-                int (ABI *mixer_function)(int *, int) = (int (ABI *)(int *, int))(memory + MixerCode);
-                mixer_function(&value, 0);
+                const uint64_t out = SOS_GUEST_ARG(&value);
+                call_guest(memory + MixerCode, out, 0);
                 CHECK(value == 7);
-                CHECK(mixer_function(&value, 1) == 0 && value == 9);
+                CHECK(call_guest(memory + MixerCode, out, 1) == 0 && value == 9);
                 return_from_stub = 1;
-                CHECK(mixer_function(&value, 0) == 1 && value == 9);
-                int (ABI *checked_mixer)(int *, int) = (int (ABI *)(int *, int))(memory + AbiCheck);
-                CHECK(checked_mixer(&value, 0) == 1 && value == 9);
+                CHECK(call_guest(memory + MixerCode, out, 0) == 1 && value == 9);
+                CHECK(call_guest(memory + AbiCheck, out, 0) == 1 && value == 9);
             }
             if (native_prepared) {
                 setup();
+#if defined(__x86_64__)
                 __asm__ __volatile__("mov %%rsp, %0" : "=r"(stack_end));
                 stack_end += sizeof(uintptr_t);
+#else
+                uint64_t low, high, exit_address;
+                guest_cpu_call_info(&low, &high, &exit_address);
+                stack_end = (uintptr_t)high;
+#endif
                 native_return = memory + Caller + 9;
-                native_update = (void (ABI *)(uintptr_t, const void *))(memory + Caller);
-                native_update((uintptr_t)view, NULL);
+                call_guest(memory + Caller, (uintptr_t)view, 0);
                 CHECK(!game.manual.return_slot && clicks == 0);
                 sample(0);
                 sample(1);
-                native_update((uintptr_t)view, (void *)1);
+                call_guest(memory + Caller, (uintptr_t)view, 1);
                 CHECK(game.manual.finished && !game.acceleration.active && clicks == 1);
                 on_tick(&(SosCheatContext){0}, NULL);
                 CHECK(!game.manual.return_slot && game.acceleration.pending == 1 && speed == 10);
+                sample(0);
             }
         }
     }
@@ -677,6 +828,7 @@ static void test_native_stub(void) {
 #endif
 }
 
+#ifndef PAD_DRIVER
 static void test_image(const Profile *profile, const char *path) {
     if (!path || !*path) return;
     enum { ExistingSpace = SOS_SKIP_INTRO_STUB_BYTES + 32 };
@@ -723,19 +875,40 @@ static void test_image(const Profile *profile, const char *path) {
     printf("  %s: %u dialogue hooks, %u timeline hooks\n", profile->key, result.dialogue_hooks, result.scene_hooks);
     free(image);
 }
+#endif
 
-int main(int argc, char **argv) {
+static void test_all(void) {
     test_input_and_dialogue();
-    test_input_gate();
+    test_diagnostics();
     test_timeline();
     test_invalidation();
     test_intro_replay();
     test_conversation_boundaries();
     test_native_stub();
+}
+
+int main(int argc, char **argv) {
+    if (!guest_start("Skip Dialogue")) return 1;
+#ifdef PAD_DRIVER
+    (void)argc;
+    (void)argv;
+    pad_driver_start(sos_skip_dialogue_input);
+    static const char *const names[] = {"keyboard", "gamepad", "on-screen controller"};
+    for (PadDriverOrigin used = 0; used < PAD_DRIVER_ORIGINS; ++used) {
+        if (!pad_driver_has(used)) continue;
+        const unsigned before = failures;
+        test_pad(used);
+        test_all();
+        printf("  %s: %s to the skipped line: %s\n", pad_driver_name(), names[used], failures == before ? "ok" : "FAIL");
+    }
+#else
+    test_input_gate();
+    test_all();
     if (argc == 3) {
         test_image(&profiles[0], argv[1]);
         test_image(&profiles[1], argv[2]);
     }
+#endif
     printf("Skip Dialogue: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

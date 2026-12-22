@@ -15,6 +15,7 @@
 #include "dcp_copy_pool.h"
 #include "dcp_latency_trace.h"
 #include "dcp_overlay.h"
+#include "dcp_milestone.h"
 #include "dcp_renderer.h"
 #include "dcp_png.h"
 #include "dcp_settings.h"
@@ -34,6 +35,8 @@
 #include "core/memory.h"
 #include "core/signals.h"
 #include "sdl_window.h"
+#include "video_core/renderer_vulkan/vk_compat_device.h"
+#include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 
 extern "C" {
@@ -52,6 +55,7 @@ int32_t* runtime_errno(void);
 void runtime_memory_set_gpu_hooks(RuntimeGpuRange map, RuntimeGpuRange unmap, RuntimeGpuRange invalidate);
 // dcp_gpu_list.cpp
 int dcp_check_vulkan(char* cause, size_t cause_size, char* advice, size_t advice_size);
+int dcp_vulkan_profile_blocks(void);
 // runtime_log.c
 void runtime_log_flush(void);
 void runtime_log_mark_clean_exit(void);
@@ -198,7 +202,22 @@ std::thread g_window_thread;
 std::mutex g_window_mutex;
 std::condition_variable g_window_cv;
 bool g_window_ready;
+std::mutex g_last_error_mutex;
+std::string g_last_error;
 } // namespace
+
+// Stable capability identity verified in the packaged native library by tools/build-android.ps1.
+// dcpgpu_init prints it, so optimized and gc-sections builds keep the string exactly when the video core is linked.
+static const char kVideoCoreCapabilityIdentity[] = "SOS_CAPABILITY:VIDEO_CORE=vulkan-shadps4-v1";
+
+extern "C" const char* dcpgpu_video_core_identity(void) {
+    return kVideoCoreCapabilityIdentity;
+}
+
+extern "C" const char* dcpgpu_last_error(void) {
+    std::scoped_lock lock{g_last_error_mutex};
+    return g_last_error.c_str();
+}
 
 extern "C" int dcpgpu_available(void) {
     return 1;
@@ -207,15 +226,28 @@ extern "C" int dcpgpu_available(void) {
 // Each renderer needs its own kind of window, so Auto asks whether Vulkan can run before there is one.
 static void SelectRenderer() {
     sos_startup_phase("renderer selection");
+#ifdef __ANDROID__
+    // Vulkan is the only renderer built: it starts and reports what the device lacks.
+    const auto choice = DcpRenderer::Auto;
+    const char* cause = "";
+    const bool vulkan_usable = true;
+#else
     const auto choice = DcpRenderer::Choice(DcpSettings::Get().renderer.load());
     char cause[320] = "", advice[320] = "";
+    // A Vulkan level forced by SOS_VULKAN_PROFILE keeps Vulkan: the renderer then reports what it lacks.
     const bool vulkan_usable = choice != DcpRenderer::Auto ||
-                               dcp_check_vulkan(cause, sizeof(cause), advice, sizeof(advice));
+                               dcp_check_vulkan(cause, sizeof(cause), advice, sizeof(advice)) ||
+                               dcp_vulkan_profile_blocks();
+#endif
     const auto resolution = DcpRenderer::Resolve(choice, vulkan_usable, cause);
     DcpRenderer::SetActive(resolution.backend);
     std::printf("Renderer: selected %s, active %s\n",
                 std::string(DcpRenderer::ChoiceKeys[choice]).c_str(),
                 DcpRenderer::BackendName(resolution.backend));
+    if (resolution.backend == DcpRenderer::Backend::Vulkan) {
+        std::printf("Renderer: Vulkan level requested %s\n",
+                    std::string(VulkanCompat::ProfileName(Vulkan::Compat::ReadRequest().profile)).c_str());
+    }
     if (!resolution.fallback_reason.empty()) {
         std::printf("Renderer: Auto fell back to OpenGL: %s\n", resolution.fallback_reason.c_str());
     }
@@ -229,13 +261,19 @@ static_assert(DCP_GPU_FEATURE_RENDER_RESOLUTION == DcpSettings::RenderResolution
               DCP_GPU_FEATURE_SKIP_INTRO == DcpSettings::SkipIntro);
 
 extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
+    {
+        std::scoped_lock lock{g_last_error_mutex};
+        g_last_error.clear();
+    }
     Common::DeviceLost::Global().SetExitFlush([] {
         std::fprintf(stderr, "Startup phase: %s\n", sos_startup_phase_current());
         std::fflush(stderr);
         runtime_log_mark_crash();
         runtime_log_flush();
     });
+    std::printf("GPU: %s\n", kVideoCoreCapabilityIdentity);
     DcpSettings::Load(config->settings_file);
+    DcpOverlay::ApplyUiLanguage(DcpSettings::Get().ui_language);
     DcpSettings::Get().features = config->features;
     EmulatorSettings.SetInternalScreenSize(u32(config->display_width), u32(config->display_height));
     SelectRenderer();
@@ -259,7 +297,12 @@ extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
         }
         g_window_cv.notify_all();
         while (window->PollEvents()) {
+#ifdef __ANDROID__
+            // The game reads its pads itself: this thread only feeds the port's menus.
+            SDL_Delay(window->Visibility().hidden ? 50 : 8);
+#else
             SDL_Delay(2);
+#endif
         }
         sos_startup_phase("runtime window closed");
         LOG_INFO(Frontend, "Window closed by user");
@@ -278,9 +321,24 @@ extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
     }
     Core::Loader::SymbolsResolver resolver;
     // GnmDriver creates the presenter that the VideoOut present thread uses.
-    Libraries::GnmDriver::RegisterLib(&resolver);
-    Libraries::VideoOut::RegisterLib(&resolver);
+    try {
+        Libraries::GnmDriver::RegisterLib(&resolver);
+        Libraries::VideoOut::RegisterLib(&resolver);
+    } catch (const std::exception& error) {
+        {
+            std::scoped_lock lock{g_last_error_mutex};
+            g_last_error = error.what();
+        }
+        std::printf("GPU: initialization failed cleanly: %s\n", error.what());
+        std::fflush(stdout);
+        return -1;
+    }
+#ifndef SOS_ANDROID_NO_AVPLAYER
     Libraries::AvPlayer::RegisterLib(&resolver);
+#else
+    std::printf("GPU: AvPlayer not built into this package (no FFmpeg for Android): its imports stay unresolved\n");
+#endif
+    DCP_GPU_MILESTONE("Complete GPU runtime initialized");
     return 0;
 }
 
@@ -427,4 +485,21 @@ extern "C" int dcpgpu_text_input_poll(char* out, uint64_t size) {
         out[n] = 0;
     }
     return state;
+}
+
+extern "C" void dcpgpu_set_diag_dir(const char* dir, const char* session_log_path) {
+    Vulkan::PixelDiag::SetOutputDirectory(dir, session_log_path);
+}
+
+extern "C" void dcpgpu_diag_counters(DcpGpuDiagCounters* out) {
+    if (!out) return;
+    const auto c = Vulkan::PixelDiag::GetCounters();
+    out->draw_calls = c.draw_calls;
+    out->shaders_translated = c.shaders_translated;
+    out->pipelines_created = c.pipelines_created;
+    out->texture_uploads = c.texture_uploads;
+    out->bc_uploads = c.bc_uploads;
+    out->guest_non_black_samples = c.guest_non_black_samples;
+    out->final_non_black_samples = c.final_non_black_samples;
+    out->pixel_diag_enabled = Vulkan::PixelDiag::Enabled() ? 1 : 0;
 }

@@ -16,7 +16,10 @@ typedef struct {
 
 SosSkipDialogueInstall sos_skip_dialogue_install(uint8_t *image, uint64_t size, const char *key,
                                                   uint8_t *stubs, size_t capacity, int enabled);
+/* `down`: RUNTIME_SKIP_FROM_* of the controls that hold the button. */
 void sos_skip_dialogue_input(int down, int blocked, uint64_t source);
+/* Totals of this process in one log line. */
+void sos_skip_dialogue_report(void);
 /* Lines skipped and cutscenes fast-forwarded in this process: a Pit run's time does not rank when it grew. */
 unsigned sos_skip_dialogue_uses(void);
 

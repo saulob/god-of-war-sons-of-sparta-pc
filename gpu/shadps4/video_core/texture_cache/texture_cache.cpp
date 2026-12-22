@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <xxhash.h>
 #include "video_core/amdgpu/liverpool.h"
 
 #include "dcp_amd_water_fix.h"
+#include "dcp_milestone.h"
 #include "dcp_toggles.h"
 #include "common/assert.h"
 #include "common/debug.h"
@@ -17,10 +19,12 @@
 #include "video_core/page_manager.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pixel_diag.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 #include "video_core/texture_cache/aliasing.h"
+#include "video_core/texture_cache/bc_decoder.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/sampler_gc.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -53,6 +57,7 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
         trigger_gc_memory = 0;
         pressure_gc_memory = DEFAULT_PRESSURE_GC_MEMORY;
         critical_gc_memory = DEFAULT_CRITICAL_GC_MEMORY;
+        DCP_GPU_MILESTONE("Texture cache initialized");
         return;
     }
 
@@ -69,6 +74,7 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
         std::max<u64>(std::min(device_local_memory - min_vacancy_critical, min_spacing_critical),
                       DEFAULT_CRITICAL_GC_MEMORY));
     trigger_gc_memory = static_cast<u64>((device_local_memory - mem_threshold) / 2);
+    DCP_GPU_MILESTONE("Texture cache initialized");
 }
 
 TextureCache::~TextureCache() {
@@ -999,6 +1005,11 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     if (!image_id) {
         image_id = slot_images.insert(instance, runtime, slot_image_views, info);
         RegisterImage(image_id);
+        if (evicted_images.Take(EvictedImages::Key(info.guest_address, info.guest_size,
+                                                   u32(info.pixel_format)))) {
+            image_returned_tick = gc_tick;
+            DcpStats::images_returned.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 
     Image& image = slot_images[image_id];
@@ -1124,7 +1135,8 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
     return image.FindView(desc.view_info, false);
 }
 
-ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc) {
+ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc,
+                                         bool shared_view) {
     Image& image = slot_images[image_id];
     image.flags |= ImageFlagBits::GpuModified;
     image.usage.depth_target = 1u;
@@ -1141,7 +1153,9 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
 
     AssociateStencil(image_id, desc.info);
 
-    return image.FindView(desc.view_info, false);
+    ImageViewInfo view_info = desc.view_info;
+    view_info.is_storage &= !shared_view;
+    return image.FindView(view_info, false);
 }
 
 void TextureCache::AssociateStencil(ImageId depth_id, const ImageInfo& depth_info) {
@@ -1261,10 +1275,96 @@ void TextureCache::RefreshImage(Image& image) {
         return;
     }
 
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
 
     const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
+    if (image.IsBcDecompressed()) {
+        const u8* linear_bc = nullptr;
+        size_t linear_bc_size = image.info.guest_size;
+        Vulkan::StagingBufferRef download_staging{};
+        if (image.info.props.is_tiled) {
+            tile_manager.DetileImage(buffer_cache, in_buffer, in_offset, image.info,
+                                     MemoryType::HostCached, &download_staging);
+            scheduler.Finish();
+            download_staging.Invalidate();
+            linear_bc = download_staging.mapped;
+        } else if (!is_gpu_dirty && image.info.guest_address != 0) {
+            linear_bc = std::bit_cast<const u8*>(image.info.guest_address);
+        } else {
+            download_staging =
+                runtime.GetStagingPool().Request(image.info.guest_size, MemoryType::HostCached);
+            const vk::BufferCopy copy_region{
+                .srcOffset = in_offset,
+                .dstOffset = download_staging.offset,
+                .size = image.info.guest_size,
+            };
+            runtime.CopyBuffer(in_buffer, download_staging.buffer, std::span{&copy_region, 1});
+            scheduler.Finish();
+            download_staging.Invalidate();
+            linear_bc = download_staging.mapped;
+        }
+
+        const u32 block_bytes = BcBlockBytes(image.info.pixel_format);
+        const u32 bpp = UncompressedBytesPerPixel(image.info.pixel_format);
+        // bufferOffset must be a multiple of 4 and of the texel size; R8/RG8 mip tails are not.
+        const u64 copy_alignment = std::max<u64>(4, bpp);
+        u64 total_dst_bytes = 0;
+        for (const auto& copy : image_copies) {
+            const u64 slice_bytes =
+                u64(copy.imageExtent.width) * copy.imageExtent.height * bpp;
+            total_dst_bytes = Common::AlignUp(total_dst_bytes, copy_alignment) +
+                              slice_bytes * copy.imageExtent.depth * copy.imageSubresource.layerCount;
+        }
+        auto upload_staging =
+            runtime.GetStagingPool().Request(total_dst_bytes, MemoryType::HostUncached, 16);
+        u64 dst_cursor = 0;
+        for (auto& copy : image_copies) {
+            const u32 row_texels = copy.bufferRowLength ? copy.bufferRowLength : copy.imageExtent.width;
+            const u32 height_texels =
+                copy.bufferImageHeight ? copy.bufferImageHeight : copy.imageExtent.height;
+            const u32 src_row_blocks = Common::DivCeil(row_texels, 4u);
+            const u32 src_col_blocks = Common::DivCeil(height_texels, 4u);
+            const size_t src_slice_stride = size_t(src_row_blocks) * src_col_blocks * block_bytes;
+            const size_t dst_slice_bytes =
+                size_t(copy.imageExtent.width) * copy.imageExtent.height * bpp;
+            const u32 num_slices = copy.imageExtent.depth * copy.imageSubresource.layerCount;
+            const u64 base_src_offset = copy.bufferOffset;
+
+            dst_cursor = Common::AlignUp(dst_cursor, copy_alignment);
+            copy.bufferOffset = upload_staging.offset + dst_cursor;
+            copy.bufferRowLength = 0;
+            copy.bufferImageHeight = 0;
+
+            for (u32 s = 0; s < num_slices; ++s) {
+                const size_t src_off = size_t(base_src_offset) + size_t(s) * src_slice_stride;
+                const size_t src_avail =
+                    src_off < linear_bc_size ? linear_bc_size - src_off : 0;
+                u8* dst_ptr = upload_staging.mapped + dst_cursor;
+                if (!linear_bc ||
+                    !DecompressBcImage2D(image.info.pixel_format, linear_bc + src_off, src_avail,
+                                         copy.imageExtent.width, copy.imageExtent.height,
+                                         src_row_blocks, dst_ptr, dst_slice_bytes)) {
+                    static std::atomic<u32> failures{0};
+                    if (failures.fetch_add(1, std::memory_order_relaxed) < 16) {
+                        LOG_ERROR(Render_Vulkan,
+                                  "BC decode failed ({}, {}x{}, mip {}, slice {}, source offset {} of "
+                                  "{} bytes, guest {:#x}); slice left black",
+                                  vk::to_string(image.info.pixel_format), copy.imageExtent.width,
+                                  copy.imageExtent.height, copy.imageSubresource.mipLevel, s, src_off,
+                                  linear_bc_size, image.info.guest_address);
+                    }
+                    std::memset(dst_ptr, 0, dst_slice_bytes);
+                }
+                dst_cursor += dst_slice_bytes;
+            }
+        }
+        upload_staging.Flush();
+        runtime.UploadImage(&image, upload_staging.buffer, image_copies);
+        Vulkan::PixelDiag::CountTextureUpload(true);
+        return;
+    }
+
     const auto [buffer, offset] =
         tile_manager.DetileImage(buffer_cache, in_buffer, in_offset, image.info);
     for (auto& copy : image_copies) {
@@ -1272,6 +1372,7 @@ void TextureCache::RefreshImage(Image& image) {
     }
 
     runtime.UploadImage(&image, buffer, image_copies);
+    Vulkan::PixelDiag::CountTextureUpload(false);
 }
 
 vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
@@ -1459,7 +1560,7 @@ bool TextureCache::RefreshDirtyPages(Image& image) {
     if (info.props.is_tiled) {
         const auto ranges = image.page_owner->TakeDirty();
         if (!ranges.empty()) {
-            scheduler.EndRendering();
+            scheduler.EndRendering(DcpStats::PassEnd::Image);
             const auto [buffer, offset] =
                 buffer_cache.ObtainBufferForImage(info.guest_address, info.guest_size);
             tile_manager.MergeGuestPages(buffer_cache, image, buffer, offset, ranges);
@@ -1489,7 +1590,7 @@ bool TextureCache::RefreshDirtyPages(Image& image) {
     if (copies.empty()) {
         return true;
     }
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
     const auto [buffer, offset] =
         buffer_cache.ObtainBufferForImage(info.guest_address, info.guest_size);
     for (auto& copy : copies) {
@@ -1642,9 +1743,15 @@ void TextureCache::GarbageCollectImages() {
                 pressure_gc_memory = budget / 100 * 85;
                 critical_gc_memory = budget / 100 * 95;
             }
+            free_block_memory = instance.GetFreeBlockMemory();
         }
     }
-    if (total_used_memory < trigger_gc_memory) {
+    const auto in_use = [&] { return MemoryInUse(total_used_memory, free_block_memory); };
+    DcpStats::device_memory.store(total_used_memory, std::memory_order_relaxed);
+    DcpStats::device_memory_free.store(free_block_memory, std::memory_order_relaxed);
+    DcpStats::device_memory_limit.store(pressure_gc_memory, std::memory_order_relaxed);
+    // What is held may not come near the budget, whatever part of it is free.
+    if (in_use() < trigger_gc_memory && total_used_memory < critical_gc_memory) {
         return;
     }
     std::scoped_lock lock{mutex};
@@ -1654,10 +1761,11 @@ void TextureCache::GarbageCollectImages() {
     size_t num_deletions = 0;
 
     const auto configure = [&](bool allow_aggressive) {
-        pressured = total_used_memory >= pressure_gc_memory;
+        pressured = in_use() >= pressure_gc_memory || total_used_memory >= critical_gc_memory;
         aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
-        ticks_to_destroy = aggresive ? 16 : pressured ? 80 : 160;
-        ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
+        const bool returned = instance.IsIntegrated() && image_returned_tick != 0 &&
+                              gc_tick - image_returned_tick < 3600;
+        ticks_to_destroy = std::min(EvictionAge(aggresive, pressured, returned), gc_tick);
         num_deletions = aggresive ? 40 : pressured ? 20 : 10;
     };
     const auto clean_up = [&](ImageId image_id) {
@@ -1687,6 +1795,9 @@ void TextureCache::GarbageCollectImages() {
             ++gc_downloads;
         }
         ++gc_evictions;
+        DcpStats::images_evicted.fetch_add(1, std::memory_order_relaxed);
+        evicted_images.Add(EvictedImages::Key(image.info.guest_address, image.info.guest_size,
+                                              u32(image.info.pixel_format)));
         FreeImage(image_id);
         if (total_used_memory < critical_gc_memory) {
             if (aggresive) {
@@ -1694,7 +1805,7 @@ void TextureCache::GarbageCollectImages() {
                 aggresive = false;
                 return false;
             }
-            if (pressured && total_used_memory < pressure_gc_memory) {
+            if (pressured && in_use() < pressure_gc_memory) {
                 num_deletions >>= 1;
                 pressured = false;
             }
@@ -1715,9 +1826,9 @@ void TextureCache::GarbageCollectImages() {
     if (pressured || gc_downloads != 0) {
         const auto now = std::chrono::steady_clock::now();
         if (now - gc_report_time >= std::chrono::seconds(5)) {
-            std::printf("Texture cache: memory pressure, %llu of %llu MiB (critical %llu): "
+            std::printf("Texture cache: memory pressure, %llu of %llu MiB (critical %llu held): "
                         "%llu images evicted, %llu written back since the last report\n",
-                        (unsigned long long)(total_used_memory >> 20),
+                        (unsigned long long)(in_use() >> 20),
                         (unsigned long long)(pressure_gc_memory >> 20),
                         (unsigned long long)(critical_gc_memory >> 20),
                         (unsigned long long)gc_evictions, (unsigned long long)gc_downloads);

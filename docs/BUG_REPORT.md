@@ -27,18 +27,22 @@ separate private address; it is never used by the launcher.
 
 ## What a report contains
 
-The player writes a description (10 to 500 characters) and chooses one recent log. The launcher sends:
+The player writes a description (10 to 500 characters) and chooses one recent log. While the page is open, the list
+follows the log folder: a game session that ends, a new log or a crash dump appears within about two seconds, without
+restarting the launcher. A session that just ended with a problem is selected, unless the player already chose a log;
+then the choice stays and a notice says the session was added. The list never changes while a report is being written
+or sent, and nothing is sent without the player. The launcher sends:
 
 | Field | Source |
 |---|---|
 | `description` | What the player wrote, trimmed and scrubbed |
-| `launcher_version` | The PC port version (`0.2.0`) |
+| `launcher_version` | The PC port version (`0.3.0`) |
 | `game_build`, `game_version`, `cusa` | The installed game build (`CUSA57767` 1.00 or 1.01) |
 | `operating_system` | Windows version or Linux distribution |
 | `log_file` | The selected `sons_of_sparta_NNN.log` |
 | `log_clipped` | Whether only the end of a long log was sent |
 | `crash_detected`, `crash_kind`, `last_startup_stage`, `device_lost`, `device_lost_reason`, `device_fault_available`, `device_fault_summary`, `dump_available`, `dump_included` | Bounded crash and GPU diagnostics read from the log |
-| `log_text` | At most 64 KiB of the selected log, after privacy filtering |
+| `log_text` | At most 64 KiB of the selected log, after privacy filtering; a clipped log begins with its session facts (build, device, GPU, driver, display) |
 
 The **session outcome** is not a field: the launcher preview and the dashboard both derive it from `log_text`
 (`launcher/session_outcome.h`, `server/lobby/src/session_outcome.js`, the same cases in

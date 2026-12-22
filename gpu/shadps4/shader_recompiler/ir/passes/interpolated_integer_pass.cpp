@@ -68,6 +68,8 @@ void InterpolatedIntegerPass(IR::Program& program) {
         }
     }
     if (patched) {
+        program.info.interp_summary.integer_fix_count =
+            static_cast<u8>(std::min<u32>(patched, 255u));
         // Shaders compile on several threads at once.
         static std::atomic<u32> shaders{0};
         const u32 count = shaders.fetch_add(1, std::memory_order_relaxed) + 1;

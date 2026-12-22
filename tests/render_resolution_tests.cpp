@@ -12,9 +12,11 @@
 #include <iterator>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "build_images.h"
+#include "dcp_graphics.h"
 #include "dcp_present.h"
 #include "game_profile.h"
 #include "sos_resolution.h"
@@ -389,9 +391,88 @@ void TestRealImages() {
     }
 }
 
+void TestAutomatic() {
+    struct Display {
+        int width, height;
+        const char* shape;
+    };
+    const Display displays[] = {{1920, 1080, "16:9"}, {2560, 1440, "16:9"}, {1366, 768, "16:9"},  {1920, 1200, "16:10"},
+                                {2560, 1600, "16:10"}, {3440, 1440, "21:9"}, {2560, 1080, "21:9"}, {3840, 1600, "21:9"},
+                                {5120, 1440, "32:9"}, {3840, 1080, "32:9"}, {1024, 768, "4:3"},   {1280, 1024, "5:4"},
+                                {2400, 1080, "21:9"}, {1080, 2400, "21:9"}, {1280, 800, "16:10"}, {800, 1280, "16:10"}};
+    for (const Display& display : displays) {
+        const std::string name = std::to_string(display.width) + "x" + std::to_string(display.height);
+        const int resolved = sos_aspect_resolve(SOS_ASPECT_AUTO_KEY, display.width, display.height);
+        Check(!std::strcmp(sos_aspect_ratios[resolved].key, display.shape), "Automatic: " + name + " is " + display.shape);
+        Check(DcpGraphics::ClosestAspectRatio(display.width, display.height).key == display.shape,
+              "in-game menu Automatic agrees: " + name);
+    }
+    Check(sos_aspect_resolve(SOS_ASPECT_AUTO_KEY, 0, 0) == 0 && sos_aspect_resolve(SOS_ASPECT_AUTO_KEY, -1, 900) == 0,
+          "Automatic without a measured display is 16:9");
+    Check(sos_aspect_resolve("21:9", 1024, 768) == 2 && sos_aspect_resolve("4:3", 5120, 1440) == 4,
+          "a listed shape ignores the display");
+    Check(sos_aspect_is_auto("auto") && !sos_aspect_is_auto("16:9") && !sos_aspect_is_auto(nullptr) &&
+              sos_aspect_index(SOS_ASPECT_AUTO_KEY) == 0,
+          "auto is its own key and never a listed shape");
+    Check(DcpGraphics::AutoAspectRatioKey == SOS_ASPECT_AUTO_KEY, "the launcher and the in-game menu share the key");
+    Check(DcpGraphics::AspectRatios.size() == size_t(SOS_ASPECT_COUNT), "the in-game list holds the launcher's shapes");
+    for (int i = 0; i < SOS_ASPECT_COUNT; ++i) {
+        const DcpGraphics::AspectRatio& shape = DcpGraphics::AspectRatios[size_t(i)];
+        Check(shape.key == sos_aspect_ratios[i].key && shape.width == sos_aspect_ratios[i].width &&
+                  shape.height == sos_aspect_ratios[i].height,
+              std::string("in-game shape matches the launcher: ") + sos_aspect_ratios[i].key);
+    }
+}
+
+void TestAutomaticWiring() {
+    const std::string loader = ReadFile(kRoot / "src" / "loader.c");
+    const size_t measure = loader.find("dcpgpu_display_size(sos_monitor_from_settings(settings_file)");
+    Check(measure != std::string::npos && measure < loader.find("sos_apply_render_target(image, size") &&
+              measure < loader.find("dcpgpu_init(&gpu)"),
+          "loader: Automatic measures the display before the patches and before the window");
+    Check(Contains(loader, "sos_aspect_auto_from_settings(settings_file, supported)") &&
+              Contains(loader, "!cpu_only && !check_imports && !prepare_view"),
+          "loader: only a supported build that will open a window measures the display");
+    const std::string window = ReadFile(kRoot / "gpu" / "shim" / "window.cpp");
+    Check(Contains(window, "extern \"C\" int dcpgpu_display_size(int monitor, int* width, int* height)") &&
+              Contains(window, "sos::DisplayForSetting(displays, monitor)") && Contains(window, "if (!video_ready) {\n        SDL_QuitSubSystem(SDL_INIT_VIDEO);"),
+          "desktop: the Monitor setting's display, SDL video released if the query started it");
+    const size_t query = window.find("int dcpgpu_display_size(");
+    const size_t prepare = window.find("sos_video_backend_prepare(0);", query);
+    Check(query != std::string::npos && prepare < window.find("SDL_InitSubSystem(SDL_INIT_VIDEO)", query),
+          "desktop: the display is measured with the video backend the launcher and the game window use");
+    const std::string android = ReadFile(kRoot / "android" / "native" / "gpu_window_android.cpp");
+    Check(Contains(android, "int dcpgpu_display_size(int, int *width, int *height)") &&
+              Contains(android, "dcp_game_surface_size(width, height);"),
+          "Android: the game surface is the display");
+    const std::string settings = ReadFile(kRoot / "launcher" / "settings.cpp");
+    Check(Contains(settings, "return value == SOS_ASPECT_AUTO_KEY || std::any_of(") && !Contains(settings, "sos_aspect_is_auto(value"),
+          "launcher: auto is a valid value, compared on the view without a terminator");
+    {
+        const char padded[] = {'a', 'u', 't', 'o', 'x', 'a', 'u', 't'};
+        const std::string_view whole(padded, 8);
+        Check(whole.substr(0, 4) == SOS_ASPECT_AUTO_KEY && whole.substr(5, 3) != SOS_ASPECT_AUTO_KEY &&
+                  whole.substr(0, 5) != SOS_ASPECT_AUTO_KEY,
+              "a view of auto matches only by length, also with no terminator at its end");
+    }
+    Check(Contains(settings, "{kAspectRatioKey, kDefaultAspectRatio}"), "launcher: the default stays 16:9");
+    const std::string launcher = ReadFile(kRoot / "launcher" / "launcher.cpp");
+    Check(Contains(launcher, "aspects{{SOS_ASPECT_AUTO_KEY, \"Automatic (Match Display)\"}}") &&
+              Contains(launcher, "sos_aspect_resolve(key.c_str(), width, height)"),
+          "launcher: Automatic is a dropdown choice and resolves for the window sizes");
+    const std::string shim_settings = ReadFile(kRoot / "gpu" / "shim" / "dcp_settings.cpp");
+    Check(Contains(shim_settings, "value == DcpGraphics::AutoAspectRatioKey ? value"), "in-game settings keep auto");
+    const std::string menu = ReadFile(kRoot / "gpu" / "shim" / "dcp_options_menu.h");
+    Check(Contains(menu, "{{\"auto\", \"Automatic (Match Display)\"}") &&
+              Contains(menu, "return DcpGraphics::ClosestAspectRatio(width, height);"),
+          "in-game menu: Automatic choice and its window width");
+    const std::string portuguese = ReadFile(kRoot / "launcher" / "localization" / "pt_br_ui_text.inc");
+    Check(Contains(portuguese, "Automatic (Match Display)\tAutom\xc3\xa1tico (igual \xc3\xa0 tela)"), "Portuguese name");
+}
+
 void TestWiring() {
     const std::string loader = ReadFile(kRoot / "src" / "loader.c");
-    for (const char* needle : {"sos_render_target_from_settings(settings_file", "sos_apply_render_target(image, size",
+    for (const char* needle : {"sos_render_target_for_display(", "sos_apply_render_target(image, size",
                                "runtime_sos_set_neo_mode(render_target.neo)",
                                "runtime_memory_set_direct_extra(sos_budget_growth(&render_target))",
                                "render_target.display_width"}) {
@@ -425,6 +506,18 @@ void TestSettingsFile() {
     std::ofstream(file) << "render_resolution = 720p\n";
     target = sos_render_target_from_settings(file.string().c_str(), 1, &resolution, &aspect);
     Check(target.width == 1280 && target.height == 720 && !target.neo, "720p 16:9 stays in base mode");
+    Check(!sos_aspect_auto_from_settings(file.string().c_str(), 1), "a file without aspect_ratio is not Automatic");
+    std::ofstream(file) << "aspect_ratio = auto\nmonitor = 2\n";
+    Check(sos_aspect_auto_from_settings(file.string().c_str(), 1) && !sos_aspect_auto_from_settings(file.string().c_str(), 0),
+          "Automatic is read only for a build with sites");
+    Check(sos_monitor_from_settings(file.string().c_str()) == 2 && sos_monitor_from_settings(nullptr) == 1,
+          "the Monitor setting picks the measured display");
+    target = sos_render_target_for_display(file.string().c_str(), 1, 3440, 1440, &resolution, &aspect);
+    Check(aspect == 2 && target.width > target.height * 2, "Automatic on a 3440x1440 display renders 21:9");
+    target = sos_render_target_for_display(file.string().c_str(), 1, 0, 0, &resolution, &aspect);
+    Check(sos_render_target_is_native(&target) && aspect == 0, "Automatic without a measurement stays 16:9");
+    target = sos_render_target_for_display(file.string().c_str(), 0, 3440, 1440, &resolution, &aspect);
+    Check(sos_render_target_is_native(&target), "Automatic on a build without sites stays native");
     std::error_code ec;
     fs::remove_all(folder, ec);
 }
@@ -438,6 +531,8 @@ int main() {
     TestProfile();
     TestRealImages();
     TestPresentationShape();
+    TestAutomatic();
+    TestAutomaticWiring();
     TestWiring();
     TestSettingsFile();
     std::printf("%d checks, %d failures\n", g_checks, g_failures);

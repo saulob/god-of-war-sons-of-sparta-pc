@@ -15,6 +15,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "build_images.h"
@@ -122,9 +123,7 @@ Table ReadTable(const fs::path& path) {
 }
 
 fs::path TempRoot() {
-    const fs::path parent = "E:\\ClaudeTemp\\opencode";
-    const fs::path base = fs::is_directory(parent) ? parent : fs::temp_directory_path();
-    const fs::path path = base / ("sos_icons_test_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path path = fs::temp_directory_path() / ("sos_icons_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(path);
     return path;
 }
@@ -430,6 +429,73 @@ std::string ReadText(const fs::path& path) {
     std::stringstream text;
     text << in.rdbuf();
     return text.str();
+}
+
+// ---- Progress and cancellation ----------------------------------------------------------------------------------------------
+
+void TestProgress(const Fixture& f) {
+    const std::uint64_t expected = 3 * fs::file_size(f.original.assets) + 2 * fs::file_size(f.original.streamed) + fs::file_size(f.original.bundle);
+    IconProgress progress;
+    std::string report;
+    std::uint64_t seen = 0;
+    bool monotonic = true, sawTotal = false, sawMiddle = false;
+    std::atomic<bool> running{true};
+    std::thread watcher([&] {
+        while (running) {
+            const std::uint64_t total = progress.total.load(), done = progress.done.load();
+            if (total != 0) sawTotal = true;
+            if (done < seen || (total != 0 && done > total)) monotonic = false;
+            if (total != 0 && done > 0 && done < total) sawMiddle = true;
+            seen = done;
+            std::this_thread::yield();
+        }
+    });
+    const IconPatchResult result = PatchControllerIcons(f.original, Folder(f.root / "progress"), report, &progress);
+    running = false;
+    watcher.join();
+    Check(result == IconPatchResult::kPrepared, "a preparation that reports progress prepares the same set");
+    Check(progress.total.load() == expected, "the measured work is the source read, its copy written and read back, the streamed data copied and compared, and the bundle");
+    Check(progress.done.load() == progress.total.load(), "a finished preparation reports all of its work done");
+    Check(sawTotal && monotonic, "the progress another thread reads only grows and never passes the total");
+    Check(sawMiddle, "the progress moves while the files are read and written, not only at the end");
+    Check(Fnv(ReadAll(f.root / "progress" / kIconsAssetsName)) == Fnv(ReadAll(f.root / "out" / kIconsAssetsName)), "reporting progress does not change the prepared assets");
+
+    IconProgress before;
+    before.cancel = true;
+    const IconFiles early = Folder(f.root / "cancel_early");
+    std::string earlyReport;
+    Check(PatchControllerIcons(f.original, early, earlyReport, &before) == IconPatchResult::kCancelled, "a preparation cancelled before it starts stops at its first block");
+    ExpectNoOutput(early, "cancelled at once");
+
+    IconProgress middle;
+    const IconFiles partway = Folder(f.root / "cancel_partway");
+    std::atomic<bool> stop{false};
+    std::thread canceller([&] {
+        while (!stop) {
+            const std::uint64_t total = middle.total.load();
+            if (total != 0 && middle.done.load() > total / 2) {
+                middle.cancel = true;
+                return;
+            }
+            std::this_thread::yield();
+        }
+    });
+    std::string middleReport;
+    const IconPatchResult cancelled = PatchControllerIcons(f.original, partway, middleReport, &middle);
+    stop = true;
+    canceller.join();
+    Check(cancelled == IconPatchResult::kCancelled && middleReport.find("Cancelled") != std::string::npos, "a preparation cancelled halfway stops and says so");
+    ExpectNoOutput(partway, "cancelled halfway");
+
+    const fs::path media = MediaWith(f.root / "cancel_media", f.original), cache = f.root / "cancel_cache";
+    IconProgress refused;
+    refused.cancel = true;
+    std::string prepareReport;
+    const IconPlan plan = PrepareControllerIcons(media, cache, prepareReport, &refused);
+    Check(plan.kind == IconPlanKind::kUseOriginal && plan.note.find("cancelled") != std::string::npos, "a cancelled preparation leaves the game's own files in use");
+    Check(!fs::exists(cache / "controller_icons.stamp") && !fs::exists(cache / kIconsAssetsName) && !fs::exists(cache / "resources.assets.new") && !fs::exists(cache / "icons.bundle.new"),
+          "a cancelled preparation keeps no stamp, copy or temporary file");
+    Check(PlanControllerIcons(media, cache).kind == IconPlanKind::kPrepare, "the next start prepares again");
 }
 
 void TestCache(const Fixture& f) {
@@ -991,6 +1057,7 @@ int main() {
         timed("bundle prepared", [&] { TestBundlePrepared(f, out); });
         timed("bundle refusals", [&] { TestBundleRefusals(f); });
         if (!bundleOnly) {
+            timed("progress and cancellation", [&] { TestProgress(f); });
             timed("untouched objects", [&] { TestUntouchedObjects(f, out); });
             timed("states", [&] { TestStates(f, out); });
             timed("cache", [&] { TestCache(f); });

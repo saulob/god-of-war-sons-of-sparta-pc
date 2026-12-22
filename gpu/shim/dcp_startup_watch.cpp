@@ -148,6 +148,9 @@ std::atomic<bool> any_present{false};
 std::atomic<const void*> first_video_source{nullptr};
 enum : int { kNoVideoFrame, kVideoFrameDelivered, kVideoFrameShown };
 std::atomic<int> video_frame{kNoVideoFrame};
+constexpr unsigned kNumberedVideos = 4;
+std::atomic<const void*> playing_video{nullptr};
+std::atomic<unsigned> videos{0};
 } // namespace
 
 void Presented() {
@@ -189,6 +192,27 @@ extern "C" void dcpgpu_startup_video_frame(const void* source) {
         video_frame.compare_exchange_strong(none, kVideoFrameDelivered)) {
         sos_startup_milestone("first video frame");
     }
+    if (playing_video.load(std::memory_order_relaxed) != source && playing_video.exchange(source) != source) {
+        const unsigned number = videos.fetch_add(1) + 1;
+        if (number <= kNumberedVideos) {
+            sos_startup_milestone("video %u started", number);
+        }
+    }
+}
+
+extern "C" void dcpgpu_startup_video_ended(const void* source) {
+    using namespace DcpStartupWatch;
+    const void* playing = source;
+    if (playing_video.compare_exchange_strong(playing, nullptr)) {
+        const unsigned number = videos.load();
+        if (number <= kNumberedVideos) {
+            sos_startup_milestone("video %u ended", number);
+        }
+    }
+}
+
+extern "C" std::uint64_t dcpgpu_frames_prepared() {
+    return DcpPresent::g_progress.videoout_images.load(std::memory_order_acquire);
 }
 
 namespace DcpFirstOps {

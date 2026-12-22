@@ -94,17 +94,63 @@ function New-ProgressReporter([string[]]$Names, [double]$Now, [bool]$Interactive
         EtaShown = $null
         EtaShownAt = $Now
         Write = $Write
+        Jobs = 1
+        Background = New-Object System.Collections.Generic.List[object]
+        Estimates = $null
+        Alone = @{}
+        Cached = 0
+        Reused = 0
     }
 }
+
+# The names of what is running now: the group of a sequential run, or the groups running beside each other.
+function Get-ProgressActive($R) {
+    if ($R.Running) { return $R.Name }
+    return (@($R.Background | ForEach-Object { $_.Name }) -join ', ')
+}
+
+function Test-ProgressActive($R) { return ($R.Running -or $R.Background.Count -gt 0) }
 
 function Get-GroupFraction($R) {
     if (-not $R.Running -or $null -eq $R.Checks -or $null -eq $R.Expected -or $R.Expected -le 0) { return 0.0 }
     return [Math]::Max(0.0, [Math]::Min([double]$R.Checks / [double]$R.Expected, 0.99))
 }
 
+# The time left from the history of each group still to do: what runs beside others shares the workers, what runs alone adds up.
+# A running group counts what its estimate has left, and a quarter of it once it passed it. Groups reused from a result cost nothing.
+function Get-HistoryEta($R, [double]$Now) {
+    $finished = @{}
+    foreach ($result in $R.Results) { $finished[$result.Name] = $true }
+    $shared = 0.0
+    $alone = 0.0
+    $longest = 0.0
+    foreach ($name in $R.Names) {
+        if ($finished.ContainsKey($name)) { continue }
+        $estimate = if ($R.Estimates.ContainsKey($name)) { [double]$R.Estimates[$name] } else { 20.0 }
+        $started = $null
+        if ($R.Running -and $R.Name -eq $name) { $started = $R.GroupStart }
+        foreach ($entry in $R.Background) { if ($entry.Name -eq $name) { $started = $entry.Start } }
+        if ($null -ne $started) {
+            $elapsed = ConvertTo-SafeSeconds ($Now - $started)
+            $estimate = if ($elapsed -lt $estimate) { $estimate - $elapsed } else { 0.25 * $estimate }
+        }
+        if ($R.Alone.ContainsKey($name)) { $alone += $estimate } else { $shared += $estimate; $longest = [Math]::Max($longest, $estimate) }
+    }
+    return ConvertTo-SafeSeconds ([Math]::Max($shared / [Math]::Max(1, $R.Jobs), $longest) + $alone)
+}
+
 function Get-ProgressEta($R, [double]$Now) {
-    $timed = @($R.Results | Where-Object { $_.State -ne 'SKIPPED' })
+    if ($R.Estimates -and $R.Total -gt 0) {
+        $sinceShown = $Now - $R.EtaShownAt
+        if ($null -ne $R.EtaShown -and $sinceShown -ge 0 -and $sinceShown -lt 1) { return $R.EtaShown }
+        $raw = Get-HistoryEta $R $Now
+        $R.EtaShown = if ($null -eq $R.EtaShown) { $raw } else { 0.7 * $raw + 0.3 * [Math]::Max(0.0, $R.EtaShown - ($Now - $R.EtaShownAt)) }
+        $R.EtaShownAt = $Now
+        return $R.EtaShown
+    }
+    $timed = @($R.Results | Where-Object { $_.State -notin 'SKIPPED', 'INTERRUPTED', 'CACHED', 'REUSED' })
     if ($timed.Count -eq 0 -or $R.Total -le 0) { return $null }
+    if ($R.Jobs -gt 1 -and $R.Done -lt 2) { return $null }
     $average = ($timed | Measure-Object -Property Seconds -Average).Average
     $remaining = $R.Total - $R.Done
     $current = 0.0
@@ -116,7 +162,8 @@ function Get-ProgressEta($R, [double]$Now) {
     }
     $sinceShown = $Now - $R.EtaShownAt
     if ($null -ne $R.EtaShown -and $sinceShown -ge 0 -and $sinceShown -lt 1) { return $R.EtaShown }
-    $raw = ConvertTo-SafeSeconds ($current + $average * [Math]::Max(0, $remaining))
+    if ($R.Jobs -gt 1) { $remaining = $R.Total - $R.Done - 0.5 * $R.Background.Count; $current = 0.0 }
+    $raw = ConvertTo-SafeSeconds (($current + $average * [Math]::Max(0, $remaining)) / [Math]::Max(1, $R.Jobs))
     if ($null -eq $R.EtaShown) { $smoothed = $raw }
     else { $smoothed = 0.7 * $raw + 0.3 * [Math]::Max(0.0, $R.EtaShown - ($Now - $R.EtaShownAt)) }
     $R.EtaShown = ConvertTo-SafeSeconds $smoothed
@@ -133,9 +180,10 @@ function Get-PreviousText($R) {
 function Format-ProgressBlock($R, [double]$Now) {
     $percent = Get-ProgressPercent $R.Done $R.Total (Get-GroupFraction $R) $R.Running
     $head = '{0} {1}% | {2}/{3} groups' -f (Format-ProgressBar $percent), $percent, $R.Done, $R.Total
-    $name = if ($R.Running) { $R.Name } elseif ($R.Done -ge $R.Total) { 'complete' } else { 'waiting' }
+    $name = if (Test-ProgressActive $R) { Get-ProgressActive $R } elseif ($R.Done -ge $R.Total) { 'complete' } else { 'waiting' }
     $times = 'Elapsed: {0}' -f (Format-Elapsed ($Now - $R.RunStart))
     if ($R.Running) { $times += ' | Group: {0}' -f (Format-Elapsed ($Now - $R.GroupStart)) }
+    elseif ($R.Background.Count) { $times += ' | Running: {0}' -f $R.Background.Count }
     $times += ' | ETA: {0}' -f (Format-Eta (Get-ProgressEta $R $Now))
     $lines = @($head, $name, $times)
     if ($R.Running) { $lines += 'Checks: {0}' -f (Format-ChecksText $R.Checks $R.Expected $R.Estimate) }
@@ -146,6 +194,13 @@ function Format-ProgressBlock($R, [double]$Now) {
 function Get-ProgressSpinnerFrame([long]$Tick) { '|/-\'[[int](((($Tick % 4) + 4) % 4))] }
 
 function Format-HeartbeatDetail($R, [double]$Now) {
+    if ($R.Estimates -and -not $R.Running) {
+        $longest = 0.0
+        foreach ($entry in $R.Background) { $longest = [Math]::Max($longest, $Now - $entry.Start) }
+        $reuse = if ($R.Cached + $R.Reused) { ' | reused {0} (cached {1})' -f ($R.Cached + $R.Reused), $R.Cached } else { '' }
+        return 'running {0}, longest {1}{2} | ETA {3}' -f $R.Background.Count, (Format-Elapsed $longest), $reuse, (Format-Eta (Get-ProgressEta $R $Now))
+    }
+    if (-not $R.Running) { return 'running {0} | ETA {1}' -f $R.Background.Count, (Format-Eta (Get-ProgressEta $R $Now)) }
     'group {0} | ETA {1} | checks {2}' -f (Format-Elapsed ($Now - $R.GroupStart)), (Format-Eta (Get-ProgressEta $R $Now)), (Format-ChecksText $R.Checks $R.Expected $R.Estimate)
 }
 
@@ -153,11 +208,12 @@ function Format-ProgressLine($R, [double]$Now, [int]$Width) {
     $percent = Get-ProgressPercent $R.Done $R.Total (Get-GroupFraction $R) $R.Running
     $spinner = Get-ProgressSpinnerFrame $R.Tick
     $detail = Format-HeartbeatDetail $R $Now
-    $line = '[{0}] {1} {2}% | {3}/{4} groups | {5} | {6}' -f $spinner, (Format-ProgressBar $percent), $percent, $R.Done, $R.Total, $R.Name, $detail
+    $active = Get-ProgressActive $R
+    $line = '[{0}] {1} {2}% | {3}/{4} groups | {5} | {6}' -f $spinner, (Format-ProgressBar $percent), $percent, $R.Done, $R.Total, $active, $detail
     if ($Width -le 8 -or $line.Length -le $Width) { return $line }
     $compact = '[{0}] {1}% {2}/{3} {4} | {5}' -f $spinner, $percent, $R.Done, $R.Total, '{0}', $detail
     $room = $Width - ($compact -f '').Length
-    $name = if ($R.Name.Length -le $room) { $R.Name } else { $R.Name.Substring(0, [Math]::Max(1, $room - 3)) + '...' }
+    $name = if ($active.Length -le $room) { $active } else { $active.Substring(0, [Math]::Max(1, $room - 3)) + '...' }
     $line = $compact -f $name
     if ($line.Length -gt $Width) { $line = $line.Substring(0, $Width - 3) + '...' }
     return $line
@@ -183,7 +239,7 @@ function Write-ProgressUpdate($R, [double]$Now) {
         $R.Tick++
         return
     }
-    & $R.Write ('RUNNING {0} | {1}' -f $R.Name, (Format-HeartbeatDetail $R $Now)) $false
+    & $R.Write ('RUNNING {0} | {1}' -f (Get-ProgressActive $R), (Format-HeartbeatDetail $R $Now)) $false
 }
 
 function Start-ProgressGroup($R, [string]$Name, [double]$Now) {
@@ -206,7 +262,7 @@ function Set-ProgressChecks($R, [double]$Now, $Checks, $Expected = $null, [bool]
 }
 
 function Update-Progress($R, [double]$Now, [switch]$Force) {
-    if (-not $R.Running) { return $false }
+    if (-not (Test-ProgressActive $R)) { return $false }
     if (-not $Force -and ($Now - $R.LastEmit) -lt ($R.Interval - 0.05)) { return $false }
     Write-ProgressUpdate $R $Now
     return $true
@@ -222,8 +278,30 @@ function Complete-ProgressGroup($R, [string]$State, [double]$Now, $Checks = $nul
     $R.Expected = $null
 }
 
+# A group whose result was reused instead of run: counted at once, with no time of its own.
+function Add-ProgressReused($R, [string]$Name, [string]$State, [double]$Now) {
+    $R.Results.Add([pscustomobject]@{ Name = $Name; State = $State; Seconds = 0.0; Checks = $null })
+    $R.Done = [Math]::Min($R.Done + 1, $R.Total)
+    if ($State -eq 'CACHED') { $R.Cached++ } else { $R.Reused++ }
+}
+
+# A group that runs beside others (tools\test.ps1 -TestJobs): counted when it ends, in the order it ends.
+function Start-ProgressBackground($R, [string]$Name, [double]$Now) {
+    $R.Background.Add([pscustomobject]@{ Name = $Name; Start = $Now })
+    foreach ($line in (Format-ProgressBlock $R $Now)) { & $R.Write $line $false }
+    $R.LastEmit = $Now
+}
+
+function Complete-ProgressBackground($R, [string]$Name, [string]$State, [double]$Now, $Checks = $null) {
+    $entry = @($R.Background | Where-Object { $_.Name -eq $Name } | Select-Object -First 1)
+    if ($entry.Count -eq 0) { return }
+    [void]$R.Background.Remove($entry[0])
+    $R.Results.Add([pscustomobject]@{ Name = $Name; State = $State; Seconds = (ConvertTo-SafeSeconds ($Now - $entry[0].Start)); Checks = $Checks })
+    $R.Done = [Math]::Min($R.Done + 1, $R.Total)
+}
+
 function Get-SlowestGroups($R, [int]$Count = 3) {
-    $ranked = @($R.Results | Where-Object { $_.State -ne 'SKIPPED' } | Sort-Object -Property @{ Expression = 'Seconds'; Descending = $true }, @{ Expression = 'Name'; Descending = $false })
+    $ranked = @($R.Results | Where-Object { $_.State -notin 'SKIPPED', 'INTERRUPTED', 'CACHED', 'REUSED' } | Sort-Object -Property @{ Expression = 'Seconds'; Descending = $true }, @{ Expression = 'Name'; Descending = $false })
     return @($ranked | Select-Object -First $Count)
 }
 

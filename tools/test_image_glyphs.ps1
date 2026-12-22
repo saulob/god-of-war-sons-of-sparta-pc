@@ -22,7 +22,7 @@ try {
     $rootText = $root.Replace('\', '/')
 
     function Build-Object([string]$Source, [string]$Object, [string[]]$Extra = @()) {
-        & (Join-Path $tc.Bin 'clang.exe') '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-Werror' '-O1' '-D_WIN32_WINNT=0x0A00' '-I' $launcher '-I' $src @Extra '-c' $Source '-o' $Object
+        $null = Invoke-ClangBuild (Join-Path $tc.Bin 'clang.exe') (@('--target=x86_64-w64-mingw32', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', '-D_WIN32_WINNT=0x0A00', '-I', $launcher, '-I', $src) + @($Extra) + @('-c', $Source, '-o', $Object)) @($temp)
         if ($LASTEXITCODE -ne 0) { throw "could not compile $Source" }
     }
 
@@ -36,8 +36,8 @@ try {
         $shared += $object
     }
     $testObject = Join-Path $temp 'image_glyphs_tests.o'
-    & (Join-Path $tc.Bin 'clang++.exe') '--target=x86_64-w64-mingw32' '-std=c++20' '-Wall' '-Wextra' '-Werror' '-O1' (Get-StringDefine 'SOS_SOURCE_DIR' $rootText) `
-        '-I' $launcher '-I' $src '-c' (Join-Path $root 'tests\image_glyphs_tests.cpp') '-o' $testObject
+    $null = Invoke-ClangBuild (Join-Path $tc.Bin 'clang++.exe') @('--target=x86_64-w64-mingw32', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-O1', (Get-StringDefine 'SOS_SOURCE_DIR' $rootText),
+        '-I', $launcher, '-I', $src, '-c', (Join-Path $root 'tests\image_glyphs_tests.cpp'), '-o', $testObject) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the image glyph test' }
 
     function Build-Test([string]$Object, [string]$Exe) {
@@ -91,7 +91,7 @@ try {
         @{ Old = '    return style == SOS_PROMPTS_XBOX ? SOS_GLYPH_HOOK_TEXT_ATLAS : 0;'; New = '    return SOS_GLYPH_HOOK_TEXT_ATLAS;'; What = 'PlayStation prompts install the hooks' }
         @{ Old = '        else if (fnv1a(FNV_OFFSET, image + hook->method, hook->length) != hook->hash) reason = "a hooked method is not the verified code";'; New = ''; What = 'a changed method is hooked' }
         @{ Old = '    if (!reason && services != site->services_hash) reason = "the code the handlers call is not the verified code";'; New = '    (void)services;'; What = 'the called functions are not verified' }
-        @{ Old = '(uintptr_t)sos_image_glyphs_on_set_sprite, (uintptr_t)sos_prompt_hook_handler}'; New = '(uintptr_t)sos_image_glyphs_on_set_sprite, (uintptr_t)sos_image_glyphs_on_enable}'; What = 'the text atlas hook calls another handler' }
+        @{ Old = '(const void *)sos_prompt_hook_handler, "glyph text hook"'; New = '(const void *)sos_image_glyphs_on_enable, "glyph text hook"'; What = 'the text atlas hook calls another handler' }
         @{ Old = '    method[5] = 0x90;'; New = '    method[5] = 0xcc;'; What = 'the sixth stolen byte is a trap' }
         @{ Old = '    put_rel32(at, at + 4, method + SOS_GLYPH_HOOK_STOLEN);'; New = '    put_rel32(at, at + 4, method);'; What = 'the stub returns into the hook' }
     )

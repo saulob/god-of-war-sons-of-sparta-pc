@@ -7,6 +7,13 @@
 #include "common/gpu_trace.h"
 #include "common/logging/log.h"
 
+#ifdef __ANDROID__
+#include "dcpgpu.h"
+// stderr is a pipe the app drains on a thread: drain it before _Exit, or the reason is lost.
+extern "C" void dcp_log_block(const char* text);
+extern "C" void dcp_vulkan_driver_fatal_stop(const char* what, unsigned long long frames_shown);
+#endif
+
 void assert_fail_impl() {
     // After a device loss the first device-lost report is the crash reason, not this assertion.
     if (Common::DeviceLost::IsLost()) {
@@ -23,6 +30,12 @@ void assert_fail_impl() {
     if (auto* flush = Common::DeviceLost::Global().ExitFlush()) {
         flush();
     }
+#ifdef __ANDROID__
+    uint64_t flips = 0, presented = 0;
+    dcpgpu_frame_counts(&flips, &presented);
+    dcp_vulkan_driver_fatal_stop("GPU library assertion failed", presented);
+    dcp_log_block("");
+#endif
     std::_Exit(23);
 }
 

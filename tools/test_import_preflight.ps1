@@ -11,10 +11,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 $python = Get-Python
 if (-not $python) { Stop-Tool 'Python 3 not found. Run tools\setup.ps1.' }
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_import_preflight_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'import_preflight'
 $script = Join-Path $root 'scripts\preflight_imports.py'
 $result = 0
 
@@ -88,6 +85,6 @@ try {
         $result = 1
     }
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

@@ -13,6 +13,7 @@
 
 #include <dlfcn.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -21,13 +22,22 @@
 #include "online/random.h"
 #include "online/websocket_frame.h"
 
+#ifdef __ANDROID__
+#include <dirent.h>
+
+#include "net/websocket.h"
+
+extern "C" void* sos_android_openssl_symbol(const char* name);
+#endif
+
 namespace sos::online {
 namespace {
 
 using ws::Base64;
 
 // libssl is loaded at run time: an AppImage cannot carry a GPL-compatible copy, and distributions ship either
-// libssl.so.3 or libssl.so.1.1. Both export these functions with the same signatures.
+// libssl.so.3 or libssl.so.1.1. Both export these functions with the same signatures. Android links OpenSSL statically
+// and privately (android/native/openssl_symbols_android.cpp hands out the same functions).
 struct SSL_CTX;
 struct SSL;
 struct SSL_METHOD;
@@ -56,19 +66,26 @@ struct OpenSsl {
   int (*SSL_read)(SSL*, void*, int);
   int (*SSL_write)(SSL*, const void*, int);
   int (*SSL_get_error)(const SSL*, int);
+  int (*SSL_CTX_load_verify_locations)(SSL_CTX*, const char*, const char*);
+  void (*ERR_clear_error)();
 };
 
 const OpenSsl* LoadOpenSsl() {
   static const OpenSsl* loaded = [] () -> const OpenSsl* {
+#ifdef __ANDROID__
+    const auto lookup = [](const char* name) { return sos_android_openssl_symbol(name); };
+#else
     void* library = nullptr;
     for (const char* name : {"libssl.so.3", "libssl.so.1.1", "libssl.so"}) {
       if ((library = dlopen(name, RTLD_NOW | RTLD_LOCAL))) break;
     }
     if (!library) return nullptr;
+    const auto lookup = [library](const char* name) { return dlsym(library, name); };
+#endif
     static OpenSsl table;
     bool complete = true;
     const auto take = [&](auto& function, const char* name) {
-      function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(dlsym(library, name));
+      function = reinterpret_cast<std::remove_reference_t<decltype(function)>>(lookup(name));
       complete = complete && function;
     };
     take(table.TLS_client_method, "TLS_client_method");
@@ -86,6 +103,10 @@ const OpenSsl* LoadOpenSsl() {
     take(table.SSL_read, "SSL_read");
     take(table.SSL_write, "SSL_write");
     take(table.SSL_get_error, "SSL_get_error");
+#ifdef __ANDROID__
+    take(table.SSL_CTX_load_verify_locations, "SSL_CTX_load_verify_locations");
+    take(table.ERR_clear_error, "ERR_clear_error");
+#endif
     return complete ? &table : nullptr;
   }();
   return loaded;
@@ -93,6 +114,21 @@ const OpenSsl* LoadOpenSsl() {
 
 // Only called once a TLS stream exists, so the library is loaded.
 const OpenSsl& Ssl() { return *LoadOpenSsl(); }
+
+#ifdef __ANDROID__
+// OpenSSL's defaults name no store on Android, and its system CA files are not named by subject hash: each is loaded.
+void LoadSystemCaDirectory(const OpenSsl& lib, SSL_CTX* context) {
+  const std::string directory = sos::net::system_ca_directory(
+    [](const std::string& path) { return access(path.c_str(), R_OK | X_OK) == 0; });
+  if (DIR* listing = directory.empty() ? nullptr : opendir(directory.c_str())) {
+    for (const dirent* entry; (entry = readdir(listing));)
+      if (entry->d_name[0] != '.')
+        lib.SSL_CTX_load_verify_locations(context, (directory + "/" + entry->d_name).c_str(), nullptr);
+    closedir(listing);
+  }
+  lib.ERR_clear_error();
+}
+#endif
 
 int Connect(const WsUrl& url, int timeout_ms, std::string* error) {
   addrinfo hints{};
@@ -315,6 +351,9 @@ std::unique_ptr<PosixSocket> OpenStream(const WsUrl& parts, int timeout_ms, std:
     if (context) {
       lib->SSL_CTX_ctrl(context, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, nullptr);
       lib->SSL_CTX_set_default_verify_paths(context);
+#ifdef __ANDROID__
+      LoadSystemCaDirectory(*lib, context);
+#endif
       lib->SSL_CTX_set_verify(context, SSL_VERIFY_PEER, nullptr);
       ssl = lib->SSL_new(context);
     }

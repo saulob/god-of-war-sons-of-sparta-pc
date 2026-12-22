@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "sos_exit_game_sites.h"
+#include "sos_guest_call.h"
 #include "sos_skip_intro.h"
 
 enum {
@@ -246,13 +247,18 @@ int sos_exit_game_install(uint8_t *image, uint64_t size, const char *build_key, 
         return 0;
     }
 
-    emit_skip_stub(s_toggle, (uint64_t)(uintptr_t)sos_exit_game_on_toggle, m_toggle, SOS_EXIT_GAME_TOGGLE_STOLEN,
-                   m_toggle + SOS_EXIT_GAME_TOGGLE_STOLEN);
-    emit_skip_stub(s_confirm, (uint64_t)(uintptr_t)sos_exit_game_on_confirm, m_confirm, SOS_EXIT_GAME_CONFIRM_STOLEN,
-                   m_confirm + SOS_EXIT_GAME_CONFIRM_STOLEN);
-    emit_quit_stub(s_quit, (uint64_t)(uintptr_t)sos_exit_game_on_quit_app);
-    emit_text_stub(s_text, (uint64_t)(uintptr_t)sos_exit_game_on_text, m_text, SOS_EXIT_GAME_TEXT_STOLEN,
-                   m_text + SOS_EXIT_GAME_TEXT_STOLEN);
+    const uint64_t on_toggle = sos_guest_handler((const void *)sos_exit_game_on_toggle, "exit game toggle");
+    const uint64_t on_confirm = sos_guest_handler((const void *)sos_exit_game_on_confirm, "exit game confirm");
+    const uint64_t on_quit = sos_guest_handler((const void *)sos_exit_game_on_quit_app, "exit game quit");
+    const uint64_t on_text = sos_guest_handler((const void *)sos_exit_game_on_text, "exit game text");
+    if (!on_toggle || !on_confirm || !on_quit || !on_text) {
+        if (message && message_size) snprintf(message, message_size, "unavailable: the guest CPU cannot call the handlers");
+        return 0;
+    }
+    emit_skip_stub(s_toggle, on_toggle, m_toggle, SOS_EXIT_GAME_TOGGLE_STOLEN, m_toggle + SOS_EXIT_GAME_TOGGLE_STOLEN);
+    emit_skip_stub(s_confirm, on_confirm, m_confirm, SOS_EXIT_GAME_CONFIRM_STOLEN, m_confirm + SOS_EXIT_GAME_CONFIRM_STOLEN);
+    emit_quit_stub(s_quit, on_quit);
+    emit_text_stub(s_text, on_text, m_text, SOS_EXIT_GAME_TEXT_STOLEN, m_text + SOS_EXIT_GAME_TEXT_STOLEN);
 
     patch_entry(m_toggle, SOS_EXIT_GAME_TOGGLE_STOLEN, s_toggle);
     patch_entry(m_confirm, SOS_EXIT_GAME_CONFIRM_STOLEN, s_confirm);
@@ -263,6 +269,9 @@ int sos_exit_game_install(uint8_t *image, uint64_t size, const char *build_key, 
         snprintf(message, message_size, "hooks installed (%s, %d languages)", build_key, SOS_EXIT_GAME_LANGUAGE_COUNT);
     return 1;
 }
+
+static void (*g_title_handler)(void);
+void sos_exit_game_set_title_handler(void (*title)(void)) { g_title_handler = title; }
 
 void sos_exit_game_reset(void) {
     memset(&g_exit, 0, sizeof(g_exit));
@@ -299,6 +308,10 @@ void sos_exit_game_arm(const uint8_t *image, const char *build_key, SosExitGameH
 
 int sos_exit_game_requested(void) {
     return atomic_load(&g_exit.requested);
+}
+
+static void *call_object(void *(SOS_EXIT_GAME_SYSV *fn)(void *, const void *), void *object) {
+    return (void *)(uintptr_t)SOS_GUEST_CALL_INTS(fn, SOS_GUEST_ARG(object), 0);
 }
 
 static void *pointer_at(const void *object, size_t offset) {
@@ -363,21 +376,21 @@ static int il2cpp_string_equals_utf8(const void *str, const char *utf8) {
 
 static int object_name_is(void *object, const char *name) {
     if (!alive(object) || !g_exit.bindings.get_name) return 0;
-    void *const str = g_exit.bindings.get_name(object, NULL);
+    void *const str = call_object(g_exit.bindings.get_name, object);
     return il2cpp_string_equals_utf8(str, name);
 }
 
 static void *parent_game_object_of_transform(void *transform) {
     if (!alive(transform) || !g_exit.bindings.get_parent || !g_exit.bindings.get_game_object) return NULL;
-    void *const parent = g_exit.bindings.get_parent(transform, NULL);
-    return alive(parent) ? g_exit.bindings.get_game_object(parent, NULL) : NULL;
+    void *const parent = call_object(g_exit.bindings.get_parent, transform);
+    return alive(parent) ? call_object(g_exit.bindings.get_game_object, parent) : NULL;
 }
 
 static int is_menu_quit_button(void *component) {
     if (!alive(component) || !g_exit.bindings.get_game_object || !g_exit.bindings.get_transform) return 0;
-    void *const go = g_exit.bindings.get_game_object(component, NULL);
+    void *const go = call_object(g_exit.bindings.get_game_object, component);
     if (!object_name_is(go, "QuitButton")) return 0;
-    void *const tf = g_exit.bindings.get_transform(component, NULL);
+    void *const tf = call_object(g_exit.bindings.get_transform, component);
     void *const parent_go = parent_game_object_of_transform(tf);
     return object_name_is(parent_go, "MenuChoices");
 }
@@ -385,12 +398,12 @@ static int is_menu_quit_button(void *component) {
 static int is_menu_quit_label(void *component) {
     if (!alive(component) || !g_exit.bindings.get_game_object || !g_exit.bindings.get_transform || !g_exit.bindings.get_parent)
         return 0;
-    void *const go = g_exit.bindings.get_game_object(component, NULL);
+    void *const go = call_object(g_exit.bindings.get_game_object, component);
     if (!object_name_is(go, "Text") && !object_name_is(go, "ActiveText")) return 0;
-    void *const tf = g_exit.bindings.get_transform(component, NULL);
-    void *const parent_tf = alive(tf) ? g_exit.bindings.get_parent(tf, NULL) : NULL;
+    void *const tf = call_object(g_exit.bindings.get_transform, component);
+    void *const parent_tf = alive(tf) ? call_object(g_exit.bindings.get_parent, tf) : NULL;
     if (!alive(parent_tf)) return 0;
-    void *const parent_go = g_exit.bindings.get_game_object(parent_tf, NULL);
+    void *const parent_go = call_object(g_exit.bindings.get_game_object, parent_tf);
     if (!object_name_is(parent_go, "QuitButton")) return 0;
     void *const grand_go = parent_game_object_of_transform(parent_tf);
     return object_name_is(grand_go, "MenuChoices");
@@ -419,7 +432,7 @@ static void *alloc_managed_utf8(const char *utf8) {
     uint16_t units[MAX_LABEL_UTF16];
     const size_t len = utf8_to_utf16(utf8, units, MAX_LABEL_UTF16);
     if (!len) return NULL;
-    void *const managed = g_exit.bindings.alloc_string((int32_t)len, NULL);
+    void *const managed = (void *)(uintptr_t)SOS_GUEST_CALL_INTS(g_exit.bindings.alloc_string, (uint64_t)(int64_t)(int32_t)len, 0);
     if (!managed) return NULL;
     uint8_t *const dst = (uint8_t *)managed + g_exit.site.string_chars_offset;
     memcpy(dst, units, len * sizeof(uint16_t));
@@ -436,13 +449,16 @@ static void request_host_exit(void) {
 
 SOS_EXIT_GAME_SYSV int sos_exit_game_on_toggle(void *toggler) {
     if (!g_exit.armed || !is_menu_quit_button(toggler)) return 0;
-    if (!atomic_exchange(&g_exit.installed_logged, 1)) puts("Exit Game: title menu installed");
+    if (!atomic_exchange(&g_exit.installed_logged, 1)) {
+        puts("Exit Game: title menu installed");
+        if (g_title_handler) g_title_handler();
+    }
     return 1;
 }
 
 static void title_animation_event(void *anim_event) {
     if (!sos_skip_intro_watching_title() || !alive(anim_event) || !g_exit.bindings.get_game_object) return;
-    void *const go = g_exit.bindings.get_game_object(anim_event, NULL);
+    void *const go = call_object(g_exit.bindings.get_game_object, anim_event);
     if (object_name_is(go, "IntroState"))
         sos_skip_intro_watch_title_animation(anim_event);
     else if (object_name_is(go, "WaitForInputPressState"))

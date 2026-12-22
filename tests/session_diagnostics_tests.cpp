@@ -234,6 +234,13 @@ void TestLauncherInput() {
               !sos::AllowBackgroundGamepadEvents(nullptr, nullptr),
           "desktops and Windows keep SDL's focus rule");
     Check(Has(sos::kLauncherHints, "Start") && Has(sos::kLauncherHints, "Enter"), "the footer names Start as PLAY");
+    Check(sos::InputDeviceDetail("Pad", 0x45e, 0x2d1) == "name=\"Pad\" vidpid=045e:02d1" &&
+              sos::InputDeviceDetail(nullptr, 0x1feed, 2) == "name=\"unknown\" vidpid=feed:0002",
+          "a controller is logged with its vendor and product ids");
+    const std::string host = ReadFile(std::filesystem::path(SOS_SOURCE_DIR) / "launcher" / "host.cpp");
+    Check(Has(host, "case SDL_EVENT_JOYSTICK_ADDED:") && Has(host, "if (!SDL_IsGamepad(id))") &&
+              Has(host, "NoteInput(\"joystick_unmapped\""),
+          "a joystick without a gamepad mapping is logged, since it cannot navigate the launcher");
 }
 
 // --- graphics_probe.h ---------------------------------------------------------------------------------------------

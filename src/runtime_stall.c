@@ -5,6 +5,7 @@
 #include "dcpgpu.h"
 #include "runtime.h"
 #include "runtime_log.h"
+#include "runtime_performance.h"
 
 #include <inttypes.h>
 #include <pthread.h>
@@ -123,6 +124,78 @@ void sos_stall_report(uint64_t stopped_ms, uint64_t flips) {
     runtime_log_flush();
 }
 
+typedef struct { int64_t calls, ns, amount; } Cost;
+static Cost cost_between(const SosCostTotal *from, const SosCostTotal *to, SosCost first, SosCost last) {
+    Cost sum = {0, 0, 0};
+    for (int k = first; k <= (int)last; ++k) {
+        sum.calls += to[k].calls - from[k].calls;
+        sum.ns += to[k].ns - from[k].ns;
+        sum.amount += to[k].amount - from[k].amount;
+    }
+    return sum;
+}
+static double ms(int64_t ns) { return (double)ns / 1e6; }
+
+void sos_stall_describe_cause(const SosStallSample *from, const SosStallSample *to, char *out, size_t size) {
+    const SosCostTotal *before = from->costs.main, *after = to->costs.main;
+    const Cost files = cost_between(before, after, SOS_COST_FILE_OPEN, SOS_COST_FILE_STAT);
+    const Cost read = cost_between(before, after, SOS_COST_FILE_READ, SOS_COST_FILE_READ);
+    const Cost memory = cost_between(before, after, SOS_COST_MEMORY_MAP, SOS_COST_MEMORY_PROTECT);
+    const Cost modules = cost_between(before, after, SOS_COST_MODULE_LOAD, SOS_COST_DLSYM);
+    const Cost loads = cost_between(before, after, SOS_COST_MODULE_LOAD, SOS_COST_MODULE_LOAD);
+    const Cost sleeps = cost_between(before, after, SOS_COST_SLEEP, SOS_COST_SLEEP);
+    const Cost faults = cost_between(before, after, SOS_COST_GPU_FAULT, SOS_COST_GPU_FAULT);
+    const Cost all_read = cost_between(from->costs.process, to->costs.process, SOS_COST_FILE_READ, SOS_COST_FILE_READ);
+    const int64_t translation = (int64_t)(to->cpu.main_translation_ns - from->cpu.main_translation_ns);
+    const uint64_t blocks = to->cpu.translated_blocks - from->cpu.translated_blocks;
+    const int64_t wall = to->costs.wall_ns > from->costs.wall_ns ? to->costs.wall_ns - from->costs.wall_ns : 1;
+    const int cpu_known = from->costs.main_cpu_ns >= 0 && to->costs.main_cpu_ns >= from->costs.main_cpu_ns;
+    const int64_t cpu = cpu_known ? to->costs.main_cpu_ns - from->costs.main_cpu_ns : 0;
+
+    const struct { const char *cause; int64_t ns; } parts[] = {
+        {"module loading", modules.ns},        {"file access", files.ns},
+        {"memory mapping", memory.ns},         {"guest code translation", translation},
+        {"GPU memory faults", faults.ns},      {"the game sleeping", sleeps.ns},
+    };
+    const char *cause = "no single cause";
+    int64_t most = 0;
+    for (size_t i = 0; i < sizeof(parts) / sizeof(*parts); ++i)
+        if (parts[i].ns > most) {
+            most = parts[i].ns;
+            cause = parts[i].cause;
+        }
+    if (most * 5 < wall * 2) {
+        cause = !cpu_known          ? "unknown (no main thread CPU time)"
+                : cpu * 5 >= wall * 3 ? "the game's own work on its main thread"
+                : cpu * 4 < wall    ? "the main thread waiting"
+                                    : "no single cause";
+    }
+
+    char processor[64] = "CPU time unknown", translated[96] = "";
+    if (cpu_known) snprintf(processor, sizeof(processor), "%.0f ms of CPU (%.0f%%)", ms(cpu), 100.0 * (double)cpu / (double)wall);
+    if (blocks)
+        snprintf(translated, sizeof(translated), ", translation %.0f ms (all threads %.0f ms, %" PRIu64 " blocks)", ms(translation),
+                 ms((int64_t)(to->cpu.translation_ns - from->cpu.translation_ns)), blocks);
+    snprintf(out, size,
+             "%s; main thread in %.0f ms: %s, files %.0f ms (%" PRId64 " reads, %.1f MiB), modules %.0f ms (%" PRId64 "), "
+             "memory maps %.0f ms (%" PRId64 "), sleeps %.0f ms, GPU faults %.0f ms (%" PRId64 ")%s; all threads read %.1f MiB",
+             cause, ms(wall), processor, ms(files.ns), read.calls, (double)read.amount / 1048576.0, ms(modules.ns), loads.calls,
+             ms(memory.ns), memory.calls, ms(sleeps.ns), ms(faults.ns), faults.calls, translated,
+             (double)all_read.amount / 1048576.0);
+}
+
+static void take_sample(SosStallSample *sample) {
+    sos_cost_snapshot(&sample->costs);
+    guest_cpu_stats(&sample->cpu);
+}
+static void print_cause(const char *what, const SosStallSample *from) {
+    SosStallSample now;
+    char line[768];
+    take_sample(&now);
+    sos_stall_describe_cause(from, &now, line, sizeof(line));
+    printf("Frame stall %s: %s\n", what, line);
+}
+
 static void print_progress(const char *what, double seconds) {
     char progress[768];
     dcpgpu_progress_summary(progress, sizeof(progress));
@@ -132,24 +205,34 @@ static void print_progress(const char *what, double seconds) {
 static void *watch(void *unused) {
     (void)unused;
     SosStallTracker frames = {0}, presents = {0};
+    static SosStallSample last_flip;
+    uint64_t sampled_flips = 0;
     const struct timespec period = {0, 250 * 1000000};
     for (;;) {
         nanosleep(&period, NULL);
         const uint64_t now = now_ms();
         uint64_t flips = 0, presented = 0;
         dcpgpu_frame_counts(&flips, &presented);
-        switch (sos_stall_update(&frames, now, flips, 0)) {
+        const int paused = dcpgpu_paused();
+        switch (sos_stall_update(&frames, now, flips, paused)) {
         case SOS_STALL_REPORT:
             sos_stall_report(now - frames.since_ms, flips);
+            print_cause("so far", &last_flip);
+            runtime_log_flush();
             break;
         case SOS_STALL_RESUMED:
             print_progress("Frame stall ended after", (now - frames.since_ms) / 1000.0);
+            print_cause("cause", &last_flip);
             break;
         case SOS_STALL_NONE:
             break;
         }
+        if (flips != sampled_flips) {
+            sampled_flips = flips;
+            take_sample(&last_flip);
+        }
         /* Only while the guest flips: otherwise the frame stall report covers it. */
-        const int guest_flipping = flips && now - frames.advanced_ms < SOS_STALL_FIRST_MS;
+        const int guest_flipping = flips && !paused && now - frames.advanced_ms < SOS_STALL_FIRST_MS;
         switch (sos_stall_update(&presents, now, presented, !guest_flipping)) {
         case SOS_STALL_REPORT:
             print_progress("Presentation stall: guest flips continue, no successful present for",
@@ -162,11 +245,14 @@ static void *watch(void *unused) {
         case SOS_STALL_NONE:
             break;
         }
+        runtime_performance_poll(now, paused);
     }
     return NULL;
 }
 
 void runtime_stall_watch_start(void) {
+    sos_cost_watch();
+    guest_cpu_watch_main_thread();
     pthread_t thread;
     if (!pthread_create(&thread, NULL, watch, NULL)) pthread_detach(thread);
 }

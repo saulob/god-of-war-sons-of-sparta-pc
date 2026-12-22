@@ -4,6 +4,7 @@
 // event and each focus change is logged a few times, and the last input decides the "input=" of the PLAY line.
 #pragma once
 
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -61,6 +62,13 @@ private:
     std::map<std::string, int> counts_;
     InputKind last_ = InputKind::kNone;
 };
+
+// The vendor and product ids let a controller that does not navigate be matched to a gamecontrollerdb.txt entry.
+inline std::string InputDeviceDetail(const char* name, unsigned vendor, unsigned product) {
+    char ids[16];
+    std::snprintf(ids, sizeof(ids), "%04x:%04x", vendor & 0xffffu, product & 0xffffu);
+    return std::string("name=\"") + (name ? name : "unknown") + "\" vidpid=" + ids;
+}
 
 // Under Gamescope the launcher's X window may not hold keyboard focus, and SDL drops joystick and gamepad buttons while
 // no window has it, so the Deck's Start and A (Steam Input's virtual pad) could never reach the launcher. The hint is set

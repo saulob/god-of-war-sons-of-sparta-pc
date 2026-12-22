@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <fstream>
 #include <iterator>
 #include <optional>
 
@@ -349,12 +350,32 @@ std::string SanitizeUtf8AndLines(std::string_view raw) {
     return out;
 }
 
+// The token of src/online/identity.cpp's file, read without creating it.
+std::string IdentityToken(const std::filesystem::path& user_dir) {
+    std::ifstream in(user_dir / "sos_online_identity.ini", std::ios::binary);
+    std::string line;
+    while (in && std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.starts_with("token=")) continue;
+        const std::string token = line.substr(6);
+        const bool hex = token.size() == 64 && std::all_of(token.begin(), token.end(), [](char c) {
+            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        });
+        return hex ? token : std::string();
+    }
+    return {};
+}
+
 } // namespace
 
-PrivateFacts GatherPrivateFacts(const std::vector<std::filesystem::path>& install_folders) {
+PrivateFacts GatherPrivateFacts(const std::vector<std::filesystem::path>& install_folders, const std::filesystem::path& user_dir) {
     PrivateFacts facts;
     for (const std::filesystem::path& folder : install_folders) {
         if (!folder.empty()) AddUnique(facts.install_folders, Utf8(folder));
+    }
+    if (!user_dir.empty()) {
+        const std::string token = IdentityToken(user_dir);
+        if (!token.empty()) AddUnique(facts.secrets, token);
     }
 #ifdef _WIN32
     AddEnv(facts.profile_folders, "USERPROFILE");
@@ -384,6 +405,9 @@ std::string ScrubText(std::string_view text, const PrivateFacts& facts) {
         const size_t end = clean.find('\n', at);
         const bool has_nl = end != std::string::npos;
         std::string line = clean.substr(at, has_nl ? end - at : std::string::npos);
+        for (const std::string& secret : facts.secrets) {
+            if (!secret.empty()) line = ReplaceWord(line, secret, kSecret);
+        }
         line = ReplaceKnownFolders(line, folders);
         line = ScrubPaths(line);
         line = ScrubSecrets(line);

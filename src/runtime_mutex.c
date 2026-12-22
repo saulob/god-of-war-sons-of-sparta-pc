@@ -1,6 +1,7 @@
 /* Linux pthread-backed opaque PS4 mutex handles. No guest threads yet. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "runtime_wait.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <sched.h>
@@ -23,6 +24,7 @@ static int32_t orbis_error(int e) {
     case EINVAL: code=22; break;
     case EAGAIN: code=35; break;
     case EDEADLK: code=11; break;
+    case ECANCELED: code=85; break; /* Android: the boot was stopped */
     default: fprintf(stderr, "STOP: unmapped host pthread error %d\n", e); runtime_exit(21);
     }
     return (int32_t)(UINT32_C(0x80020000) | code);
@@ -93,6 +95,7 @@ static int lock_native(GuestMutex *mutex) {
         if (end.tv_nsec >= 1000000000L) { ++end.tv_sec; end.tv_nsec -= 1000000000L; }
         e = pthread_mutex_timedlock(&mutex->native, &end);
         if (e != ETIMEDOUT) break;
+        if (dcp_stopped(DCP_CANCELLED)) { e = ECANCELED; break; }
         runtime_signal_deliver_pending();
     }
     runtime_thread_note_wait(NULL, 0);
@@ -207,12 +210,17 @@ static ABI int32_t cond_destroy(GuestCond **cond) {
     return 0;
 }
 static int cond_block(GuestCond *c, GuestMutex *m, const struct timespec *end) {
-    runtime_thread_wait_begin("condition wait", runtime_thread_wake_condition, &c->native, &m->native);
+    if (runtime_thread_wait_begin("condition wait", runtime_thread_wake_condition, &c->native, &m->native)) return 0;
     runtime_thread_note_wait("condition wait", (uintptr_t)c);
-    int e = end ? pthread_cond_timedwait(&c->native, &m->native, end) : pthread_cond_wait(&c->native, &m->native);
+    int e = dcp_cond_wait(&c->native, &m->native, end, CLOCK_REALTIME, DCP_CANCELLED);
     runtime_thread_note_wait(NULL, 0);
     runtime_thread_wait_end();
     runtime_thread_test_cancel("condition wait");
+    if (dcp_stopped(DCP_CANCELLED)) {
+        /* The guest never resumes to unlock it, and every other waiter needs it to leave. */
+        pthread_mutex_unlock(&m->native);
+        return ECANCELED;
+    }
     return e;
 }
 static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) {

@@ -85,9 +85,7 @@ void TestSettings() {
     Check(std::string(SOS_PROMPTS_KEY) == "controller_prompts" && std::string(SOS_PROMPTS_DEFAULT_KEY) == "automatic",
           "setting key and a default of Automatic for new configurations");
 
-    const char* parent = "E:\\ClaudeTemp\\opencode";
-    const fs::path folder = (fs::is_directory(parent) ? fs::path(parent) : fs::temp_directory_path()) /
-                            ("sos_prompts_test_" + std::to_string(std::rand()));
+    const fs::path folder = fs::temp_directory_path() / ("sos_prompts_test_" + std::to_string(std::rand()));
     fs::create_directories(folder);
     const auto read = [&](const char* text) {
         const fs::path file = folder / "sons_of_sparta.ini";

@@ -15,6 +15,7 @@
 
 namespace Vulkan {
 struct Runtime;
+struct StagingBufferRef;
 }
 
 namespace VideoCore {
@@ -30,6 +31,7 @@ class TileManager {
         u32 num_samples;
         bool alt_tile;
         bool is_tiler;
+        bool word_access;
 
         bool operator==(const TilingKey&) const = default;
 
@@ -41,6 +43,7 @@ class TileManager {
                 boost::hash_combine(hash, key.num_samples);
                 boost::hash_combine(hash, key.alt_tile);
                 boost::hash_combine(hash, key.is_tiler);
+                boost::hash_combine(hash, key.word_access);
                 return hash;
             }
         };
@@ -55,14 +58,18 @@ public:
                    const VideoCore::Buffer* out_buffer, u64 out_offset);
 
     std::pair<const Buffer*, u64> DetileImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
-                                              const ImageInfo& info);
+                                              const ImageInfo& info,
+                                              MemoryType dst_memory = MemoryType::DeviceLocal,
+                                              Vulkan::StagingBufferRef* out_staging = nullptr);
 
     /// dcp: DetileImage of a buffer cache binding: the params copy and the staging request can
     /// wait for the GPU, and faults processed then may migrate a fully resident source arena, so
     /// the binding is refreshed before the dispatch reads it.
     std::pair<const Buffer*, u64> DetileImage(const BufferCache& buffer_cache,
                                               const VideoCore::Buffer* in_buffer, u64 in_offset,
-                                              const ImageInfo& info);
+                                              const ImageInfo& info,
+                                              MemoryType dst_memory = MemoryType::DeviceLocal,
+                                              Vulkan::StagingBufferRef* out_staging = nullptr);
 
     [[nodiscard]] static bool CanMergeGuestPages(const ImageInfo& info);
 
@@ -78,10 +85,19 @@ public:
     void MergeGuestPages(const BufferCache& buffer_cache, Image& image, const Buffer* guest,
                          u64 guest_offset, std::span<const ByteRange> ranges);
 
+    /// 8 and 16 bpp tiling through 32-bit words even where the device has 8/16-bit storage buffers.
+    void ForceWordAccess(bool force) {
+        force_word_access = force;
+    }
+
 private:
+    [[nodiscard]] bool UsesWordAccess(u32 num_bits) const;
+
     std::pair<const Buffer*, u64> DetileImageFrom(const BufferCache* buffer_cache,
                                                   const VideoCore::Buffer* in_buffer,
-                                                  u64 in_offset, const ImageInfo& info);
+                                                  u64 in_offset, const ImageInfo& info,
+                                                  MemoryType dst_memory,
+                                                  Vulkan::StagingBufferRef* out_staging);
 
     void MergeGuestPagesFrom(const BufferCache* buffer_cache, Image& image, const Buffer* guest,
                              u64 guest_offset, std::span<const ByteRange> ranges);
@@ -100,6 +116,7 @@ private:
     vk::UniqueDescriptorSetLayout desc_layout;
     vk::UniquePipelineLayout pl_layout;
     std::unordered_map<TilingKey, vk::UniquePipeline, TilingKey::Hash> tiling_pipelines;
+    bool force_word_access{};
 };
 
 } // namespace VideoCore

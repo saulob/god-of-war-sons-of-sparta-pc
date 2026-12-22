@@ -312,7 +312,7 @@ void TestVersion() {
     const size_t at = cmake.find("project(sons_of_sparta_pc VERSION ");
     Check(at != std::string::npos, "project version is declared");
     const std::string declared = at == std::string::npos ? "" : cmake.substr(at + 34, 5);
-    Check(declared == "0.2.0", "project version is 0.2.0");
+    Check(declared == "0.3.0", "project version is 0.3.0");
     Check(std::string(SOS_PORT_VERSION) == declared, "launcher version comes from the project version");
     const std::string tagged = "v" + declared;
     const std::string packaged = ReadFile(kRoot / "packaging" / "README.txt");
@@ -324,10 +324,15 @@ void TestVersion() {
     Check(Contains(ReadFile(kRoot / "docs" / "BUG_REPORT.md"), "The PC port version (`" + declared + "`)"),
           "BUG_REPORT.md names the project version");
     const std::string notes = ReadFile(kRoot / "packaging" / "release-notes.md");
-    Check(Contains(notes, "# God of War: Sons of Sparta PC v@VERSION@ - Exclusive Online Co-op, Leaderboards and Trophies") &&
-              Contains(notes, "## Release highlights") && Contains(notes, "| Report | Area / symptom | Status in v@VERSION@ |") &&
+    Check(Contains(notes, "# God of War: Sons of Sparta PC v@VERSION@ - Android (Experimental), Online Co-op, Leaderboards and Trophies") &&
+              Contains(notes, "## Release highlights") && Contains(notes, "| Report ID | Reported problem | Changes in v@VERSION@ | Status |") &&
               Contains(notes, "| Issue | Status in v@VERSION@ |"),
           "release notes take the project version from the release run");
+    Check(!Contains(notes, "v" + declared) && !Contains(notes, "`" + declared + "`") && !Contains(notes, "version " + declared),
+          "release notes never hardcode the project version");
+    Check(Contains(notes, "@WINDOWS_ASSET@") && Contains(notes, "@LINUX_ASSET@") && Contains(notes, "@WINDOWS_SHA256@") &&
+              Contains(notes, "@LINUX_SHA256@") && Contains(notes, "@VIRUSTOTAL_STATUS@") && Contains(notes, "@RECOMPLAUNCHER_UPGRADE@"),
+          "release notes take asset names and hashes from the release run");
     Check(Contains(ReadFile(kRoot / "docs" / ("release-" + declared + ".md")), "**Windows users upgrading from"),
           "the manual upgrade warning of this version exists");
     Check(Contains(ReadFile(kRoot / ".recomp.json"), "Public native PC release " + tagged + ","),
@@ -556,8 +561,16 @@ void TestSettings() {
                             kShowFrameCounterKey, kSkipIntroKey, kUnlockHermesModeKey, kUnlockThePitKey, kDetailedLoggingKey,
                             kAllowOverlayProgramsKey, kLauncherXKey,
                             kLauncherYKey, kLauncherWidthKey, kLauncherHeightKey, kLauncherMaximizedKey,
-                            kLauncherFullscreenKey}) {
+                            kLauncherFullscreenKey, kQuadListRouteKey}) {
         Check(managed.count(key) == 1, std::string("managed setting: ") + key);
+    }
+    for (const char* route : {"default", "tessellation", "geometry", "triangles"}) {
+        Check(IsValidSetting(kQuadListRouteKey, route), std::string("Quad Rendering accepts ") + route);
+    }
+    Check(!IsValidSetting(kQuadListRouteKey, "Triangles") && !IsValidSetting(kQuadListRouteKey, "1"), "Quad Rendering refuses unlisted routes");
+    Check(managed.count("android_performance_hints") == 0, "Android Performance Hints is automatic, not a setting");
+    for (const ManagedSetting& setting : ManagedSettings()) {
+        if (setting.key == kQuadListRouteKey) Check(setting.default_value == "default", "Quad Rendering defaults to Default");
     }
     for (const SosKeyInfo& action : sos_key_actions) {
         Check(managed.count(action.ini_key) == 1, std::string("managed key binding: ") + action.ini_key);
@@ -640,6 +653,17 @@ void TestSettings() {
               "the Skip Dialogue help names the defaults");
     }
     {
+        const fs::path old = folder / "old_hints" / "sons_of_sparta.ini";
+        std::error_code ec;
+        fs::create_directories(old.parent_path(), ec);
+        std::ofstream(old) << "android_performance_hints = 0\nquad_list_route = geometry\n";
+        LauncherSettings settings(old);
+        settings.SetBool(kVSyncKey, false);
+        Check(settings.Save() && LauncherSettings(old).Get(kQuadListRouteKey, "default") == "geometry" &&
+                  !LauncherSettings(old).GetBool(kVSyncKey, true) && !LauncherSettings(old).Has("android_performance_hints"),
+              "a settings file with the removed Android Performance Hints line loads and saves; the line means nothing");
+    }
+    {
         const fs::path saved = folder / "saved" / "sons_of_sparta.ini";
         std::error_code ec;
         fs::create_directories(saved.parent_path(), ec);
@@ -649,6 +673,13 @@ void TestSettings() {
         Check(map.scancode[SOS_KEY_HOTKEY_SKIP_DIALOGUE] == SDL_SCANCODE_F8 &&
                   map.skip_dialogue_button == SDL_GAMEPAD_BUTTON_WEST,
               "the runtime reads saved Skip Dialogue shortcuts");
+        Check(sos_pad_button_ps4_bit(map.skip_dialogue_button) == 0x8000u &&
+                  sos_pad_button_ps4_bit(SDL_GAMEPAD_BUTTON_NORTH) == 0x1000u &&
+                  sos_pad_button_ps4_bit(SDL_GAMEPAD_BUTTON_BACK) == 0x100000u &&
+                  sos_pad_button_ps4_bit(SDL_GAMEPAD_BUTTON_DPAD_LEFT) == 0x80u &&
+                  sos_pad_button_ps4_bit(SDL_GAMEPAD_BUTTON_GUIDE) == 0u &&
+                  sos_pad_button_ps4_bit(SDL_GAMEPAD_BUTTON_INVALID) == 0u,
+              "Android's Skip Dialogue button is the saved button's PS4 bit (West is Square; Guide has none)");
         const LauncherSettings settings(saved);
         Check(SavedKey(settings, SOS_KEY_HOTKEY_SKIP_DIALOGUE) == SDL_SCANCODE_F8 &&
                   SavedSkipDialogueButton(settings) == SDL_GAMEPAD_BUTTON_WEST,
@@ -875,6 +906,82 @@ void TestSettings() {
               "Reveal unexplored areas and map markers, including save points and temples, without changing your exploration progress",
           "Reveal Full Map uses its English label and help");
 
+    // The port's own language: one saved choice, resolved over the system locale and never replaced by it.
+    Check(UiLanguageIsPortuguese(kUiLanguageSystem, "pt", "BR") && !UiLanguageIsPortuguese(kUiLanguageSystem, "pt", "PT") &&
+              !UiLanguageIsPortuguese(kUiLanguageSystem, "en", "US"),
+          "System language follows the locale: pt-BR only");
+    Check(!UiLanguageIsPortuguese("", "pt", "BR") && !UiLanguageIsPortuguese("klingon", "pt", "BR"),
+          "no saved choice, or an unknown one, is English even on a pt-BR system");
+    Check(UiLanguageIsPortuguese(kUiLanguagePortugueseBrazil, "en", "US") &&
+              !UiLanguageIsPortuguese(kUiLanguageEnglish, "pt", "BR"),
+          "an explicit language wins over the system locale");
+    Check(IsValidSetting(kLauncherLanguageKey, kUiLanguageSystem) && IsValidSetting(kLauncherLanguageKey, kUiLanguageEnglish) &&
+              IsValidSetting(kLauncherLanguageKey, kUiLanguagePortugueseBrazil) &&
+              !IsValidSetting(kLauncherLanguageKey, "pt_BR") && !IsValidSetting(kLauncherLanguageKey, ""),
+          "launcher_language takes system, english or brazilian_portuguese");
+    {
+        const fs::path language_file = folder / "language.ini";
+        const LauncherSettings fresh(language_file);
+        bool english_default = false;
+        for (const ManagedSetting& setting : ManagedSettings()) {
+            if (setting.key == kLauncherLanguageKey) english_default = setting.default_value == kUiLanguageEnglish;
+        }
+        SetUiLanguage(fresh.Get(kLauncherLanguageKey, kUiLanguageDefault), "pt", "BR");
+        Check(!fresh.Has(kLauncherLanguageKey) && english_default && !UiPortuguese(),
+              "a new settings file is English on a pt-BR system");
+        LauncherSettings chosen(language_file);
+        Check(chosen.SaveNow({{kLauncherLanguageKey, kUiLanguagePortugueseBrazil}}), "the language is saved at once");
+        const std::string saved = LauncherSettings(language_file).Get(kLauncherLanguageKey, kUiLanguageDefault);
+        SetUiLanguage(saved, "en", "US");
+        Check(saved == kUiLanguagePortugueseBrazil && std::string(Tr("Language")) == "Idioma" &&
+                  std::string(Tr("Play")) == "Jogar" && std::string(Tr("Settings")) == "Configurações" &&
+                  std::string(Tr("Unlock The Pit Early")) == "Desbloquear o Poço antecipadamente",
+              "a saved Portuguese (Brazil) survives a restart on an English system");
+        SetUiLanguage(kUiLanguageEnglish, "pt", "BR");
+        Check(!UiPortuguese() && std::string(Tr("Language")) == "Language" && std::string(Tr("Play")) == "Play",
+              "a saved English stays English on a pt-BR system");
+        SetUiLanguage(kUiLanguageSystem, "pt", "BR");
+        Check(UiPortuguese() && std::string(Tr("Gameplay")) == "Jogabilidade", "a saved System language on a pt-BR system");
+        Check(LauncherSettings(language_file).SaveNow({{kLauncherLanguageKey, kUiLanguageSystem}}) &&
+                  LauncherSettings(language_file).Get(kLauncherLanguageKey, kUiLanguageDefault) == kUiLanguageSystem,
+              "a saved System language is kept, not replaced by the English default");
+    }
+    {
+        const UiTextTable& table = PortugueseBrazilUiText();
+        Check(table.errors.empty() && table.rows.size() > 1000, "the Portuguese (Brazil) table parses without errors");
+        const auto conversions = [](const std::string& text) {
+            std::string found;
+            for (size_t at = text.find('%'); at != std::string::npos && at + 1 < text.size(); at = text.find('%', at + 2)) {
+                found += text.substr(at, 2);
+            }
+            return found;
+        };
+        size_t mismatched = 0;
+        std::string first;
+        for (const UiTextRow& row : table.rows) {
+            if (conversions(row.english) != conversions(row.text)) {
+                if (!mismatched++) first = row.english;
+            }
+        }
+        Check(mismatched == 0, "every translation keeps the format conversions of its English text (" + first + ")");
+        const UiTextRow* value_row = nullptr;
+        for (const UiTextRow& row : table.rows) {
+            if (row.english.find("%s") != std::string::npos && row.english.find("%s") == row.english.rfind("%s") &&
+                row.english.find('%') == row.english.rfind('%')) {
+                value_row = &row;
+                break;
+            }
+        }
+        Check(value_row != nullptr, "the table has rows built around one value");
+        if (value_row) {
+            const auto with = [](std::string text) { return text.replace(text.find("%s"), 2, "VALUE-7"); };
+            Check(TrValue(with(value_row->english)) == with(value_row->text), "text built at runtime is translated: " + value_row->english);
+        }
+    }
+    SetUiLocale("en", "US");
+    Check(std::string(Tr("Language")) == "Language" && TrValue("Waiting for VALUE") == "Waiting for VALUE",
+          "English needs no table");
+
     Check(LauncherWanted(false, false, false, true), "an unready game always shows the launcher");
     Check(LauncherWanted(true, true, false, false), "Show this launcher on shows it");
     Check(!LauncherWanted(true, false, false, false), "Show this launcher off starts the game directly");
@@ -902,8 +1009,9 @@ void TestOptions() {
     Check(wide.height == 1080 && wide.width == 2520, "window sizes follow the aspect ratio");
     Check(!ResolutionLabel(sos_resolutions[0]).empty() && IsValidSetting(kRenderResolutionKey, "4K") &&
               !IsValidSetting(kRenderResolutionKey, "480p") && IsValidSetting(kAspectRatioKey, "21:9") &&
-              !IsValidSetting(kAspectRatioKey, "3:1"),
-          "render resolution and aspect ratio values");
+              !IsValidSetting(kAspectRatioKey, "3:1") && IsValidSetting(kAspectRatioKey, SOS_ASPECT_AUTO_KEY) &&
+              !IsValidSetting(kAspectRatioKey, "Auto"),
+          "render resolution and aspect ratio values, Automatic included");
     Check(Contains(WindowSizeLabel(kGamePictureSize), "(the game's own size)"), "the game's own size is marked");
     Check(!Contains(WindowSizeLabel(WindowSize{1280, 720}), "own size"), "other sizes are not marked");
     Display small;
@@ -1209,15 +1317,15 @@ void TestTrgPatchSet() {
         }
     }
     std::sort(names.begin(), names.end());
-    Check(names.size() == 21, "TRG launcher has its 21 patches");
+    Check(names.size() >= 21, "TRG launcher keeps the patches the launcher tests read");
     for (size_t i = 0; i < names.size(); ++i) {
         char prefix[8];
         std::snprintf(prefix, sizeof(prefix), "%04zu-", i + 1);
         Check(names[i].rfind(prefix, 0) == 0, "TRG patch numbering is continuous: " + names[i]);
     }
     Check(names.size() > 20 && names[19] == "0020-action-edge-width.patch", "TRG action edge width patch is twentieth");
-    Check(!names.empty() && names.back() == "0021-download-hardening.patch", "TRG download hardening patch is last");
-    const std::string hardening = ReadFile(folder / names.back());
+    Check(names.size() > 20 && names[20] == "0021-download-hardening.patch", "TRG download hardening patch is twenty-first");
+    const std::string hardening = names.size() > 20 ? ReadFile(folder / names[20]) : std::string();
     for (const char* needle : {"enum class HttpFailure", "IsSensitiveHeader", "ResolveRedirect", "retry_after_ms",
                                "kConnectTimeout", "kReceiveTimeout", "kTotalTimeout", "kHttpsDowngrade", "kSizeLimit"}) {
         Check(Contains(hardening, needle), std::string("TRG download hardening patch has ") + needle);

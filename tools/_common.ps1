@@ -70,7 +70,31 @@ function Get-SosTestTempBase {
 
 # Each directory remembers the canonical base it was created in. Cleanup checks against that captured base, never
 # against TMP/TEMP at cleanup time, which a test may have redirected or restored in between.
-$script:SosTestDirectories = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+# The registry is created once per script: loading this file again (the host runner does) must not forget directories already owned.
+if (-not (Get-Variable -Name SosTestDirectories -Scope Script -ErrorAction SilentlyContinue)) {
+    $script:SosTestDirectories = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+}
+
+# Folders that a shared helper creates inside an owned test directory (the object folder of Invoke-ClangBuild), by exact canonical
+# path: cleanup accepts these and no other subfolder.
+# Directories this run created and removed: removing one again is no error, removing a path never owned is.
+if (-not (Get-Variable -Name SosRemovedDirectories -Scope Script -ErrorAction SilentlyContinue)) {
+    $script:SosRemovedDirectories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+}
+
+if (-not (Get-Variable -Name SosTestArtifactDirectories -Scope Script -ErrorAction SilentlyContinue)) {
+    $script:SosTestArtifactDirectories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+}
+
+# Registers an existing folder named units_<name> below an owned test directory; returns whether it was registered.
+function Register-SosTestArtifactDirectory([string]$Path) {
+    try { $dir = Get-SosCanonicalDirectory $Path } catch { return $false }
+    if ($dir.Name -notmatch '^units_[A-Za-z0-9_.-]+$') { return $false }
+    foreach ($owner in $script:SosTestDirectories.Keys) {
+        if ($dir.FullName.StartsWith($owner + '\', [StringComparison]::OrdinalIgnoreCase)) { [void]$script:SosTestArtifactDirectories.Add($dir.FullName); return $true }
+    }
+    return $false
+}
 
 function New-SosTestDirectory([string]$Name) {
     if ($Name -notmatch '^[a-z0-9_]+$') { throw 'invalid test directory name' }
@@ -82,7 +106,51 @@ function New-SosTestDirectory([string]$Name) {
     return $canonical
 }
 
-function Remove-SosTestDirectory([string]$Path, [switch]$AllowSubdirectories) {
+# A file the system still holds for a moment (a process that just ended, a scanner) is retried a few times; anything else, and a
+# lock that does not end, stops the run with the path and the error, and what is left stays where it is.
+$script:SosRemoveAttempts = 20
+$script:SosRemoveDelayMilliseconds = 150
+function Invoke-SosTransientRetry([string]$Path, [scriptblock]$Action) {
+    for ($attempt = 1; ; ++$attempt) {
+        try { & $Action; return } catch {
+            $failure = $_.Exception
+            while ($failure.InnerException -and $failure -isnot [IO.IOException] -and $failure -isnot [UnauthorizedAccessException]) { $failure = $failure.InnerException }
+            $readOnly = (Test-Path -LiteralPath $Path -PathType Leaf) -and ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReadOnly)
+            $transient = ($failure -is [IO.IOException] -or $failure -is [UnauthorizedAccessException]) -and -not $readOnly
+            if (-not $transient -or $attempt -ge $script:SosRemoveAttempts) {
+                $reason = "could not remove '$Path' after $attempt attempt(s): $($failure.Message). It was left in place."
+                Write-Host ('CLEANUP|FAILED|{0}|{1}' -f $Path, ($failure.Message -replace '[\r\n|]+', ' '))
+                throw $reason
+            }
+            Start-Sleep -Milliseconds $script:SosRemoveDelayMilliseconds
+        }
+    }
+}
+
+# A .git entry is accepted only as an empty folder (a stand-in for the check of a checkout): a real repository's never is.
+function Test-SosEmptyGitStandIn($Entry) {
+    return ($Entry.PSIsContainer -and -not ($Entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -and @(Get-ChildItem -LiteralPath $Entry.FullName -Force).Count -eq 0)
+}
+
+# True when $Path is a directory this run owned (registered, or created and removed by it) that its resolvable parent no longer lists.
+# An unreadable or invalid parent throws; it is never taken for an absent directory.
+function Test-SosOwnedDirectoryGone([string]$Path, $Registry) {
+    if (-not [IO.Path]::IsPathRooted($Path)) { return $false }
+    $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $base = $null
+    $registered = $Registry.TryGetValue($full, [ref]$base)
+    if (-not $registered -and -not $script:SosRemovedDirectories.Contains($full)) { return $false }
+    $parent = Get-SosCanonicalDirectory ([IO.Path]::GetDirectoryName($full))
+    if ($registered -and $parent.FullName.TrimEnd('\') -ne $base) { throw "refusing to forget a directory outside its base: $Path" }
+    $leaf = [IO.Path]::GetFileName($full)
+    if ($leaf -notmatch '^sos_[a-z0-9_]+_test_[0-9a-f]{32}$' -or @($parent.GetFileSystemInfos($leaf)).Count -ne 0) { return $false }
+    [void]$Registry.Remove($full)
+    [void]$script:SosRemovedDirectories.Add($full)
+    return $true
+}
+
+function Remove-SosTestDirectory([string]$Path, [switch]$AllowSubdirectories, [switch]$ClearReadOnly) {
+    if (Test-SosOwnedDirectoryGone $Path $script:SosTestDirectories) { return }
     $dir = Get-SosCanonicalDirectory $Path
     $base = $null
     if (-not $script:SosTestDirectories.TryGetValue($dir.FullName, [ref]$base)) {
@@ -97,26 +165,100 @@ function Remove-SosTestDirectory([string]$Path, [switch]$AllowSubdirectories) {
     $files = [Collections.Generic.List[string]]::new()
     $dirs.Add($dir.FullName)
     for ($i = 0; $i -lt $dirs.Count; ++$i) {
+        $objectFolder = $script:SosTestArtifactDirectories.Contains($dirs[$i])
         foreach ($entry in Get-ChildItem -LiteralPath $dirs[$i] -Force) {
             if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-                $entry.Name -in @('.git', '.claude') -or
-                ($entry.PSIsContainer -and -not $AllowSubdirectories)) {
+                $entry.Name -ieq '.claude' -or ($entry.Name -ieq '.git' -and -not (Test-SosEmptyGitStandIn $entry)) -or
+                ($entry.PSIsContainer -and -not $AllowSubdirectories -and -not $script:SosTestArtifactDirectories.Contains($entry.FullName)) -or
+                ($objectFolder -and -not $AllowSubdirectories -and ($entry.PSIsContainer -or $entry.Name -notmatch '^[0-9]+_.+\.o(\.d)?$'))) {
                 throw "unexpected contents in test directory: $($entry.FullName)"
             }
             if ($entry.PSIsContainer) { $dirs.Add($entry.FullName) } else { $files.Add($entry.FullName) }
         }
     }
-    foreach ($file in $files) { Remove-Item -LiteralPath $file }
-    for ($i = $dirs.Count - 1; $i -ge 0; --$i) { [IO.Directory]::Delete($dirs[$i]) }
+    # Git writes its objects read-only; only files found under the validated directory above are touched.
+    foreach ($file in $files) {
+        if ($ClearReadOnly) {
+            $info = [IO.FileInfo]::new($file)
+            if ($info.Attributes -band [IO.FileAttributes]::ReadOnly) { $info.Attributes = $info.Attributes -band -bnot [IO.FileAttributes]::ReadOnly }
+        }
+        Invoke-SosTransientRetry $file { [IO.File]::Delete($file) }
+    }
+    for ($i = $dirs.Count - 1; $i -ge 0; --$i) { $directory = $dirs[$i]; Invoke-SosTransientRetry $directory { [IO.Directory]::Delete($directory) } }
     [void]$script:SosTestDirectories.Remove($dir.FullName)
+    [void]$script:SosRemovedDirectories.Add($dir.FullName)
+    foreach ($registered in @($script:SosTestArtifactDirectories)) {
+        if ($registered.StartsWith($dir.FullName + '\', [StringComparison]::OrdinalIgnoreCase)) { [void]$script:SosTestArtifactDirectories.Remove($registered) }
+    }
 }
 
-# Runs $Body with TMP and TEMP pointing at a fresh owned directory. Both paths are captured before the redirection, the
-# variables are restored before cleanup, and anything a test left behind stops the run instead of being deleted.
-function Invoke-SosIsolatedTemp([string]$Name, [scriptblock]$Body) {
-    $owned = New-SosTestDirectory $Name
+# A fixture folder that has to sit in the repository's build folder (it hard-links game files of the same volume). Created new for each
+# run and removed only by the run that created it, by exact canonical path; nothing is followed and nothing else is touched.
+if (-not (Get-Variable -Name SosBuildFixtures -Scope Script -ErrorAction SilentlyContinue)) {
+    $script:SosBuildFixtures = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+}
+
+function New-SosBuildFixture([string]$Name, [string]$Build = (Join-Path $script:RepoRoot 'build')) {
+    if ($Name -notmatch '^[a-z0-9_]+$') { throw 'invalid fixture name' }
+    $build = (Get-SosCanonicalDirectory $Build).FullName.TrimEnd('\')
+    $path = Join-Path $build ("sos_${Name}_test_" + [guid]::NewGuid().ToString('N'))
+    $created = New-Item -ItemType Directory -Path $path -ErrorAction Stop
+    $canonical = (Get-SosCanonicalDirectory $created.FullName).FullName
+    $script:SosBuildFixtures[$canonical] = $build
+    return $canonical
+}
+
+function Remove-SosBuildFixture([string]$Path) {
+    if (Test-SosOwnedDirectoryGone $Path $script:SosBuildFixtures) { return }
+    $dir = Get-SosCanonicalDirectory $Path
+    $build = $null
+    if (-not $script:SosBuildFixtures.TryGetValue($dir.FullName, [ref]$build)) { throw "refusing to remove a fixture this run did not create: $Path" }
+    if (($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $null -eq $dir.Parent -or $dir.Parent.FullName.TrimEnd('\') -ne $build -or
+        $dir.Name -notmatch '^sos_[a-z0-9_]+_test_[0-9a-f]{32}$') {
+        throw "refusing to remove the fixture folder: $Path"
+    }
+    $dirs = [Collections.Generic.List[string]]::new()
+    $files = [Collections.Generic.List[string]]::new()
+    $dirs.Add($dir.FullName)
+    for ($i = 0; $i -lt $dirs.Count; ++$i) {
+        foreach ($entry in Get-ChildItem -LiteralPath $dirs[$i] -Force) {
+            if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $entry.Name -in @('.git', '.claude')) { throw "unexpected contents in fixture folder: $($entry.FullName)" }
+            if ($entry.PSIsContainer) { $dirs.Add($entry.FullName) } else { $files.Add($entry.FullName) }
+        }
+    }
+    foreach ($file in $files) {
+        $info = [IO.FileInfo]::new($file)
+        if ($info.Attributes -band [IO.FileAttributes]::ReadOnly) { $info.Attributes = $info.Attributes -band -bnot [IO.FileAttributes]::ReadOnly }
+        Invoke-SosTransientRetry $file { [IO.File]::Delete($file) }
+    }
+    for ($i = $dirs.Count - 1; $i -ge 0; --$i) { $directory = $dirs[$i]; Invoke-SosTransientRetry $directory { [IO.Directory]::Delete($directory) } }
+    [void]$script:SosBuildFixtures.Remove($dir.FullName)
+    [void]$script:SosRemovedDirectories.Add($dir.FullName)
+}
+
+# Takes over an empty directory that the process which started this one created for it (a group worker's temp folder): same name rule,
+# same base, nothing in it. It is owned by this run from here on.
+function Use-SosTestDirectory([string]$Path) {
+    $dir = Get-SosCanonicalDirectory $Path
+    $base = Get-SosTestTempBase
+    if ($null -eq $dir.Parent -or $dir.Parent.FullName.TrimEnd('\') -ne $base -or $dir.Name -notmatch '^sos_[a-z0-9_]+_test_[0-9a-f]{32}$' -or
+        (Test-SosRepositoryOverlap $dir.FullName) -or @(Get-ChildItem -LiteralPath $dir.FullName -Force).Count) {
+        throw "refusing to take over a directory that is not an empty test directory of this base: $Path"
+    }
+    $script:SosTestDirectories[$dir.FullName] = $base
+    return $dir.FullName
+}
+
+# The owned directory of the isolated temp that is running, for a cancel that has to empty it before the body returns.
+$script:SosIsolatedTempCurrent = $null
+
+# Runs $Body with TMP and TEMP pointing at a fresh owned directory (or $Existing, handed over empty). Both paths are captured before the
+# redirection, the variables are restored before cleanup, and anything a test left behind stops the run instead of being deleted.
+function Invoke-SosIsolatedTemp([string]$Name, [scriptblock]$Body, [string]$Existing = '') {
+    $owned = if ($Existing) { Use-SosTestDirectory $Existing } else { New-SosTestDirectory $Name }
     $savedTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
     $savedTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+    $script:SosIsolatedTempCurrent = $owned
     try {
         [Environment]::SetEnvironmentVariable('TMP', $owned, 'Process')
         [Environment]::SetEnvironmentVariable('TEMP', $owned, 'Process')
@@ -124,7 +266,8 @@ function Invoke-SosIsolatedTemp([string]$Name, [scriptblock]$Body) {
     } finally {
         [Environment]::SetEnvironmentVariable('TMP', $savedTmp, 'Process')
         [Environment]::SetEnvironmentVariable('TEMP', $savedTemp, 'Process')
-        $residue = @(Get-ChildItem -LiteralPath $owned -Force | ForEach-Object FullName)
+        $script:SosIsolatedTempCurrent = $null
+        $residue = @(if (Test-Path -LiteralPath $owned) { Get-ChildItem -LiteralPath $owned -Force | ForEach-Object FullName })
         if ($residue.Count) { throw "test residue left in ${owned}: $($residue -join ', ')" }
         Remove-SosTestDirectory $owned
     }
@@ -300,6 +443,53 @@ function Test-PinnedCheckout([string]$Directory, [string]$Commit) {
         return ($LASTEXITCODE -eq 0 -and -not $status)
     }
     finally { $ErrorActionPreference = $previous }
+}
+
+# ANDROID_HOME, ANDROID_SDK_ROOT, then the Android Studio default; $null when none holds an SDK.
+# UbuntuBuild when it is registered, or $null: the Linux side builds nowhere else.
+function Find-LinuxDistro {
+    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return $null }
+    $registered = @(& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })
+    if ($registered -contains 'UbuntuBuild') { return 'UbuntuBuild' }
+    return $null
+}
+
+# Prefix of the `sh -c` scripts that compile on Linux: $GCC and $GXX are GCC, or the Clang that builds the product there.
+$script:WslCompilers = 'GCC=$(command -v gcc || command -v clang); GXX=$(command -v g++ || command -v clang++); '
+
+# Whether UbuntuBuild has a C and C++ compiler and the given pkg-config packages.
+function Test-WslCompiler([string[]]$Packages = @()) {
+    if (-not (Find-LinuxDistro)) { return $false }
+    $probe = $script:WslCompilers + 'command -v $GCC >/dev/null && command -v $GXX >/dev/null'
+    if ($Packages.Count) { $probe += " && pkg-config --exists $($Packages -join ' ')" }
+    return ((& wsl.exe -d UbuntuBuild -e sh -c "$probe && echo ready" 2>$null) -join '').Trim() -eq 'ready'
+}
+
+# Tells tools\test.ps1 that a whole group did not run: it is reported as SKIPPED, never as PASS.
+function Write-GroupSkipped([string]$Reason) { Write-Host "  SKIPPED|$Reason" }
+
+function Get-AndroidSdk {
+    $markers = @('cmdline-tools', 'platform-tools', 'platforms', 'ndk', 'build-tools')
+    $defaults = @()
+    if ($env:LOCALAPPDATA) { $defaults += Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
+    if ($env:HOME) { $defaults += Join-Path (Join-Path $env:HOME 'Android') 'Sdk' }
+    foreach ($candidate in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT) + $defaults) {
+        if (-not $candidate -or -not (Test-Path -LiteralPath $candidate)) { continue }
+        if (@($markers | Where-Object { Test-Path -LiteralPath (Join-Path $candidate $_) }).Count) { return $candidate }
+    }
+    return $null
+}
+
+function Get-FileSha256([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
+
+function Test-Sha256([string]$Path, [string]$Expected) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    return (Get-FileSha256 $Path) -ieq $Expected
 }
 
 function Get-ContentSha256([string]$Path) {
@@ -538,13 +728,13 @@ function Sync-GpuDependencies {
         & git -C $dir init --quiet
         & git -C $dir fetch --quiet --depth 1 $url $commit
         if ($LASTEXITCODE -ne 0) { Stop-Tool "git fetch failed for $url" }
-        & git -C $dir -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+        & git -C $dir -c advice.detachedHead=false -c core.autocrlf=false checkout --quiet FETCH_HEAD
         if (Test-Path -LiteralPath (Join-Path $dir '.gitmodules')) {
             & git -C $dir submodule update --quiet --init --recursive --depth 1
             if ($LASTEXITCODE -ne 0) { Stop-Tool "submodules of $path failed" }
         }
         foreach ($patch in $patches) {
-            & git -C $dir apply $patch.FullName
+            & git -C $dir -c core.autocrlf=false apply $patch.FullName
             if ($LASTEXITCODE -ne 0) { Stop-Tool "patch $($patch.Name) does not apply to $path" }
         }
         [System.IO.File]::WriteAllText($stamp, $expected, [System.Text.Encoding]::ASCII)

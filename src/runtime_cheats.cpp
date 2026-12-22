@@ -1,4 +1,5 @@
 #include "runtime_cheats.h"
+#include "runtime_cheats_abi.h"
 
 #include <atomic>
 #include <cctype>
@@ -133,6 +134,67 @@ bool PlayerObject(void* game_object) { return Alive(game_object) && game.is_play
 
 bool OnPlayer(void* component) { return Alive(component) && PlayerObject(game.get_game_object(component, nullptr)); }
 
+constexpr UnitId UnitOfSite(int site) {
+    for (int id = 0; id < kUnitCount; ++id) {
+        for (int s = 0; s < kSpecs[id].site_count; ++s) {
+            if (kSpecs[id].sites[s] == site) return UnitId(id);
+        }
+    }
+    return kUnitCount;
+}
+
+// Hook runs and the runs that changed the game: process totals, and the totals when the cheat was last turned On. A log
+// line marks the first of each after every On; handlers only add to relaxed atomics, so frequent hooks stay cheap.
+struct Activity {
+    std::atomic<uint64_t> runs{0}, effects{0};
+    std::atomic<uint64_t> runs_at_on{0}, effects_at_on{0};
+    std::atomic<bool> run_logged{false}, effect_logged{false};
+};
+Activity activity[kUnitCount];
+
+bool FirstSinceOn(std::atomic<bool>& logged) {
+    return !logged.load(std::memory_order_relaxed) && !logged.exchange(true, std::memory_order_relaxed);
+}
+
+void NoteRun(UnitId id) {
+    activity[id].runs.fetch_add(1, std::memory_order_relaxed);
+    if (id != kWallet && FirstSinceOn(activity[id].run_logged)) {
+        std::printf("Cheats: %s hook executed\n", kSpecs[id].name);
+    }
+}
+
+void NoteEffect(UnitId id) {
+    activity[id].effects.fetch_add(1, std::memory_order_relaxed);
+    if (id != kWallet && FirstSinceOn(activity[id].effect_logged)) {
+        std::printf("Cheats: %s effect applied\n", kSpecs[id].name);
+    }
+}
+
+void OpenActivity(UnitId id) {
+    Activity& a = activity[id];
+    a.runs_at_on.store(a.runs.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    a.effects_at_on.store(a.effects.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    a.run_logged.store(false, std::memory_order_relaxed);
+    a.effect_logged.store(false, std::memory_order_relaxed);
+}
+
+uint64_t RunsSinceOn(UnitId id) {
+    return activity[id].runs.load(std::memory_order_relaxed) - activity[id].runs_at_on.load(std::memory_order_relaxed);
+}
+
+void CloseActivity(UnitId id) {
+    if (id == kWallet) return;
+    const uint64_t runs = RunsSinceOn(id);
+    const uint64_t effects =
+        activity[id].effects.load(std::memory_order_relaxed) - activity[id].effects_at_on.load(std::memory_order_relaxed);
+    if (runs == 0) {
+        std::printf("Cheats: %s hook never ran while On\n", kSpecs[id].name);
+    } else {
+        std::printf("Cheats: %s hook ran %llu times while On, effect applied %llu times\n", kSpecs[id].name,
+                    static_cast<unsigned long long>(runs), static_cast<unsigned long long>(effects));
+    }
+}
+
 void MarkUsed() {
     if (!used.exchange(true)) {
         std::printf("Cheats: used this session\n");
@@ -143,19 +205,24 @@ void NoteActivity(int kind) {
     if (void (*sink)(int) = activity_sink.load(std::memory_order_acquire)) sink(kind);
 }
 
-// Every site of one cheat goes in or out together: a site that cannot be written rolls the earlier ones back.
+// Every site of one cheat goes in or out together: a site that cannot be written rolls back the ones this call wrote.
+// A Failed cheat is partly patched, so sites already in the wanted state are left as they are.
 SosCheatWrite Transition(Unit& unit, bool install) {
-    int written = 0;
+    bool wrote[kMaxSites] = {};
     SosCheatWrite result = SOS_CHEAT_WRITE_DONE;
-    for (; written < unit.detour_count; ++written) {
-        result = sos_cheat_detour_write(&unit.detours[written], install);
+    for (int i = 0; i < unit.detour_count; ++i) {
+        if (sos_cheat_detour_state(&unit.detours[i]) == (install ? 1 : 0)) {
+            continue;
+        }
+        result = sos_cheat_detour_write(&unit.detours[i], install);
         if (result != SOS_CHEAT_WRITE_DONE) {
             break;
         }
+        wrote[i] = true;
     }
     if (result != SOS_CHEAT_WRITE_DONE) {
-        for (int i = 0; i < written; ++i) {
-            sos_cheat_detour_write(&unit.detours[i], !install);
+        for (int i = 0; i < unit.detour_count; ++i) {
+            if (wrote[i]) sos_cheat_detour_write(&unit.detours[i], !install);
         }
     }
     return result;
@@ -195,15 +262,7 @@ bool Enable(UnitId id) {
         }
         return true;
     }
-    if (unit.failed) {
-        unit.failed = false;
-        unit.active.store(true);
-        if (id != kWallet) {
-            MarkUsed();
-            NoteActivity(SOS_CHEAT_ACTIVITY_ENABLED);
-        }
-        return true;
-    }
+    OpenActivity(id);
     const SosCheatWrite result = Transition(unit, true);
     if (result != SOS_CHEAT_WRITE_DONE) {
         std::printf("Cheats: %s not turned on: %s\n", kSpecs[id].name, WriteFailure(result));
@@ -214,6 +273,7 @@ bool Enable(UnitId id) {
         unit.failed = Installed(unit);
         return false;
     }
+    unit.failed = false;
     unit.active.store(true);
     if (id != kWallet) {
         MarkUsed();
@@ -241,6 +301,7 @@ void Disable(UnitId id) {
             return;
         }
     }
+    CloseActivity(id);
     const SosCheatWrite result = Transition(unit, false);
     unit.failed = result != SOS_CHEAT_WRITE_DONE && Installed(unit);
     unit.pending = false;
@@ -310,16 +371,23 @@ std::string ActiveSummary() {
 
 // ---- handlers: game thread ----------------------------------------------------------------------------------------
 
+void WriteVitals(void* vitals, float& amount, const Vitals& held) {
+    if (held.hp != Field<float>(vitals, kCurrentHp) || held.grey != Field<float>(vitals, kGreyHp) || held.amount != amount) {
+        NoteEffect(kGod);
+    }
+    Field<float>(vitals, kCurrentHp) = held.hp;
+    Field<float>(vitals, kGreyHp) = held.grey;
+    amount = held.amount;
+}
+
 SOS_CHEAT_SYSV int GodHp(SosCheatContext* context, SosCheatVector* vectors) {
     void* vitals = reinterpret_cast<void*>(context->rbx);
     if (!units[kGod].active.load(std::memory_order_relaxed) || !OnPlayer(vitals)) {
         return 0;
     }
-    const Vitals held = HeldHealth(true, true, Field<float>(vitals, kMaxHp),
-                                   {Field<float>(vitals, kCurrentHp), Field<float>(vitals, kGreyHp), vectors[0].f[0]});
-    Field<float>(vitals, kCurrentHp) = held.hp;
-    Field<float>(vitals, kGreyHp) = held.grey;
-    vectors[0].f[0] = held.amount;
+    WriteVitals(vitals, vectors[0].f[0],
+                HeldHealth(true, true, Field<float>(vitals, kMaxHp),
+                           {Field<float>(vitals, kCurrentHp), Field<float>(vitals, kGreyHp), vectors[0].f[0]}));
     return 0;
 }
 
@@ -328,11 +396,9 @@ SOS_CHEAT_SYSV int GodGrey(SosCheatContext* context, SosCheatVector* vectors) {
     if (!units[kGod].active.load(std::memory_order_relaxed) || !OnPlayer(vitals)) {
         return 0;
     }
-    const Vitals held = HeldGreyHealth(true, true, Field<float>(vitals, kMaxHp),
-                                       {Field<float>(vitals, kCurrentHp), Field<float>(vitals, kGreyHp), vectors[0].f[0]});
-    Field<float>(vitals, kCurrentHp) = held.hp;
-    Field<float>(vitals, kGreyHp) = held.grey;
-    vectors[0].f[0] = held.amount;
+    WriteVitals(vitals, vectors[0].f[0],
+                HeldGreyHealth(true, true, Field<float>(vitals, kMaxHp),
+                               {Field<float>(vitals, kCurrentHp), Field<float>(vitals, kGreyHp), vectors[0].f[0]}));
     return 0;
 }
 
@@ -343,6 +409,9 @@ SOS_CHEAT_SYSV int Spirit(SosCheatContext* context, SosCheatVector* vectors) {
     }
     const Meter held = HeldSpirit(true, true, Field<float>(spirit, kMaxSpirit),
                                   {Field<float>(spirit, kCurrentSpirit), vectors[1].f[0]});
+    if (held.current != Field<float>(spirit, kCurrentSpirit) || held.delta != vectors[1].f[0]) {
+        NoteEffect(kSpirit);
+    }
     Field<float>(spirit, kCurrentSpirit) = held.current;
     vectors[1].f[0] = held.delta;
     return 0;
@@ -368,6 +437,7 @@ int HoldMana(ManaPath path, void* mana, void* source, float& value) {
     const bool prevent = PlayerObject(target) && units[kMagic].active.load();
     if (prevent) {
         value = delta ? 0.0f : current;
+        NoteEffect(kMagic);
     }
     return 0;
 }
@@ -404,6 +474,7 @@ SOS_CHEAT_SYSV int Damage(SosCheatContext* context, SosCheatVector*) {
     }
     const float original = damage;
     damage = MultipliedDamage(factor, original);
+    NoteEffect(kDamage);
     return 0;
 }
 
@@ -419,7 +490,15 @@ SOS_CHEAT_SYSV int SuperArmorReact(SosCheatContext* context, SosCheatVector*) {
         return 0;
     }
     Field<uint8_t>(hit, kHitAffectedBySuperArmor) = 1;
+    NoteEffect(kSuperArmor);
     return 0;
+}
+
+int SuperArmorSkip(bool applies) {
+    if (applies) {
+        NoteEffect(kSuperArmor);
+    }
+    return applies ? 1 : 0;
 }
 
 // Hittable::ExecuteHitEvent: zeros the player's hit-impulse vector before movement.ApplyForce(Vector2).
@@ -433,7 +512,7 @@ SOS_CHEAT_SYSV int SuperArmorImpulse(SosCheatContext* context, SosCheatVector* v
     }
     vectors[0].f[0] = 0.0f;
     vectors[0].f[1] = 0.0f;
-    return 1;
+    return SuperArmorSkip(true);
 }
 
 // EventModule_ApplyKnockbackFromTrigger::ApplyKnockback: skips charaMove.ApplyForce(knockbackForce) for players.
@@ -442,7 +521,7 @@ SOS_CHEAT_SYSV int SuperArmorTriggerKnockback(SosCheatContext* context, SosCheat
         return 0;
     }
     void* movement = reinterpret_cast<void*>(context->rbx);
-    return SuperArmorActive(true, OnPlayer(movement)) ? 1 : 0;
+    return SuperArmorSkip(SuperArmorActive(true, OnPlayer(movement)));
 }
 
 // EventModule_ApplyImpulseFromLastReceivedHit::ApplyModule: skips ApplyForceToTarget for players.
@@ -451,7 +530,7 @@ SOS_CHEAT_SYSV int SuperArmorLastHitImpulse(SosCheatContext* context, SosCheatVe
         return 0;
     }
     void* target = reinterpret_cast<void*>(context->rdi);
-    return SuperArmorActive(true, PlayerObject(target)) ? 1 : 0;
+    return SuperArmorSkip(SuperArmorActive(true, PlayerObject(target)));
 }
 
 // Replaces TickPseudoPhysics's call to GetSlopeAlignedVersionOfMovementDelta with the input delta, so only the input
@@ -464,7 +543,11 @@ SOS_CHEAT_SYSV int Movement(SosCheatContext* context, SosCheatVector* vectors) {
     void* movement = reinterpret_cast<void*>(context->rdi);
     const SosVector2 aligned = game.slope_aligned(movement, {vectors[0].f[0], vectors[0].f[1]},
                                                   reinterpret_cast<void*>(context->rsi));
-    const Vector2 result = InputMovement(speed, OnPlayer(movement), {aligned.x, aligned.y});
+    const bool player = OnPlayer(movement);
+    const Vector2 result = InputMovement(speed, player, {aligned.x, aligned.y});
+    if (player) {
+        NoteEffect(kMovement);
+    }
     vectors[0].f[0] = result.x;
     vectors[0].f[1] = result.y;
     return 1;
@@ -478,8 +561,11 @@ SOS_CHEAT_SYSV int Jump(SosCheatContext* context, SosCheatVector* vectors) {
         return 0;
     }
     void* state = reinterpret_cast<void*>(context->rbx);
-    const Vector2 direction =
-        JumpDirection(factor, OnPlayer(Field<void*>(state, kJumpContext)), {vectors[0].f[0], vectors[0].f[1]});
+    const bool player = OnPlayer(Field<void*>(state, kJumpContext));
+    const Vector2 direction = JumpDirection(factor, player, {vectors[0].f[0], vectors[0].f[1]});
+    if (player) {
+        NoteEffect(kJump);
+    }
     vectors[0].f[0] = direction.x;
     vectors[0].f[1] = direction.y;
     return 0;
@@ -834,6 +920,7 @@ void BeginCrossing(void* movement, int seed, int direction, uint64_t now) {
     }
     SetPairs(true);
     crossing_open.store(true, std::memory_order_relaxed);
+    NoteEffect(kGate);
     char name[64];
     NameOf(root, name, sizeof(name));
     std::printf("Cheats: Pass Through Gates crossing started (%s \"%s\", %d colliders, %d pairs)\n",
@@ -1049,6 +1136,7 @@ void RemoveWalletHook() {
 
 void Finish(Action action, const char* failure, const char* item) {
     if (failure == nullptr) {
+        NoteEffect(kWallet);
         std::printf("Cheats: %s %s\n", Info(action).label, Info(action).done);
         Notice(action, Info(action).done);
         MarkUsed();
@@ -1085,28 +1173,37 @@ void ExpireAction(uint64_t now) {
         return;
     }
     const std::lock_guard guard(lock);
+    const bool hook_ran = RunsSinceOn(kWallet) != 0;
     RemoveWalletHook();
-    Finish(static_cast<Action>(wallet_action.load()), "no player in the game", nullptr);
+    Finish(static_cast<Action>(wallet_action.load()),
+           hook_ran ? "no player in the game" : "the game did not run the PlayerController.Update hook", nullptr);
+}
+
+template <int Site, SosCheatHandler Handler>
+SOS_CHEAT_SYSV int Counted(SosCheatContext* context, SosCheatVector* vectors) {
+    static_assert(UnitOfSite(Site) != kUnitCount, "every site belongs to a cheat");
+    NoteRun(UnitOfSite(Site));
+    return Handler(context, vectors);
 }
 
 constexpr SosCheatHandler kHandlers[SOS_CHEAT_SITE_COUNT] = {
-    GodHp,
-    GodGrey,
-    Spirit,
-    Magic,
-    Damage,
-    Movement,
-    Jump,
-    GateMove,
-    GateBlocked,
-    GatePhysicsLock,
-    WalletTick,
-    SuperArmorReact,
-    SuperArmorImpulse,
-    SuperArmorTriggerKnockback,
-    SuperArmorLastHitImpulse,
-    MagicEvent,
-    MagicTick,
+    Counted<SOS_CHEAT_SITE_GOD_HP, GodHp>,
+    Counted<SOS_CHEAT_SITE_GOD_GREY, GodGrey>,
+    Counted<SOS_CHEAT_SITE_SPIRIT, Spirit>,
+    Counted<SOS_CHEAT_SITE_MAGIC, Magic>,
+    Counted<SOS_CHEAT_SITE_DAMAGE, Damage>,
+    Counted<SOS_CHEAT_SITE_MOVEMENT, Movement>,
+    Counted<SOS_CHEAT_SITE_JUMP, Jump>,
+    Counted<SOS_CHEAT_SITE_GATE_MOVE, GateMove>,
+    Counted<SOS_CHEAT_SITE_GATE_BLOCKED, GateBlocked>,
+    Counted<SOS_CHEAT_SITE_GATE_LOCK, GatePhysicsLock>,
+    Counted<SOS_CHEAT_SITE_WALLET_TICK, WalletTick>,
+    Counted<SOS_CHEAT_SITE_SUPER_ARMOR_REACT, SuperArmorReact>,
+    Counted<SOS_CHEAT_SITE_SUPER_ARMOR_IMPULSE, SuperArmorImpulse>,
+    Counted<SOS_CHEAT_SITE_SUPER_ARMOR_TRIGGER_KB, SuperArmorTriggerKnockback>,
+    Counted<SOS_CHEAT_SITE_SUPER_ARMOR_LAST_IMPULSE, SuperArmorLastHitImpulse>,
+    Counted<SOS_CHEAT_SITE_MAGIC_EVENT, MagicEvent>,
+    Counted<SOS_CHEAT_SITE_MAGIC_TICK, MagicTick>,
 };
 
 std::string ReadFile(const char* path) {
@@ -1115,6 +1212,12 @@ std::string ReadFile(const char* path) {
     text << in.rdbuf();
     return text.str();
 }
+
+} // namespace
+
+namespace {
+
+SosCheatBindings guest_targets{};
 
 SosCheatBindings ResolveBindings(uint8_t* image, const SosCheatBuild* build) {
     const auto at = [&](int function) { return image + build->functions[function].begin; };
@@ -1149,6 +1252,39 @@ SosCheatBindings ResolveBindings(uint8_t* image, const SosCheatBuild* build) {
     b.move_position = reinterpret_cast<decltype(b.move_position)>(at(SOS_CHEAT_FN_MOVE_POSITION));
     b.my_position_2d = reinterpret_cast<decltype(b.my_position_2d)>(at(SOS_CHEAT_FN_MY_POSITION_2D));
     return b;
+}
+
+void RedirectBindings(SosCheatBindings& b) {
+    sos_guest::Redirect<SosCheatBindings, &guest_targets,
+                       &SosCheatBindings::get_game_object,
+                       &SosCheatBindings::is_player,
+                       &SosCheatBindings::get_pawn,
+                       &SosCheatBindings::player_index,
+                       &SosCheatBindings::try_get_wallet,
+                       &SosCheatBindings::item_by_id,
+                       &SosCheatBindings::wallet_amount,
+                       &SosCheatBindings::wallet_add,
+                       &SosCheatBindings::slope_aligned,
+                       &SosCheatBindings::string_new,
+                       &SosCheatBindings::transform_of,
+                       &SosCheatBindings::parent_of,
+                       &SosCheatBindings::child_count,
+                       &SosCheatBindings::child_at,
+                       &SosCheatBindings::object_name,
+                       &SosCheatBindings::layer,
+                       &SosCheatBindings::instance_id,
+                       &SosCheatBindings::hit_collider,
+                       &SosCheatBindings::is_trigger,
+                       &SosCheatBindings::enabled,
+                       &SosCheatBindings::attached_rigidbody,
+                       &SosCheatBindings::body_type,
+                       &SosCheatBindings::collider_bounds,
+                       &SosCheatBindings::ignore_collision,
+                       &SosCheatBindings::get_ignore_collision,
+                       &SosCheatBindings::component_count,
+                       &SosCheatBindings::component_at,
+                       &SosCheatBindings::move_position,
+                       &SosCheatBindings::my_position_2d>(b);
 }
 
 } // namespace
@@ -1222,6 +1358,7 @@ void runtime_cheats_install_build(uint8_t* image, uint64_t size, const SosCheatB
     }
     if (build) {
         game = bindings ? *bindings : ResolveBindings(image, build);
+        RedirectBindings(game);
     }
     if (units[kSuperArmor].available) {
         std::printf("Cheats: Super Armor ready\n");
@@ -1413,5 +1550,17 @@ int runtime_cheats_configured(void) {
 }
 
 int runtime_cheats_available(void) { return any_available.load() ? 1 : 0; }
+
+SosCheatActivity runtime_cheat_toggle_activity(int toggle) {
+    if (toggle < 0 || size_t(toggle) >= kToggleCount) return {};
+    const Activity& a = activity[UnitOf(static_cast<Toggle>(toggle))];
+    return {a.runs.load(std::memory_order_relaxed), a.effects.load(std::memory_order_relaxed)};
+}
+
+SosCheatActivity runtime_cheat_multiplier_activity(int multiplier) {
+    if (multiplier < 0 || size_t(multiplier) >= kMultiplierCount) return {};
+    const Activity& a = activity[UnitOf(static_cast<Multiplier>(multiplier))];
+    return {a.runs.load(std::memory_order_relaxed), a.effects.load(std::memory_order_relaxed)};
+}
 
 } // extern "C"

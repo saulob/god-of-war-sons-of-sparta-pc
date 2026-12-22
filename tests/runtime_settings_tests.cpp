@@ -48,9 +48,7 @@ bool InOrder(const std::string& text, const std::string& first, const std::strin
 }
 
 fs::path TempFile() {
-    const char* parent = "E:\\ClaudeTemp\\opencode";
-    const fs::path base = fs::is_directory(parent) ? fs::path(parent) : fs::temp_directory_path();
-    const fs::path folder = base / ("sos_runtime_settings_" + std::to_string(std::rand()) + std::to_string(std::rand()));
+    const fs::path folder = fs::temp_directory_path() / ("sos_runtime_settings_" + std::to_string(std::rand()) + std::to_string(std::rand()));
     fs::create_directories(folder);
     return folder / "sons_of_sparta.ini";
 }
@@ -272,11 +270,52 @@ void TestFrameCounter() {
     Check(bottom.rect.y1 < 1080.0f && bottom.rect.x1 < 1920.0f, "the bottom corner stays on screen");
     Check(DcpOverlayBox::NoticeCorner(0) == 1 && DcpOverlayBox::NoticeCorner(1) == 0, "notices take the free top corner");
 
+    namespace B = DcpOverlayBox;
+    Check(B::kDesktopSizing.ui_scale == 1.0f && B::kDesktopSizing.panel_scale == 1.0f &&
+              B::kDesktopSizing.corner_margin == 0.0f && B::kDesktopSizing.menu_top == 0.0f,
+          "desktop overlay sizes are unchanged");
+    const float android_panel = B::kAndroidSizing.ui_scale * B::kAndroidSizing.panel_scale;
+    Check(B::kAndroidSizing.ui_scale == 1.25f && android_panel > 1.2999f && android_panel < 1.3001f &&
+              B::kAndroidSizing.corner_margin > 0.0f && B::kAndroidSizing.menu_top > 0.0f,
+          "Android draws the counter 30% larger, further from the corner");
+#ifndef __ANDROID__
+    Check(B::kSizing.ui_scale == 1.0f && B::kSizing.corner_margin == 0.0f, "the host build uses the desktop sizes");
+#endif
+    const B::Insets none = B::ScaleInsets({96, 0, 0, 30}, 0, 0, 1920, 1080);
+    Check(none.left == 0 && none.bottom == 0, "no safe area before the view size is known");
+    const B::Insets half = B::ScaleInsets({96, 10, 20, 30}, 2400, 1080, 1200, 540);
+    Check(half.left == 48 && half.top == 5 && half.right == 10 && half.bottom == 15,
+          "the safe area scales from the view to the display");
+    const B::Rect safe = B::Inset({0, 0, 2400, 1080}, {96, 0, 30, 0}, 9);
+    Check(safe.x0 == 105 && safe.y0 == 9 && safe.x1 == 2361 && safe.y1 == 1071, "the work area leaves the cutout out");
+    const B::Box inset_fps = B::Place(1, 100.0f, 18.0f, 18.0f, safe);
+    const B::Box plain_fps = B::Place(1, 100.0f, 18.0f, 18.0f, {0, 0, 2400, 1080});
+    Check(inset_fps.rect.x1 < plain_fps.rect.x1 && inset_fps.rect.y0 > plain_fps.rect.y0,
+          "the counter moves inside the safe area");
+    const B::Rect squeezed = B::Inset({0, 0, 100, 100}, {80, 80, 80, 80}, 0);
+    Check(squeezed.x0 == 50 && squeezed.x1 == 50 && squeezed.y0 == 50 && squeezed.y1 == 50,
+          "an oversized safe area never inverts the work area");
+
     const std::string overlay = Source("gpu/shim/dcp_overlay_generic.cpp");
     Check(Contains(overlay, "\"%.0f FPS  %.1f ms\""), "the counter shows frame rate and frame time");
     Check(Contains(overlay, "DcpSettings::Get().show_fps && frame_ms_avg > 0.0f"), "the counter follows show_fps");
     Check(Contains(overlay, "DcpSettings::Get().overlay_scale / 100.0f") && Contains(overlay, "DcpSettings::Get().overlay_corner"),
           "the counter follows scale and corner");
+    Check(Contains(overlay, "DcpOverlayBox::kSizing.panel_scale") && Contains(overlay, "DcpOverlayBox::Inset(") &&
+              Contains(overlay, "DcpOverlayBox::kSizing.ui_scale") && Contains(overlay, "void SetSafeArea("),
+          "the counter is placed inside the safe area with the platform sizes");
+    Check(Contains(Source("android/native/gpu_window_android.cpp"), "DcpOverlay::SetSafeArea("),
+          "Android feeds the screen's safe area to the overlay");
+
+    Check(ReadValues("launcher_language = brazilian_portuguese\n").ui_language == "brazilian_portuguese" &&
+              ReadValues("show_fps = 1\n").ui_language.empty(),
+          "the game reads the launcher's language choice, none without one (English)");
+    const std::string gpu = Source("gpu/shim/dcpgpu.cpp");
+    const size_t loaded = gpu.find("DcpSettings::Load(config->settings_file);");
+    Check(loaded != std::string::npos && gpu.find("DcpOverlay::ApplyUiLanguage(DcpSettings::Get().ui_language);") > loaded,
+          "the game process applies the language before its first overlay");
+    Check(Contains(Source("launcher/settings.h"), "kLauncherLanguageKey[] = \"launcher_language\""),
+          "launcher and game share the launcher_language key");
     const size_t visible_at = overlay.find("bool Visible() {");
     const std::string visible_body = visible_at == std::string::npos ? std::string() : overlay.substr(visible_at, 400);
     Check(Contains(visible_body, "DcpSettings::Get().show_fps") && Contains(visible_body, "NoticeShown()"),

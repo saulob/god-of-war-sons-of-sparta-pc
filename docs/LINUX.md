@@ -2,7 +2,7 @@
 
 God of War: Sons of Sparta PC targets **Linux x86_64** with a minimum baseline of **Ubuntu 20.04 (`glibc 2.31`)** so the AppImage runs across Ubuntu 20.04+, modern desktop distributions, and SteamOS / Steam Deck.
 
-> **Runtime status (v0.2.0):** Experimental. Linux builds, headless tests, ELF/glibc checks, and AppImage extraction checks are verified automatically. The release includes fixes based on reports from real Linux and Steam Deck systems, but runtime coverage is still more limited than on Windows. Online co-op has not been played on Linux or Steam Deck (see [ONLINE.md](ONLINE.md)).
+> **Runtime status (v0.3.0):** Experimental. Linux builds, headless tests, ELF/glibc checks, and AppImage extraction checks are verified automatically. The release includes fixes based on reports from real Linux and Steam Deck systems, but runtime coverage is still more limited than on Windows. Online co-op has not been played on Linux or Steam Deck (see [ONLINE.md](ONLINE.md)).
 
 `tools/package-linux.sh` inspects the Release executable and every bundled library after packaging and refuses any
 imported `GLIBC_` version above **2.31**, the baseline. The highest `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions of
@@ -17,17 +17,48 @@ data, local paths, debug sections and markers.
 - Compiler: Clang (C11 / C++23), CMake 3.24+, Ninja
 - Libraries: SDL3, Vulkan loader/headers, VulkanMemoryAllocator, FreeType, libpng, zlib, OpenSSL (libssl/libcrypto), fmt, Boost headers, tsl::robin_map, Zydis, libxxhash, glslang
 - Video: GPL-2.0-or-later FFmpeg 8.1.3 with static x264, always built from `gpu/ffmpeg.txt` by `tools/build-ffmpeg.sh` into `cache/deps/ffmpeg` and never taken from `/usr/local` or the distribution — never a GPL-3.0 distribution build. It decodes the game's videos and encodes Online play's game stream (VA-API, NVENC, x264)
-- Build packages for that FFmpeg: `nasm`, `libva-dev` (VA-API 1.x); nv-codec-headers and x264 are fetched by `tools/build-ffmpeg.sh` from the pinned URLs and SHA-256 in `gpu/ffmpeg.txt`
+- Build packages for that FFmpeg: `nasm`, `libva-dev` (VA-API 1.x; FFmpeg's configure fails with `vaapi requested but not found` without it, and VA-API is never switched off to get around that); `tools/build-ffmpeg.sh --preflight` (also the first step of `tools/test.ps1 -Preflight`, `-All`) names every missing package and the `sudo apt install` line in a second, before anything is downloaded or compiled, and installs nothing; nv-codec-headers and x264 are fetched by `tools/build-ffmpeg.sh` from the pinned URLs and SHA-256 in `gpu/ffmpeg.txt`
 - Runtime: the host's `libva.so.2` and `libva-drm.so.2` are optional and never bundled (a bundled libva would miss the host's VA-API driver). The bundled FFmpeg is linked against them, so the AppImage carries an empty stand-in for each (`usr/lib/optional`, built by `tools/linux-optional-stubs.sh`) that `AppRun` offers to the loader only for a library the host lacks: the game, its videos and offline play start, VA-API reports no device, and Online play uses x264 and software decoding. NVENC is loaded from the NVIDIA driver only when present
-- Packaging tools: `patchelf`, `readelf`, `objcopy`, `rsync`, pinned `appimagetool 1.9.1`, and the pinned static musl type-2 AppImage runtime (`patches/appimage-runtime/baseline.env`)
+- Packaging tools: `patchelf`, `readelf`, `objcopy`, `rsync`, pinned `appimagetool 1.9.1`, and the pinned static musl type-2 AppImage runtime (`patches/appimage-runtime/baseline.env`); `tools/package-linux.sh` downloads neither: it takes them from `build/appimage`, then from UbuntuBuild's shared `$UB_DL_CACHE` (appimagetool, named by its SHA-256) and `$UB_RUNTIME_STORE` (`<sha256>/runtime-x86_64`), then from the build trees of sibling projects, and verifies the SHA-256 of whichever it finds
 
 ## Building & Headless Tests
 
-From a Linux checkout (or inside an Ubuntu 20.04 WSL build container):
+From Windows, PowerShell is the whole interface: it finds `UbuntuBuild` (Ubuntu 20.04, glibc 2.31), resolves the repository path and
+the distribution's `ub-run`, keeps every argument as typed (spaces and wildcards included) and returns the script's exit code.
+Nothing is installed or reconfigured in the distribution, and a missing `UbuntuBuild` is reported as BLOCKED with the reason.
+
+```powershell
+.\tools\build.ps1 -Linux                         # incremental Linux build (tools/build.sh)
+.\tools\build.ps1 -Linux -Clean                  # clean Linux build
+.\tools\test.ps1 -Linux                          # build what is stale and run the whole Linux headless gate
+.\tools\test.ps1 -Linux -Filter avplayer         # only the Linux suites with these names, on the existing build
+.\tools\test.ps1 -Linux -Filter vulkan-compat-gpu,lifecycle-*
+.\tools\test.ps1 -Full -Linux                    # the Windows and the Linux tests, one report
+.\tools\build.ps1 -All                           # Windows, Linux and Android builds, one report
+```
+
+A `-Filter` never becomes the whole gate: it runs the matching suites only and fails on a name that matches none. Each run writes its
+report and one log per step under `build\logs\validation`.
+
+From a Linux checkout (or inside `UbuntuBuild` itself) the scripts run directly:
 
 ```sh
 ./tools/build.sh --release --test
+./tools/build.sh --validate-all
+./tools/build.sh --host-tests
+./tools/build.sh --only vulkan-compat-gpu,avplayer
 ```
+
+`--host-tests` runs only the headless tests that need neither the product build nor its FFmpeg; the three that do (`launcher-core`, `stream` and `avplayer`) are reported as skipped.
+
+`--only` builds nothing and runs the named suites alone; a suite that links the product fails when the library is older than its sources, and an unknown name is an error. Every `SKIPPED` line names its category: `windows-only`, `missing-dependency`, `needs-build` or `hardware`.
+
+`UbuntuBuild` is the one WSL2 distribution all projects share for their Linux steps; it is provisioned once (`ubuntu-build/docs/MIGRATION.md`, checked by `ub-doctor`) and nothing is installed in it by this project. `tools/build.sh` enters `ub-run --project gow --config test` and `tools/package-linux.sh` and `tools/package-release-linux.sh` enter `ub-run --project gow --config release`: the build directory is `/var/lib/ubuntu-build/work/gow/<config>` (`$UB_WORK`), with a private `TMPDIR`, at most 4 workers and one run per configuration. The Windows test scripts that use Linux (`tools/test_*.ps1`) call `wsl.exe -d UbuntuBuild` and report what did not run where it is not registered: a group that ran nothing is `SKIPPED`, never `PASS`.
+
+`tools/build.sh` shows its progress and a final report and keeps the full output in `build/logs/validation`
+(`run_NNN` per run, `latest/summary.txt` to share); `--verbose` prints everything, and with `CI` set the output is not
+captured. `--validate-all` runs the build and the tests as one validation run; Android packages are built on Windows
+only, so that step is reported as skipped ([reports](android/BUILD.md#build-and-test-reports)).
 
 `tools/build.sh` configures a non-PIE (`-fno-pie` / `-no-pie`) `Release` CMake + Ninja build under `build/cmake/linux-release` (keeping host heap and TLS below 1 TiB for guest compatibility), compiles `sons_of_sparta` and `dcpgpu_link_smoke`, and runs the Linux headless C/C++ and Python test suites (without opening any window, GPU renderer, or audio device).
 
@@ -50,7 +81,7 @@ From a Linux checkout (or inside an Ubuntu 20.04 WSL build container):
 
 ## WSL Orchestration from Windows
 
-`tools/package-release-linux.sh` mirrors the Windows working tree into `~/.cache/god-of-war-sons-of-sparta-pc-build` (excluding `.git`, `game`, `user`, `cache`, `build`, `dist`) via `rsync --checksum --no-times --delete`, runs `tools/build.sh --release --test` and `tools/package-linux.sh`, copies the `.AppImage`, `.AppImage.sha256`, and `-symbols/` back to `dist/`, and verifies `sha256sum -c`.
+`tools/package-release-linux.sh` mirrors the Windows working tree into `$SOS_WSL_MIRROR`, else the `ub-run` work directory `/var/lib/ubuntu-build/work/gow/release` (`$UB_WORK`), else `~/.cache/god-of-war-sons-of-sparta-pc-build` (excluding `.git`, `game`, `user`, `cache`, `build`, `dist`) via `rsync --checksum --no-times --delete`, runs `tools/build.sh --release --test` and `tools/package-linux.sh`, copies the `.AppImage`, `.AppImage.sha256`, and `-symbols/` back to `dist/`, and verifies `sha256sum -c`.
 
 ## Intentional Windows/Linux Differences
 

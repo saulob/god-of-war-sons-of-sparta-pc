@@ -10,10 +10,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_shader_interface_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'shader_interface'
 
 try {
     $tc = Resolve-Toolchain 'auto'
@@ -35,7 +32,7 @@ try {
     $traceSource = Join-Path $gpu 'shim/common/gpu_trace.cpp'
 
     $exe = Join-Path $temp 'shader_interface_tests.exe'
-    & $clang @flags @include $test $logSource $assertSource $lostSource $traceSource '-L' (Join-Path $prefix 'lib') '-lfmt' '-o' $exe
+    $null = Invoke-ClangBuild $clang (@($flags) + @($include) + @($test, $logSource, $assertSource, $lostSource, $traceSource, '-L', (Join-Path $prefix 'lib'), '-lfmt', '-o', $exe)) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the shader interface test' }
     & $exe
     $result = $LASTEXITCODE
@@ -55,11 +52,11 @@ try {
         $copy = Copy-ToWorkspace $work $policy 'shader_recompiler/runtime_info.h'
         Edit-WorkspaceText $copy $mutation.Old $mutation.New
         $mutatedExe = Join-Path $work 'shader_interface_tests.exe'
-        $build = { & $clang @flags '-w' '-I' $work @include $test $logSource $assertSource $lostSource $traceSource '-L' (Join-Path $prefix 'lib') '-lfmt' '-o' $mutatedExe }
+        $build = { $null = Invoke-ClangBuild $clang (@($flags) + @('-w', '-I', $work) + @($include) + @($test, $logSource, $assertSource, $lostSource, $traceSource, '-L', (Join-Path $prefix 'lib'), '-lfmt', '-o', $mutatedExe)) @($work) }
         if (Test-MutationDetected $mutation.Name $build $mutatedExe) { $detected++ } else { $result = 1 }
     }
     Write-Host "shader interface mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

@@ -7,9 +7,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstring>
 #include <fstream>
 #include <vector>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "crypto.h"
 #include "utf8.h"
@@ -275,6 +281,12 @@ bool DecryptWithIvKey(const uint8_t (&ivkey)[32], uint8_t* data, size_t size) {
 
 struct Package::Impl {
     std::ifstream file;
+#ifndef _WIN32
+    int fd = -1; // a descriptor the package was opened from, read with pread instead of `file`
+    ~Impl() {
+        if (fd >= 0) close(fd);
+    }
+#endif
     uint64_t file_size = 0;
     std::string content_id, sfo;
     std::vector<Entry> entries;
@@ -302,6 +314,18 @@ struct Package::Impl {
         if (offset > file_size || size > file_size - offset) {
             return false;
         }
+#ifndef _WIN32
+        if (fd >= 0) {
+            auto* out = static_cast<char*>(data);
+            while (size > 0) {
+                const ssize_t n = pread(fd, out, size, off_t(offset));
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) return false;
+                out += n, offset += uint64_t(n), size -= size_t(n);
+            }
+            return true;
+        }
+#endif
         file.clear();
         file.seekg(std::streamoff(offset));
         return file.read(static_cast<char*>(data), std::streamsize(size)).gcount() == std::streamsize(size);
@@ -511,9 +535,30 @@ PackageResult Package::Open(const fs::path& path) {
     if (!installfs::FileSize(path, p.file_size, error) || !installfs::OpenForRead(path, p.file, error)) {
         return Fail(PackageResult::kReadFailed, "cannot open", std::move(error));
     }
+    return ReadHeader(Utf8(path));
+}
+
+#ifndef _WIN32
+PackageResult Package::OpenDescriptor(int fd, const std::string& name) {
+    Impl& p = *impl_;
+    struct stat info {};
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        return Fail(PackageResult::kReadFailed, name + " is not a seekable file");
+    }
+    p.fd = dup(fd);
+    if (p.fd < 0) {
+        return Fail(PackageResult::kReadFailed, "cannot duplicate the descriptor of " + name);
+    }
+    p.file_size = uint64_t(info.st_size);
+    return ReadHeader(name);
+}
+#endif
+
+PackageResult Package::ReadHeader(const std::string& name) {
+    Impl& p = *impl_;
     uint8_t header[0x1000];
     if (p.file_size < sizeof(header) || !p.ReadAt(0, header, sizeof(header)) || Be32(header) != kPkgMagic) {
-        return Fail(PackageResult::kNotPackage, Utf8(path));
+        return Fail(PackageResult::kNotPackage, name);
     }
     const char* content_id = reinterpret_cast<const char*>(header + 0x40);
     p.content_id.assign(content_id, strnlen(content_id, 0x24));

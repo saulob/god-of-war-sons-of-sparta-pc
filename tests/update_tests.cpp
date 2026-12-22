@@ -5,16 +5,33 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winioctl.h>
+#endif
+
 #include "update_restart_arguments.h"
+#include "update_test_folder.h"
 #include "updater/github_release.h"
 #include "updater/install_transaction.h"
 #include "updater/sha256.h"
@@ -42,43 +59,20 @@ int g_checks = 0;
     }                                                               \
   } while (0)
 
-class TempDir {
-  const std::filesystem::path base_ = std::filesystem::canonical(std::filesystem::temp_directory_path());
+#define CHECK_OUTCOME(job, expected, reason)                                                            \
+  do {                                                                                                  \
+    ++g_checks;                                                                                         \
+    const InstallOutcome outcome_ = InstallFiles(job, {}, false);                                       \
+    if (outcome_.status != (expected) || outcome_.error.find(reason) == std::string::npos) {            \
+      ++g_failures;                                                                                     \
+      std::printf("  FAIL %s:%d  expected status %d with \"%s\", got status %d: \"%s\"\n", __FILE__,    \
+                  __LINE__, int(expected), reason, int(outcome_.status), outcome_.error.c_str());       \
+    }                                                                                                   \
+  } while (0)
 
+class TempDir : public update_test::TestFolder {
  public:
-  TempDir() : path(base_ / ("sos-update-tests-" +
-                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
-    const auto repo = std::filesystem::canonical(SOS_SOURCE_DIR);
-    if (!base_.is_absolute() || base_ == base_.root_path()) throw std::runtime_error("invalid updater test root");
-    for (auto dir = base_; dir != dir.root_path(); dir = dir.parent_path()) {
-      if (dir == repo || dir.filename() == ".git" || dir.filename() == ".claude") {
-        throw std::runtime_error("invalid updater test root");
-      }
-    }
-    if (!std::filesystem::create_directory(path)) throw std::runtime_error("could not create updater test directory");
-  }
-  ~TempDir() {
-    std::error_code ec;
-    const auto resolved = std::filesystem::canonical(path, ec);
-    if (ec || resolved != path || resolved.parent_path() != base_) {
-      std::printf("  FAIL unsafe updater test directory: %s\n", path.string().c_str());
-      ++g_failures;
-      return;
-    }
-    for (const auto& entry : std::filesystem::recursive_directory_iterator(resolved)) {
-      if (entry.is_symlink() || entry.path().filename() == ".git" || entry.path().filename() == ".claude") {
-        std::printf("  FAIL unexpected updater test entry: %s\n", entry.path().string().c_str());
-        ++g_failures;
-        return;
-      }
-    }
-    std::filesystem::remove_all(resolved, ec);
-    if (ec) {
-      std::printf("  FAIL could not remove updater test directory: %s\n", resolved.string().c_str());
-      ++g_failures;
-    }
-  }
-  const std::filesystem::path path;
+  TempDir() : TestFolder("sos-update-tests-") {}
 };
 
 void WriteFile(const std::filesystem::path& path, const std::string& content) {
@@ -115,6 +109,229 @@ std::string MakeZip(const std::vector<std::pair<std::string, std::string>>& entr
   mz_free(data);
   mz_zip_writer_end(&archive);
   return result;
+}
+
+// The temporary folder of this process, until the scope ends: update workspaces are made inside the test's own folder.
+using update_test::ScopedTemporaryFolder;
+
+std::filesystem::path MakeWorkspace() {
+  static int count = 0;
+  const std::filesystem::path workspace =
+      std::filesystem::temp_directory_path() / (std::string(kWorkspacePrefix) + "test-" + std::to_string(++count));
+  if (!std::filesystem::create_directory(workspace) || !MarkUpdateWorkspace(workspace)) {
+    throw std::runtime_error("Cannot create a test workspace.");
+  }
+  return workspace;
+}
+
+using FileList = std::vector<std::pair<std::string, std::string>>;
+using Hashes = std::map<std::string, std::string>;
+
+void WriteFiles(const std::filesystem::path& root, const FileList& files) {
+  for (const auto& [name, content] : files) WriteFile(root / PathFromUtf8(name), content);
+}
+
+bool FilesIntact(const std::filesystem::path& root, const FileList& files) {
+  return std::all_of(files.begin(), files.end(),
+                     [&](const auto& file) { return ReadFile(root / PathFromUtf8(file.first)) == file.second; });
+}
+
+const FileList kPlayerFiles = {{"user/sons_of_sparta.ini", "launcher_language = english\n"},
+                               {"user/savedata/GOWSOSSAVE000/save.dat", "progress"},
+                               {"logs/last_run.log", "log"}};
+
+bool HasLeftovers(const std::filesystem::path& install) {
+  std::error_code ec;
+  for (std::filesystem::recursive_directory_iterator it(install, ec), end; !ec && it != end; it.increment(ec)) {
+    if (Utf8Path(it->path().filename()).starts_with(".trg-update-")) return true;
+  }
+  return false;
+}
+
+// An installation with player data and a staged update that renames a DLL and replaces the helper. The job's
+// staging and backup folders are in an update workspace, as the launcher makes them.
+struct TransactionScenario {
+  TempDir temp;
+  ScopedTemporaryFolder scope{temp.path};
+  UpdateJob job;
+  FileList old_files = {{"sons_of_sparta.exe", "old launcher"}, {"trg-updater.exe", "old helper"},
+                        {"SDL3.dll", "old sdl"}, {"avcodec-61.dll", "old codec"}, {"README.md", "old readme"}};
+  FileList new_files = {{"sons_of_sparta.exe", "new launcher"}, {"trg-updater.exe", "new helper"},
+                        {"SDL3.dll", "new sdl"}, {"avcodec-62.dll", "new codec"}, {"README.md", "new readme"},
+                        {"assets/launcher/new.png", "new art"}};
+
+  TransactionScenario() {
+    const std::filesystem::path workspace = MakeWorkspace();
+    job.parent_pid = 1234;
+    job.install_dir = temp.path / "install dir";
+    job.staging_dir = workspace / "staging";
+    job.backup_dir = workspace / "backup";
+    job.manifest_file = temp.path / "manifest.txt";
+    job.restart_executable = job.install_dir / "sons_of_sparta.exe";
+    job.log_file = temp.path / "updater.log";
+    std::string manifest;
+    for (const auto& [name, content] : new_files) manifest += name + "\n";
+    WriteFile(job.manifest_file, manifest);
+    WriteFiles(job.install_dir, old_files);
+    WriteFiles(job.install_dir, kPlayerFiles);
+    WriteFiles(job.staging_dir, new_files);
+  }
+  const std::filesystem::path& install() const { return job.install_dir; }
+  bool Old() const {
+    return FilesIntact(install(), old_files) && !std::filesystem::exists(install() / "avcodec-62.dll") &&
+           !std::filesystem::exists(install() / "assets" / "launcher" / "new.png");
+  }
+  bool New() const { return FilesIntact(install(), new_files); }
+  bool PlayerIntact() const { return FilesIntact(install(), kPlayerFiles); }
+  bool Pending() const { return HasInterruptedInstall(install()); }
+};
+
+InstallOptions StopAt(std::string stage, size_t at) {
+  InstallOptions options;
+  options.checkpoint = [stage, at](std::string_view now, size_t index) { return !(now == stage && index == at); };
+  return options;
+}
+
+void TestInterruptedInstalls() {
+  std::printf("interrupted updates are undone from the journal\n");
+  {
+    TransactionScenario s;
+    CHECK(InstallFiles(s.job, StopAt("backup", 1), false).status == InstallStatus::kInterrupted);
+    CHECK(s.Pending() && s.Old() && s.PlayerIntact());
+    const RecoveryOutcome recovered = RecoverInterruptedInstall(s.install(), {});
+    CHECK(recovered.status == RecoveryStatus::kRecovered);
+    CHECK(recovered.restart_executable == s.job.restart_executable);
+    CHECK(!s.Pending() && s.Old() && s.PlayerIntact());
+    CHECK(!std::filesystem::exists(s.job.backup_dir) && !HasLeftovers(s.install()));
+    CHECK(InstallFiles(s.job, {}, false).status == InstallStatus::kSuccess);
+    CHECK(s.New() && s.PlayerIntact() && !s.Pending());
+  }
+  {
+    TransactionScenario s;
+    CHECK(InstallFiles(s.job, StopAt("replace", 2), false).status == InstallStatus::kInterrupted);
+    CHECK(s.Pending() && ReadFile(s.install() / "sons_of_sparta.exe") == "new launcher");
+    CHECK(ReadFile(s.install() / "trg-updater.exe") == "new helper");
+    WriteFile(s.install() / ".trg-update-999-3-0.tmp", "partial copy");
+    CHECK(RecoverInterruptedInstall(s.install(), {}).status == RecoveryStatus::kRecovered);
+    CHECK(!s.Pending() && s.Old() && s.PlayerIntact());
+    CHECK(!std::filesystem::exists(s.job.backup_dir) && !HasLeftovers(s.install()));
+  }
+  {
+    TransactionScenario s;
+    int replacements = 0;
+    InstallOptions options = StopAt("rollback", 1);
+    options.replace = [&replacements](const std::filesystem::path& from, const std::filesystem::path& to) {
+      if (++replacements == 4) return false;
+      std::error_code ec;
+      std::filesystem::rename(from, to, ec);
+      return !ec;
+    };
+    CHECK(InstallFiles(s.job, options, false).status == InstallStatus::kInterrupted);
+    CHECK(s.Pending() && s.PlayerIntact());
+    CHECK(RecoverInterruptedInstall(s.install(), StopAt("rollback", 0)).status == RecoveryStatus::kInterrupted);
+    CHECK(s.Pending() && ReadFile(s.job.backup_dir / "sons_of_sparta.exe") == "old launcher");
+    CHECK(RecoverInterruptedInstall(s.install(), {}).status == RecoveryStatus::kRecovered);
+    CHECK(!s.Pending() && s.Old() && s.PlayerIntact() && !HasLeftovers(s.install()));
+  }
+  {
+    TransactionScenario s;
+    CHECK(InstallFiles(s.job, StopAt("commit", 0), false).status == InstallStatus::kInterrupted);
+    CHECK(!s.Pending() && s.New() && s.PlayerIntact());
+    CHECK(RecoverInterruptedInstall(s.install(), {}).status == RecoveryStatus::kNothingPending && s.New());
+  }
+  {
+    TransactionScenario s;
+    CHECK(InstallFiles(s.job, StopAt("replace", 1), false).status == InstallStatus::kInterrupted);
+    CHECK(InstallFiles(s.job, {}, false).status == InstallStatus::kSuccess);
+    CHECK(!s.Pending() && s.New() && s.PlayerIntact() && !HasLeftovers(s.install()));
+  }
+}
+
+void TestUnsafeJournals() {
+  std::printf("unsafe interrupted-update records\n");
+  TransactionScenario s;
+  const std::filesystem::path journal = s.install() / PathFromUtf8(kInstallJournalName);
+  const std::filesystem::path sentinel = s.temp.path / "keep.txt";
+  WriteFile(sentinel, "outside");
+  const std::string restart = "restart=" + Utf8Path(s.job.restart_executable) + "\n";
+  const std::vector<std::string> bodies = {
+      "backup_dir=" + Utf8Path(s.temp.path) + "\n" + restart + "old=sons_of_sparta.exe\n",
+      "backup_dir=" + Utf8Path(s.temp.path.root_path()) + "\n" + restart + "old=sons_of_sparta.exe\n",
+      "backup_dir=" + Utf8Path(s.job.backup_dir) + "\n" + restart + "old=user/sons_of_sparta.ini\n",
+      "backup_dir=" + Utf8Path(s.job.backup_dir) + "\nrestart=" + Utf8Path(s.temp.path / "x.exe") +
+          "\nold=sons_of_sparta.exe\n",
+      "backup_dir=" + Utf8Path(s.job.backup_dir) + "\n" + restart + "old=sons_of_sparta.exe\n",
+      "damaged",
+  };
+  for (const std::string& body : bodies) {
+    WriteFile(journal, "format=1\nstate=replace\n" + body);
+    CHECK(RecoverInterruptedInstall(s.install(), {}).status == RecoveryStatus::kFailed);
+    CHECK(ReadFile(journal).find("recovery_failed=1") != std::string::npos);
+    CHECK(ReadFile(sentinel) == "outside" && s.Old() && s.PlayerIntact());
+  }
+  CHECK(InstallFiles(s.job, {}, false).status == InstallStatus::kRecoveryFailed);
+  CHECK(s.Old() && s.PlayerIntact());
+  CHECK(IsProtectedRelativePath(std::string(kInstallJournalName)));
+}
+
+void TestInsufficientSpace() {
+  std::printf("insufficient disk space\n");
+  {
+    TransactionScenario s;
+    InstallOptions full;
+    full.free_space = [](const std::filesystem::path&) { return std::optional<std::uintmax_t>(1u << 20); };
+    CHECK(InstallFiles(s.job, full, false).status == InstallStatus::kInsufficientSpace);
+    CHECK(!s.Pending() && s.Old() && s.PlayerIntact() && !HasLeftovers(s.install()));
+    CHECK(!std::filesystem::exists(s.job.backup_dir));
+  }
+  {
+    TransactionScenario s;
+    InstallOptions unmeasured;
+    unmeasured.free_space = [](const std::filesystem::path&) { return std::optional<std::uintmax_t>(); };
+    CHECK(InstallFiles(s.job, unmeasured, false).status == InstallStatus::kSuccess);
+    CHECK(s.New() && s.PlayerIntact());
+  }
+}
+
+void Age(const std::filesystem::path& folder, int days) {
+  std::error_code ec;
+  std::filesystem::last_write_time(folder,
+                                   std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * days), ec);
+  CHECK(!ec);
+}
+
+void TestUpdateWorkspaces() {
+  std::printf("update workspaces of this program only\n");
+  TempDir temp;
+  const ScopedTemporaryFolder scope(temp.path);
+  const std::filesystem::path expired = MakeWorkspace();
+  WriteFile(expired / "staging" / "file.bin", "staged");
+  const std::filesystem::path fresh = MakeWorkspace();
+  const std::filesystem::path pending = MakeWorkspace();
+  WriteFile(pending / "backup" / "sons_of_sparta.exe", "old launcher");
+  const std::filesystem::path unmarked = temp.path / (std::string(kWorkspacePrefix) + "unmarked");
+  WriteFile(unmarked / "keep.txt", "keep");
+  const std::filesystem::path other_owner = temp.path / (std::string(kWorkspacePrefix) + "other-owner");
+  WriteFile(other_owner / "owner.txt", "another-program");
+  const std::filesystem::path generic = temp.path / "trg-update-4242-1700000000000";
+  WriteFile(generic / "backup" / "game.exe", "their backup");
+  for (const std::filesystem::path& folder : {expired, pending, unmarked, other_owner, generic}) Age(folder, 400);
+  CHECK(!std::string_view(kWorkspacePrefix).starts_with("trg-update-"));
+
+  CHECK(RemoveStaleUpdateWorkspaces(std::filesystem::file_time_type::max(), [] { return true; }) == 0);
+  CHECK(std::filesystem::exists(expired) && std::filesystem::exists(fresh));
+  CHECK(RemoveStaleUpdateWorkspaces(std::filesystem::file_time_type::clock::now() - std::chrono::hours(24)) == 1);
+  CHECK(!std::filesystem::exists(expired) && std::filesystem::exists(fresh));
+  CHECK(ReadFile(pending / "backup" / "sons_of_sparta.exe") == "old launcher");
+  CHECK(ReadFile(unmarked / "keep.txt") == "keep" && ReadFile(other_owner / "owner.txt") == "another-program");
+  CHECK(ReadFile(generic / "backup" / "game.exe") == "their backup");
+
+  CHECK(!RemoveUpdateFolder({}) && !RemoveUpdateFolder(temp.path) && !RemoveUpdateFolder(temp.path.parent_path()));
+  CHECK(!RemoveUpdateFolder(generic) && !RemoveUpdateFolder(unmarked) && !RemoveUpdateFolder(fresh.filename()));
+  CHECK(!RemoveUpdateFolder(fresh / ".." / generic.filename()));
+  CHECK(std::filesystem::exists(generic) && std::filesystem::exists(unmarked));
+  CHECK(RemoveUpdateFolder(fresh / "staging") && std::filesystem::exists(fresh));
+  CHECK(RemoveUpdateFolder(fresh) && !std::filesystem::exists(fresh));
 }
 
 void TestVersions() {
@@ -615,7 +832,7 @@ void TestReleaseContract() {
   }
   CHECK(definitions == 0);
 
-  // A release script, once there is one, has to publish the names the updater asks for.
+  // A release script, once there is one, has to publish the names the updater asks for; the Android APK has no updater package.
   int packagers = 0;
   for (const char* folder : {"tools", "scripts", "packaging"}) {
     for (const auto& entry : std::filesystem::recursive_directory_iterator(root / folder)) {
@@ -623,7 +840,8 @@ void TestReleaseContract() {
       const std::string extension = Lowercase(Utf8Path(entry.path().extension()));
       const bool script = extension == ".ps1" || extension == ".sh" || extension == ".py" || extension == ".cmake";
       const bool test_script = name.rfind("test_", 0) == 0;
-      if (!entry.is_regular_file() || !script || test_script || (name.find("package") == std::string::npos && name.find("release") == std::string::npos)) {
+      const bool apk_script = name.find("android") != std::string::npos;
+      if (!entry.is_regular_file() || !script || test_script || apk_script || (name.find("package") == std::string::npos && name.find("release") == std::string::npos)) {
         continue;
       }
       ++packagers;
@@ -765,6 +983,224 @@ void TestAppImageTarget() {
   CHECK(!IsRunningAppImage(appimage, root / "not-a-mount", program));
 }
 
+// Windows refuses to delete a file that another program has open without sharing its deletion.
+void TestHeldWorkspace() {
+#if defined(_WIN32)
+  std::printf("a workspace another program holds for a moment\n");
+  TempDir temp;
+  const ScopedTemporaryFolder scope(temp.path);
+  const std::filesystem::path brief = MakeWorkspace();
+  std::ifstream reader(brief / PathFromUtf8(kWorkspaceOwnerName), std::ios::binary);
+  CHECK(reader.is_open());
+  std::thread release([&reader] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    reader.close();
+  });
+  CHECK(RemoveUpdateFolder(brief));
+  release.join();
+  CHECK(!std::filesystem::exists(brief));
+
+  const std::filesystem::path held = MakeWorkspace();
+  WriteFile(held / "staging" / "file.bin", "staged");
+  std::ifstream keeper(held / PathFromUtf8(kWorkspaceOwnerName), std::ios::binary);
+  CHECK(keeper.is_open());
+  const auto begin = std::chrono::steady_clock::now();
+  CHECK(!RemoveUpdateFolder(held));
+  CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(5));
+  CHECK(IsUpdateWorkspace(held) && !std::filesystem::exists(held / "staging"));
+  keeper.close();
+  CHECK(RemoveUpdateFolder(held) && !std::filesystem::exists(held));
+#endif
+}
+
+void TestWorkspaceCreation() {
+  std::printf("a workspace is created marked or not at all\n");
+  TempDir temp;
+  const ScopedTemporaryFolder scope(temp.path);
+  const std::filesystem::path created = temp.path / (std::string(kWorkspacePrefix) + "created");
+  CHECK(CreateUpdateWorkspace(created) && IsUpdateWorkspace(created));
+  CHECK(!CreateUpdateWorkspace(created) && IsUpdateWorkspace(created));
+  CHECK(!CreateUpdateWorkspace(temp.path / "missing" / "workspace") && !std::filesystem::exists(temp.path / "missing"));
+  CHECK(RemoveUpdateFolder(created));
+}
+
+#if defined(_WIN32)
+bool SetReparsePoint(const std::filesystem::path& path, const void* buffer, size_t size) {
+  const HANDLE handle = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  DWORD returned = 0;
+  const BOOL ok = DeviceIoControl(handle, FSCTL_SET_REPARSE_POINT, const_cast<void*>(buffer), static_cast<DWORD>(size),
+                                  nullptr, 0, &returned, nullptr);
+  CloseHandle(handle);
+  return ok != 0;
+}
+
+// A tag without the name surrogate bit, as the cloud providers' own.
+bool TagAsCloud(const std::filesystem::path& path) {
+  REPARSE_GUID_DATA_BUFFER cloud{};
+  cloud.ReparseTag = 0x00000142;
+  cloud.ReparseGuid = {0x5f1c2a70, 0x93d4, 0x4c1e, {0x8a, 0x6b, 0x21, 0x0d, 0x7e, 0x55, 0x90, 0x3c}};
+  return SetReparsePoint(path, &cloud, REPARSE_GUID_DATA_BUFFER_HEADER_SIZE) &&
+         (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+#endif
+
+// A folder link: a junction on Windows, which needs no privilege, and a symbolic link on Linux.
+bool LinkFolder(const std::filesystem::path& target, const std::filesystem::path& link) {
+  std::error_code ec;
+  std::filesystem::create_directories(link.parent_path(), ec);
+#if defined(_WIN32)
+  if (!std::filesystem::create_directory(link, ec)) {
+    return false;
+  }
+  const std::wstring name = L"\\??\\" + target.wstring();
+  const USHORT bytes = static_cast<USHORT>(name.size() * sizeof(wchar_t));
+  std::vector<unsigned char> junction(8 + 8 + bytes + 4, 0);
+  const DWORD mount_point = IO_REPARSE_TAG_MOUNT_POINT;
+  const USHORT fields[] = {static_cast<USHORT>(junction.size() - 8), 0, 0, bytes, static_cast<USHORT>(bytes + 2), 0};
+  std::memcpy(junction.data(), &mount_point, sizeof(mount_point));
+  std::memcpy(junction.data() + 4, fields, sizeof(fields));
+  std::memcpy(junction.data() + 16, name.data(), bytes);
+  return SetReparsePoint(link, junction.data(), junction.size());
+#else
+  std::filesystem::create_directory_symlink(target, link, ec);
+  return !ec;
+#endif
+}
+
+// Removes the link alone, never what it points to.
+bool RemoveFolderLink(const std::filesystem::path& link) {
+#if defined(_WIN32)
+  return RemoveDirectoryW(link.c_str()) != 0;
+#else
+  return std::filesystem::remove(link);
+#endif
+}
+
+// A cloud folder's reparse points are ordinary files and folders; a link is never followed.
+void TestLinksAndCloudFolders() {
+  std::printf("links and cloud folders\n");
+  TempDir dir;
+  const std::filesystem::path install = dir.path / "install";
+  const std::filesystem::path outside = dir.path / "outside";
+  std::filesystem::create_directories(install / "assets");
+  std::filesystem::create_directories(outside);
+  WriteFile(install / "plain.txt", "plain");
+  CHECK(IsRegularFile(install / "plain.txt") && !HasReparseAncestor(install / "assets/a.png", install));
+#if defined(_WIN32)
+  const std::filesystem::path folder = install / "cloud";
+  const std::filesystem::path file = install / "cloud.txt";
+  std::filesystem::create_directories(folder);
+  WriteFile(file, "cloud");
+  CHECK(TagAsCloud(folder) && TagAsCloud(file));
+  CHECK(IsRegularFile(file));
+  CHECK(!HasReparseAncestor(folder / "a.png", install) && !HasReparseAncestor(folder / "a.png", folder));
+  CHECK(RemoveDirectoryW(folder.c_str()) != 0 && DeleteFileW(file.c_str()) != 0);
+#endif
+  const std::filesystem::path link = install / "link";
+  CHECK(LinkFolder(outside, link));
+  CHECK(HasReparseAncestor(link / "a.png", install));
+#if defined(_WIN32)
+  CHECK(HasReparseAncestor(link / "a.png", link));
+#endif
+  CHECK(RemoveFolderLink(link));
+  CHECK(std::filesystem::is_directory(outside));
+}
+
+// Whole installs over links: nothing is written through one, wherever it is, and a refused update changes nothing.
+void TestInstallNeverFollowsLinks() {
+  std::printf("installs over links\n");
+  const std::pair<const char*, const char*> player_files[] = {
+      {"CUSA57767/eboot.bin", "game"}, {"user/sons_of_sparta.ini", "settings"}, {"user/savedata/GOWSOSSAVE000/save.dat", "save"},
+      {"user/drivers/turnip.zip", "driver"}, {"game/prepared/image.json", "image"}};
+  const auto stage = [](UpdateJob& job, const std::string& nested) {
+    WriteFile(job.staging_dir / "sons_of_sparta.exe", "new launcher");
+    WriteFile(job.staging_dir / nested, "new nested");
+    WriteFile(job.manifest_file, "sons_of_sparta.exe\n" + nested + "\n");
+  };
+  const auto unchanged = [&](const std::filesystem::path& install) {
+    for (const auto& [name, content] : player_files) {
+      CHECK(ReadFile(install / name) == content);
+    }
+  };
+  struct Case {
+    const char* link;
+    const char* file;
+  };
+  for (const Case& each : {Case{"assets", "assets/a.png"}, Case{"assets/one/two", "assets/one/two/three/a.png"}}) {
+    TempDir temp;
+    UpdateJob job;
+    const std::filesystem::path install = MakeJob(job, temp.path, "");
+    const std::filesystem::path outside = temp.path / "outside";
+    WriteFile(outside / "a.png", "somebody else's");
+    WriteFile(install / "sons_of_sparta.exe", "old launcher");
+    for (const auto& [name, content] : player_files) WriteFile(install / name, content);
+    CHECK(LinkFolder(outside, install / each.link));
+    stage(job, each.file);
+    CHECK(InstallFiles(job, {}, false).status == InstallStatus::kInvalidJob);
+    CHECK(ReadFile(install / "sons_of_sparta.exe") == "old launcher");
+    CHECK(ReadFile(outside / "a.png") == "somebody else's" && !std::filesystem::exists(outside / "three"));
+    unchanged(install);
+    CHECK(RemoveFolderLink(install / each.link));
+  }
+#if !defined(_WIN32)
+  // A linked file is refused before anything is backed up, whether it points outside the installation or stays inside it.
+  for (const bool inside : {false, true}) {
+    TempDir temp;
+    UpdateJob job;
+    const std::filesystem::path install = MakeJob(job, temp.path, "");
+    const std::filesystem::path linked = inside ? install / "real notes.txt" : temp.path / "outside.txt";
+    WriteFile(linked, "somebody else's");
+    WriteFile(install / "sons_of_sparta.exe", "old launcher");
+    for (const auto& [name, content] : player_files) WriteFile(install / name, content);
+    std::filesystem::create_symlink(linked, install / "notes.txt");
+    stage(job, "notes.txt");
+    if (inside) {
+      CHECK_OUTCOME(job, InstallStatus::kInvalidJob, "unexpected file at notes.txt");
+    } else {
+      CHECK_OUTCOME(job, InstallStatus::kInvalidJob, "points outside the installation");
+    }
+    CHECK(ReadFile(install / "sons_of_sparta.exe") == "old launcher" && ReadFile(linked) == "somebody else's");
+    unchanged(install);
+    CHECK(RemoveFolderLink(install / "notes.txt"));
+  }
+#endif
+  // A backup that cannot be written stops the update before any installed file is touched.
+  {
+    TempDir temp;
+    UpdateJob job;
+    const std::filesystem::path install = MakeJob(job, temp.path, "");
+    WriteFile(install / "sons_of_sparta.exe", "old launcher");
+    WriteFile(install / "assets/a.png", "old art");
+    for (const auto& [name, content] : player_files) WriteFile(install / name, content);
+    WriteFile(job.backup_dir / "assets", "a file where the backup needs a folder");
+    stage(job, "assets/a.png");
+    CHECK_OUTCOME(job, InstallStatus::kBackupFailed, "Cannot create the update backup folder");
+    CHECK(ReadFile(install / "sons_of_sparta.exe") == "old launcher" && ReadFile(install / "assets/a.png") == "old art");
+    unchanged(install);
+  }
+  // The player's own redirected parent folder is not the update's business, and folders the release adds are created.
+  {
+    TempDir temp;
+    UpdateJob job;
+    const std::filesystem::path real = MakeJob(job, temp.path / "real", "");
+    for (const auto& [name, content] : player_files) WriteFile(real / name, content);
+    WriteFile(real / "sons_of_sparta.exe", "old launcher");
+    const std::filesystem::path alias = temp.path / "alias";
+    CHECK(LinkFolder(real.parent_path(), alias));
+    job.install_dir = alias / real.filename();
+    job.restart_executable = job.install_dir / "sons_of_sparta.exe";
+    stage(job, "assets/new/deep/a.png");
+    CHECK(InstallFiles(job, {}, false).status == InstallStatus::kSuccess);
+    CHECK(ReadFile(real / "sons_of_sparta.exe") == "new launcher" && ReadFile(real / "assets/new/deep/a.png") == "new nested");
+    unchanged(real);
+    CHECK(RemoveFolderLink(alias));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -772,6 +1208,7 @@ int main(int argc, char** argv) {
     TestZipAndStaging();
     TestRecompManifestArchive();
     TestRollback();
+    g_failures += update_test::FolderFailures();
     std::printf("RecompLauncher updater: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
   }
@@ -791,6 +1228,15 @@ int main(int argc, char** argv) {
   TestPaths();
   TestRestartArguments();
   TestAppImageTarget();
+  TestInterruptedInstalls();
+  TestUnsafeJournals();
+  TestInsufficientSpace();
+  TestUpdateWorkspaces();
+  TestWorkspaceCreation();
+  TestHeldWorkspace();
+  TestLinksAndCloudFolders();
+  TestInstallNeverFollowsLinks();
+  g_failures += update_test::FolderFailures();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

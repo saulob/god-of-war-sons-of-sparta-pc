@@ -157,7 +157,9 @@ void TestConcurrentFirstCallersElectOneOwner() {
                 owners.fetch_add(1);
                 tracker.Finish(Op::SpirvEmit, 0, "emitted");
             }
-            tracker.Finish(Op::SpirvEmit, -1, "not the owner");
+            while (tracker.Get(Op::SpirvEmit) == State::Started) {
+            }
+            tracker.Finish(Op::SpirvEmit, -1, "late");
         });
     }
     go.store(true);
@@ -168,7 +170,7 @@ void TestConcurrentFirstCallersElectOneOwner() {
     Check(CountStarting("Runtime: first SPIR-V emission started:") == 1 &&
               CountStarting("Runtime: first SPIR-V emission finished:") == 1,
           "concurrent callers print one started and one finished line");
-    Check(tracker.Get(Op::SpirvEmit) == State::Finished, "only the owner's result counts");
+    Check(tracker.Get(Op::SpirvEmit) == State::Finished, "a finish after the owner's changes nothing");
 }
 
 void TestNoLineIsTheGameFramePresent() {

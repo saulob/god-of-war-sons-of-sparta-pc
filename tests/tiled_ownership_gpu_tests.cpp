@@ -200,7 +200,7 @@ bool SameTexels(const ImageInfo& info, const std::vector<u8>& a, const std::vect
     return true;
 }
 
-void RoundTrip(Gpu& gpu, const Shape& shape) {
+void RoundTrip(Gpu& gpu, const Shape& shape, const char* route = "") {
     Fixture f{gpu, shape};
     const auto pattern = GpuLinear(f.info, 1);
     f.Upload(pattern);
@@ -214,7 +214,7 @@ void RoundTrip(Gpu& gpu, const Shape& shape) {
     const auto back = ReadDeviceBuffer(gpu, linear, offset, f.info.guest_size);
     std::string where;
     const std::string label = std::string(shape.name) + " " + std::to_string(shape.bits) + "bpp " + std::to_string(shape.width) + "x" + std::to_string(shape.height) +
-                              (shape.layers > 1 ? " layers " + std::to_string(shape.layers) : "") + (shape.depth > 1 ? " depth " + std::to_string(shape.depth) : "") + (shape.levels > 1 ? " mips " + std::to_string(shape.levels) : "");
+                              (shape.layers > 1 ? " layers " + std::to_string(shape.layers) : "") + (shape.depth > 1 ? " depth " + std::to_string(shape.depth) : "") + (shape.levels > 1 ? " mips " + std::to_string(shape.levels) : "") + route;
     const bool exact = SameTexels(f.info, pattern, back, &where);
     const bool merges = TileManager::CanMergeGuestPages(f.info);
     Check(merges, "the merge accepts: " + label);
@@ -547,6 +547,15 @@ int main() {
                                Shape{"depth16 micro", TileMode::Depth1DThin, 16, 100, 75, 1, 1, kBase, 1, true}, Shape{"depth layers", TileMode::Depth2DThin64, 32, 128, 128, 3, 1, kBase, 1, true}}) {
         RoundTrip(gpu, shape);
     }
+    // The Adreno A635 family has no 8-bit storage buffers: its tilers go through 32-bit words.
+    gpu.tiles.ForceWordAccess(true);
+    for (const Shape& shape : {Shape{"micro", TileMode::Thin1DThin, 8, 70, 33, 1, 1, kBase}, Shape{"micro", TileMode::Thin1DThin, 16, 70, 33, 1, 1, kBase},
+                               Shape{"macro", TileMode::Thin2DThin, 8, 130, 66, 1, 1, kBase}, Shape{"macro", TileMode::Thin2DThin, 16, 130, 66, 1, 1, kBase},
+                               Shape{"macro", TileMode::Thin2DThin, 8, 256, 256, 1, 9, kBase}, Shape{"macro", TileMode::Thin2DThin, 16, 256, 256, 1, 9, kBase},
+                               Shape{"vol Thin3D", TileMode::Thin3DThin, 8, 64, 64, 1, 1, kBase, 8}, Shape{"vol Thin3D", TileMode::Thin3DThin, 16, 64, 64, 1, 1, kBase, 8}}) {
+        RoundTrip(gpu, shape, " through 32-bit words");
+    }
+    gpu.tiles.ForceWordAccess(false);
     const auto round_trip_done = Clock::now();
 
     for (const Shape& shape : {Shape{"micro 1D", TileMode::Thin1DThin, 32, 100, 75, 1, 1, kBase}, Shape{"macro 2D", TileMode::Thin2DThin, 32, 300, 130, 1, 1, kBase},

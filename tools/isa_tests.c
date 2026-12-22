@@ -6,7 +6,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
 #include <windows.h>
+#define SEPARATOR "\\"
+static void *map_code(void) { return VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE); }
+static void unmap_code(void *code) { VirtualFree(code, 0, MEM_RELEASE); }
+#else
+#include <sys/mman.h>
+#define SEPARATOR "/"
+static void *map_code(void) {
+    void *code = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return code == MAP_FAILED ? NULL : code;
+}
+static void unmap_code(void *code) { munmap(code, 4096); }
+#endif
 #include <Zydis/Zydis.h>
 
 static unsigned checks, failures;
@@ -312,7 +325,7 @@ static void check_rewrite(unsigned destination, unsigned source, unsigned length
 }
 
 static void test_rewrite(void) {
-    harness_code = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    harness_code = map_code();
     CHECK(harness_code, "executable buffer");
     if (!harness_code) return;
     static const struct { unsigned length, index; } fields[] = {
@@ -339,7 +352,7 @@ static void test_rewrite(void) {
     CHECK(!isa_insertq_rewrite(code, harness_code), "INSERTQ reg form is not rewritten");
     static const uint8_t memory_form[] = {0xf2, 0x0f, 0x78, 0x02, 0x10, 0x30};
     CHECK(!isa_insertq_rewrite(memory_form, harness_code), "memory operand is not rewritten");
-    VirtualFree(harness_code, 0, MEM_RELEASE);
+    unmap_code(harness_code);
 }
 
 static void test_features(void) {
@@ -394,9 +407,9 @@ static int sse4a_mnemonic(ZydisMnemonic m) {
 static int scan_module(const char *directory, const char *name, uint64_t expect_insertq, const uint64_t *required, size_t required_count) {
     char path[600];
     size_t code_size = 0, fn_size = 0;
-    snprintf(path, sizeof path, "%s\\%s.code", directory, name);
+    snprintf(path, sizeof path, "%s" SEPARATOR "%s.code", directory, name);
     uint8_t *code = read_file(path, &code_size);
-    snprintf(path, sizeof path, "%s\\%s.fn", directory, name);
+    snprintf(path, sizeof path, "%s" SEPARATOR "%s.fn", directory, name);
     uint8_t *fn = read_file(path, &fn_size);
     if (!code || !fn) {
         if (expect_insertq) check(0, "cannot read the module", 0, 0);
@@ -490,14 +503,14 @@ static int runs_with(ZydisISASet s) {
     case ZYDIS_ISA_SET_I86: case ZYDIS_ISA_SET_I186: case ZYDIS_ISA_SET_I386: case ZYDIS_ISA_SET_I486REAL:
     case ZYDIS_ISA_SET_PPRO: case ZYDIS_ISA_SET_PENTIUMREAL: case ZYDIS_ISA_SET_PENTIUMMMX: case ZYDIS_ISA_SET_LONGMODE:
     case ZYDIS_ISA_SET_CMOV: case ZYDIS_ISA_SET_FAT_NOP: case ZYDIS_ISA_SET_PREFETCH_NOP: case ZYDIS_ISA_SET_PAUSE:
-    case ZYDIS_ISA_SET_X87: case ZYDIS_ISA_SET_FCMOV: case ZYDIS_ISA_SET_FCOMI: case ZYDIS_ISA_SET_SSE:
+    case ZYDIS_ISA_SET_X87: case ZYDIS_ISA_SET_FCMOV: case ZYDIS_ISA_SET_SSE:
     case ZYDIS_ISA_SET_SSE2: case ZYDIS_ISA_SET_SSE3: case ZYDIS_ISA_SET_SSE3X87: case ZYDIS_ISA_SET_SSEMXCSR:
     case ZYDIS_ISA_SET_SSE_PREFETCH: case ZYDIS_ISA_SET_CMPXCHG16B: case ZYDIS_ISA_SET_POPCNT: case ZYDIS_ISA_SET_AVX:
     case ZYDIS_ISA_SET_MOVBE: case ZYDIS_ISA_SET_BMI1: case ZYDIS_ISA_SET_LZCNT: case ZYDIS_ISA_SET_F16C:
     case ZYDIS_ISA_SET_SSE4A: case ZYDIS_ISA_SET_AVXAES: case ZYDIS_ISA_SET_AES:
         return 1;
     default:
-        return 0;
+        return !strcmp(ZydisISASetGetString(s), "FCOMI"); /* a set of its own since Zydis 4.1 */
     }
 }
 
@@ -529,9 +542,9 @@ static const Inventory inventories[] = {
 static void inventory_module(const char *directory, const Inventory *want) {
     char path[600];
     size_t code_size = 0, fn_size = 0;
-    snprintf(path, sizeof path, "%s\\%s.code", directory, want->name);
+    snprintf(path, sizeof path, "%s" SEPARATOR "%s.code", directory, want->name);
     uint8_t *code = read_file(path, &code_size);
-    snprintf(path, sizeof path, "%s\\%s.fn", directory, want->name);
+    snprintf(path, sizeof path, "%s" SEPARATOR "%s.fn", directory, want->name);
     uint8_t *fn = read_file(path, &fn_size);
     if (!code || !fn) {
         check(0, "module not exported", 0, 0);

@@ -111,13 +111,17 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
                         buffer_ci.size >> 20, BufferTypeName(mem_type),
                         vk::to_string(vk::Result{result}));
         }
-        ASSERT_MSG(result == VK_SUCCESS, "Failed allocating buffer with error {}",
-                   vk::to_string(vk::Result{result}));
+        ASSERT_MSG(result == VK_SUCCESS, "Failed allocating {} buffer of {:#x} bytes: vk::Result={}",
+                   BufferTypeName(mem_type), buffer_ci.size, vk::to_string(vk::Result{result}));
         buffer = vk::Buffer{unsafe_buffer};
     } else {
         buffer_ci.flags |=
             vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency;
-        buffer = Vulkan::Check(device.createBuffer(buffer_ci));
+        const auto [result, sparse] = device.createBuffer(buffer_ci);
+        ASSERT_MSG(result == vk::Result::eSuccess,
+                   "Failed to create sparse buffer of {:#x} bytes: vk::Result={}", buffer_ci.size,
+                   vk::to_string(result));
+        buffer = sparse;
     }
 
     if (with_bda) {

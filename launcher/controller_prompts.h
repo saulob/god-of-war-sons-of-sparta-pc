@@ -110,7 +110,12 @@ int sos_prompt_hook_install(uint8_t *image, uint64_t size, const char *build_key
 void sos_prompt_hook_arm(int style, const char *build_key);
 
 /* What the stub calls: the hook's work on the InputOverseer in `overseer`. */
-__attribute__((sysv_abi)) void sos_prompt_hook_handler(uint8_t *overseer);
+#if defined(__x86_64__) || defined(_M_X64)
+#define SOS_PROMPT_HOOK_SYSV __attribute__((sysv_abi))
+#else
+#define SOS_PROMPT_HOOK_SYSV
+#endif
+SOS_PROMPT_HOOK_SYSV void sos_prompt_hook_handler(uint8_t *overseer);
 
 #ifdef __cplusplus
 }

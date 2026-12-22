@@ -123,7 +123,8 @@ inline constexpr char kRendererHelp[] =
 #endif
 inline constexpr Choice kRenderResolutions[] = {{"native", "Native (1080p)"}, {"480p", "480p"},   {"720p", "720p"},
                                                 {"1440p", "1440p"},           {"1800p", "1800p"}, {"4K", "4K"}};
-inline constexpr Choice kAspectRatios[] = {{"16:9", "16:9 Original"},
+inline constexpr Choice kAspectRatios[] = {{"auto", "Automatic (Match Display)"},
+                                           {"16:9", "16:9 Original"},
                                            {"16:10", "16:10"},
                                            {"21:9", "21:9 Ultrawide"},
                                            {"32:9", "32:9 Super Ultrawide"},
@@ -192,7 +193,7 @@ inline constexpr Setting kSettings[] = {
     {Id::VSync, Page::Display, "vsync", "VSync",
      "On prevents tearing. Off allows it, for the lowest latency and G-Sync/FreeSync.", Apply::Live, kOffOn},
     {Id::AspectRatio, Page::Display, "aspect_ratio", "Aspect Ratio",
-     "The shape the game renders in. The saved window width follows it.", Apply::Restart,
+     "The shape the game renders in. Automatic matches the monitor. The saved window width follows it.", Apply::Restart,
      kAspectRatios, DcpSettings::RenderResolution},
     {Id::TrueUltrawide, Page::Display, "true_ultrawide", "True Ultrawide",
      "Experimental. Expands gameplay beyond 16:9. Some scenes may show unintended background elements. Available with "
@@ -290,7 +291,9 @@ inline std::string Current(const DcpSettings::Values& v, Id id) {
         return std::string(DcpGraphics::DisplayModeKeys[size_t(std::clamp(v.display_mode.load(), 0,
                                                                           int(DcpGraphics::DisplayModeCount) - 1))]);
     case Id::VSync: return flag(v.vsync);
-    case Id::AspectRatio: return std::string(DcpGraphics::ParseAspectRatio(v.aspect_ratio).key);
+    case Id::AspectRatio:
+        return v.aspect_ratio == DcpGraphics::AutoAspectRatioKey ? v.aspect_ratio
+                                                                 : std::string(DcpGraphics::ParseAspectRatio(v.aspect_ratio).key);
     case Id::TrueUltrawide: return flag(v.true_ultrawide);
     case Id::Renderer:
         return std::string(DcpRenderer::ChoiceKeys[size_t(std::clamp(v.renderer.load(), 0, int(DcpRenderer::ChoiceCount) - 1))]);
@@ -372,7 +375,9 @@ struct Outcome {
 // waits in pending_, shown as chosen but not applied. Both save to dcp.ini at once.
 class Options {
 public:
-    explicit Options(DcpSettings::Values& values) : values_(values) {}
+    using DisplaySize = int (*)(int monitor, int* width, int* height);
+    explicit Options(DcpSettings::Values& values, DisplaySize display_size = nullptr)
+        : values_(values), display_size_(display_size) {}
 
     std::string Shown(Id id) const {
         const std::string& pending = pending_[size_t(id)];
@@ -421,13 +426,21 @@ private:
         DcpSettings::Entries entries{{setting.key, std::string(value)}};
         if (setting.id == Id::AspectRatio) {
             const int height = values_.requested_height > 0 ? values_.requested_height.load() : kDefaultWindowHeight;
-            entries.emplace_back("window_width",
-                                 std::to_string(DcpGraphics::WindowWidthFor(height, DcpGraphics::ParseAspectRatio(value))));
+            entries.emplace_back("window_width", std::to_string(DcpGraphics::WindowWidthFor(height, ShapeOf(value))));
         }
         return entries;
     }
 
+    const DcpGraphics::AspectRatio& ShapeOf(std::string_view value) const {
+        int width = 0, height = 0;
+        if (value == DcpGraphics::AutoAspectRatioKey && display_size_ && display_size_(values_.monitor, &width, &height)) {
+            return DcpGraphics::ClosestAspectRatio(width, height);
+        }
+        return DcpGraphics::ParseAspectRatio(value);
+    }
+
     DcpSettings::Values& values_;
+    DisplaySize display_size_;
     std::array<std::string, std::size(kSettings)> pending_;
 };
 

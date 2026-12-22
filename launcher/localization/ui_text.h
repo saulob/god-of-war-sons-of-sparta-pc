@@ -3,6 +3,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace sos {
 
@@ -25,6 +26,16 @@ inline constexpr char kRevealFullMapLabel[] = "Reveal Full Map";
 inline constexpr char kRevealFullMapHelp[] =
     "Reveal unexplored areas and map markers, including save points and temples, without changing your exploration progress";
 
+// The port's own language (launcher, game overlays, Android screens), saved as launcher_language; the game keeps its own.
+// English without a saved choice; "system" follows the system locale only when chosen.
+inline constexpr char kUiLanguageSystem[] = "system";
+inline constexpr char kUiLanguageEnglish[] = "english";
+inline constexpr char kUiLanguagePortugueseBrazil[] = "brazilian_portuguese";
+inline constexpr const char* kUiLanguageDefault = kUiLanguageEnglish;
+bool UiLanguageIsPortuguese(std::string_view saved, std::string_view language, std::string_view country);
+void SetUiLanguage(std::string_view saved, std::string_view language, std::string_view country);
+bool UiPortuguese();
+
 void SetUiLocale(std::string_view language, std::string_view country);
 // Brazilian Portuguese text of a feature that keeps its own table; consulted after this one.
 using ExtraTranslation = const char* (*)(std::string_view english);
@@ -33,5 +44,16 @@ const char* Tr(const char* english);
 std::string Tr(const std::string& english);
 // Tr for text built at runtime; never used as a format string.
 std::string TrValue(const std::string& english);
+
+struct UiTextRow {
+    std::string english, text;
+};
+struct UiTextTable {
+    std::vector<UiTextRow> rows;
+    std::vector<std::string> errors;
+};
+// English<TAB>text rows (localization/pt_br_ui_text.cpp), consulted after the table in ui_text.cpp.
+UiTextTable ParseUiTextTable(std::string_view tsv);
+const UiTextTable& PortugueseBrazilUiText();
 
 } // namespace sos

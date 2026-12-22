@@ -126,7 +126,8 @@ void TestSmaa() {
           "edge detection, blending weights and neighbourhood blending run in order");
     Check(Contains(pass, "return *output.view;"), "the neighbourhood blend result is what the pass returns");
     Check(Contains(pass, "if (!lookup_ready) {"), "the lookup textures are uploaded once");
-    Check(Contains(pass, "CreateTarget(output, ColorFormat, size"), "the output keeps the presenter's colour format");
+    Check(InOrder(pass, "SmaaOutputFormat(input_format, compact_output)", "CreateTarget(output, output_format, size"),
+          "the output has the format of its pipeline (tests/pass_merge_tests.cpp)");
 }
 
 void TestFsrAndRcas() {
@@ -224,7 +225,7 @@ void TestVsync() {
     const std::string swapchain = Source("gpu/shadps4/video_core/renderer_vulkan/vk_swapchain.cpp");
     Check(InOrder(swapchain, "vsync = DcpSettings::Get().vsync;", "Failed to query available present modes"),
           "the applied VSync is recorded even when the mode query fails");
-    Check(InOrder(swapchain, "void Swapchain::UpdateVsync()", "if (DcpSettings::Get().vsync == vsync) {") &&
+    Check(InOrder(swapchain, "void Swapchain::UpdateVsync()", "if (DcpSettings::Get().vsync == vsync || !surface) {") &&
               InOrder(swapchain, "WaitDeviceIdle(instance, \"before a VSync change\");", "FindPresentMode();") &&
               InOrder(swapchain, "FindPresentMode();\n    Recreate(width, height);", "void Swapchain::SetSurfaceProperties()"),
           "a changed setting picks a new mode and recreates the swapchain");

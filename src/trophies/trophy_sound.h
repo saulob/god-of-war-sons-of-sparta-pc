@@ -1,8 +1,6 @@
-// The trophy chime through SDL3 on the default playback device, mixed by SDL beside the game's own streams. Owned and
-// called by one thread; Play only queues samples and never waits.
+// The trophy chime, mixed beside the game's own streams: SDL3 on the desktop, AAudio on Android. Owned and called by
+// one thread; Play only queues samples and never waits.
 #pragma once
-
-#include <SDL3/SDL.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -13,12 +11,14 @@
 #include <vector>
 
 #include "trophies/trophy_notice.h"
+#include "trophies/utf8_path.h"
+
+#ifdef __ANDROID__
+#include "trophies/trophy_sound_android.h"
+#else
+#include <SDL3/SDL.h>
 
 namespace sos::trophies::notice {
-
-inline std::filesystem::path PathOfUtf8(const std::string& utf8) {
-    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
-}
 
 struct Sound {
     SDL_AudioSpec spec{};
@@ -122,3 +122,4 @@ private:
 };
 
 } // namespace sos::trophies::notice
+#endif

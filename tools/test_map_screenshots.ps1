@@ -1,7 +1,7 @@
 # SOS-8RNBA6 map photo freeze and SOS-76NZYH Eikon Reflection freeze, headless: the production GPU command and queue
 # wait watch on live threads, the write-fault path the product uses (signals on the faulting thread, GPU-side owners
 # served inline), the photo readback path, and the photo save sequence on the production save implementation; on
-# Windows and, when WSL has g++ and gcc, on Linux. Mutated copies must fail.
+# Windows and, when WSL has a C++ compiler, on Linux. Mutated copies must fail.
 # No game, launcher, window or GPU; the repository is only read and saves go to a disposable folder.
 [CmdletBinding()]
 param()
@@ -124,27 +124,24 @@ try {
     }
     Report "screenshot save mutations: $saveDetected of $($saveMutations.Count) detected" ($saveDetected -eq $saveMutations.Count)
 
-    $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-    $gxx = $false
-    if ($wsl) { $gxx = ((& wsl.exe -e sh -c 'command -v g++ >/dev/null 2>&1 && command -v gcc >/dev/null 2>&1 && echo ok' 2>$null) -join '').Trim() -eq 'ok' }
-    if (-not $gxx) {
-        Write-Host '  [n/a]  map screenshots test (Linux): no WSL with g++ and gcc (not applicable, not a failure)'
+    if (-not (Test-WslCompiler)) {
+        Write-Host '  [n/a]  map screenshots test (Linux): no WSL with a C++ compiler (not applicable, not a failure)'
     } else {
         $linux = Join-Path $temp 'linux'
         foreach ($relative in ($files + $saveFiles | Select-Object -Unique)) { Copy-ToWorkspace $linux (Join-Path $root $relative) $relative | Out-Null }
         New-Item -ItemType Directory -Force -Path (Join-Path $linux 'user') | Out-Null
-        $dirWsl = ((& wsl.exe -e wslpath -a ($linux.Replace('\', '/'))) | Select-Object -First 1).Trim()
+        $dirWsl = ((& wsl.exe -d UbuntuBuild -e wslpath -a ($linux.Replace('\', '/'))) | Select-Object -First 1).Trim()
         $exe = '/tmp/sos_map_screenshots_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-        $script = "cd '$dirWsl' && g++ -std=c++20 -Wall -Wextra -Werror -O1 -pthread -I gpu/shim -DSOS_SOURCE_DIR='$dirWsl' tests/map_screenshots_tests.cpp -o '$exe' && " +
-            "gcc -std=gnu11 -Wall -Wextra -O1 -pthread -I src tests/screenshot_save_tests.c src/runtime_savedata.c -o '$exe.save' || { rm -f '$exe' '$exe.save'; exit 97; }; " +
+        $script = $script:WslCompilers + "cd '$dirWsl' && `$GXX -std=c++20 -Wall -Wextra -Werror -O1 -pthread -I gpu/shim -DSOS_SOURCE_DIR='$dirWsl' tests/map_screenshots_tests.cpp -o '$exe' && " +
+            "`$GCC -std=gnu11 -Wall -Wextra -O1 -pthread -I src tests/screenshot_save_tests.c src/runtime_savedata.c -o '$exe.save' || { rm -f '$exe' '$exe.save'; exit 97; }; " +
             "timeout 30 '$exe'; code=`$?; SOS_TEST_SAVE_DIR='$dirWsl/user' timeout 30 '$exe.save'; save=`$?; rm -f '$exe' '$exe.save'; " +
             "[ `$code -eq 0 ] && [ `$save -eq 0 ]"
-        $output = & wsl.exe -e sh -c $script 2>&1
+        $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
         $code = $LASTEXITCODE
         $shown = if ($code -eq 0) { $output | Where-Object { "$_" -match '^\s+\[(ok|fail)\]|checks,|tests:' } } else { $output }
         $shown | ForEach-Object { Write-Host "  $_" }
         if ($code -eq 97) { throw 'the map screenshots tests did not compile under WSL' }
-        Report 'map screenshots and screenshot save tests (Linux, WSL g++/gcc)' ($code -eq 0)
+        Report 'map screenshots and screenshot save tests (Linux, WSL)' ($code -eq 0)
     }
 } finally {
     Remove-SosTestDirectory $temp -AllowSubdirectories

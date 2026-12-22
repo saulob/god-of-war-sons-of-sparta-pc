@@ -10,10 +10,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_build_contract_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'build_contract'
 
 $result = 0
 try {
@@ -33,14 +30,14 @@ try {
         foreach ($source in $cSources) {
             $object = Join-Path $Folder ([IO.Path]::GetFileNameWithoutExtension($source) + '.o')
             $from = if ($Replace.ContainsKey($source)) { $Replace[$source] } else { $source }
-            & (Join-Path $tc.Bin 'clang.exe') '--target=x86_64-w64-mingw32' '-std=gnu11' '-Wall' '-Wextra' '-Werror' '-O1' '-D_WIN32_WINNT=0x0A00' '-I' $launcher '-I' $src '-c' $from '-o' $object
+            $null = Invoke-ClangBuild (Join-Path $tc.Bin 'clang.exe') @('--target=x86_64-w64-mingw32', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O1', '-D_WIN32_WINNT=0x0A00', '-I', $launcher, '-I', $src, '-c', $from, '-o', $object) @($Folder)
             if ($LASTEXITCODE -ne 0) { return $null }
             $objects += $object
         }
         $profile = if ($Replace.ContainsKey($profileSource)) { $Replace[$profileSource] } else { $profileSource }
         $exe = Join-Path $Folder 'build_contract_tests.exe'
-        & (Join-Path $tc.Bin 'clang++.exe') '--target=x86_64-w64-mingw32' '-std=c++20' '-Wall' '-Wextra' '-Werror' '-O1' (Get-StringDefine 'SOS_SOURCE_DIR' $root.Replace('\', '/')) `
-            '-I' $launcher '-I' $src (Join-Path $root 'tests\build_contract_tests.cpp') $profile @objects '-o' $exe
+        $null = Invoke-ClangBuild (Join-Path $tc.Bin 'clang++.exe') (@('--target=x86_64-w64-mingw32', '-std=c++20', '-Wall', '-Wextra', '-Werror', '-O1', (Get-StringDefine 'SOS_SOURCE_DIR' $root.Replace('\', '/')),
+            '-I', $launcher, '-I', $src, (Join-Path $root 'tests\build_contract_tests.cpp'), $profile) + @($objects) + @('-o', $exe)) @($Folder)
         if ($LASTEXITCODE -ne 0) { return $null }
         return $exe
     }
@@ -80,6 +77,6 @@ try {
     }
     Write-Host "Build contract mutations: $detected of $($mutations.Count) rejected (CUSA57767 1.00 and CUSA57767 1.01)"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

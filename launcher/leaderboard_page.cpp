@@ -210,7 +210,7 @@ bool PickChoice(const char* id, const char* tooltip, const Choice (&list)[N], in
     if (ImGui::BeginCombo(id, Tr(list[index].label), ImGuiComboFlags_HeightLarge)) {
         for (int i = first; i < int(N); ++i) {
             const bool selected = i == index;
-            if (ImGui::Selectable(Tr(list[i].label), selected)) {
+            if (trg::Selectable(Tr(list[i].label), selected)) {
                 changed = i != index;
                 index = i;
             }
@@ -280,6 +280,21 @@ constexpr ImGuiTableFlags kTableFlags =
 bool ColumnIsText(Column column) {
     return column == Column::kPlayer || column == Column::kRank || column == Column::kPartner || column == Column::kMode ||
            column == Column::kConfig;
+}
+
+// A data table wider than a narrow screen scrolls sideways by itself; the page around it never does. True when
+// EndSideways has a child to close.
+bool BeginSideways(const char* id, float least) {
+    const float width = trg::TouchTableSize(least).x;
+    if (width <= 0.0f) return false;
+    ImGui::SetNextWindowContentSize(ImVec2(width, 0.0f));
+    ImGui::BeginChild(id, ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_HorizontalScrollbar);
+    return true;
+}
+
+void EndSideways(bool open) {
+    if (open) ImGui::EndChild();
 }
 
 } // namespace
@@ -714,7 +729,7 @@ void LeaderboardPage::DrawBoard(trg::Ui& ui, const Board* boards, size_t count, 
         row.Item(230.0f * s);
         if (ImGui::BeginCombo("##board", Tr(BoardLabel(board)), ImGuiComboFlags_HeightLarge)) {
             for (size_t i = 0; i < count; ++i) {
-                if (ImGui::Selectable(Tr(BoardLabel(boards[i])), boards[i] == board)) board = boards[i];
+                if (trg::Selectable(Tr(BoardLabel(boards[i])), boards[i] == board)) board = boards[i];
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", Tr(BoardHelp(boards[i])));
             }
             ImGui::EndCombo();
@@ -747,7 +762,7 @@ void LeaderboardPage::DrawBoard(trg::Ui& ui, const Board* boards, size_t count, 
         row.Item(220.0f * s);
         if (ImGui::BeginCombo("##config", ConfigLabel(filters.config).c_str(), ImGuiComboFlags_HeightLarge)) {
             for (const std::string& config : configs) {
-                if (ImGui::Selectable(ConfigLabel(config).c_str(), config == filters.config)) filters.config = config;
+                if (trg::Selectable(ConfigLabel(config).c_str(), config == filters.config)) filters.config = config;
             }
             ImGui::EndCombo();
         }
@@ -875,6 +890,7 @@ void LeaderboardPage::DrawTable(trg::Ui& ui, Board board, const RankPage& page, 
     int count = 0;
     for (const Column c : columns) count += c == Column::kTrophyGrades ? 4 : 1;
     if (stale) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.5f);
+    const bool sideways = BeginSideways("##ranking_wide", 600.0f);
     PushTable(t);
     const float cup = std::round(16.0f * s);
     const float medal = std::round(24.0f * s);
@@ -1040,6 +1056,7 @@ void LeaderboardPage::DrawTable(trg::Ui& ui, Board board, const RankPage& page, 
         ImGui::EndTable();
     }
     PopTable();
+    EndSideways(sideways);
     if (stale) ImGui::PopStyleVar();
 }
 
@@ -1258,6 +1275,7 @@ void LeaderboardPage::DrawLocalRuns(trg::Ui& ui) {
         Dim(ui, Tr("No Pit run recorded on this PC yet. Runs from before this version are not invented from the saved high score."));
         return;
     }
+    const bool sideways = BeginSideways("##local_runs_wide", 560.0f);
     PushTable(t);
     if (ImGui::BeginTable("##local_runs", 7, kTableFlags)) {
         ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
@@ -1308,6 +1326,7 @@ void LeaderboardPage::DrawLocalRuns(trg::Ui& ui) {
         ImGui::EndTable();
     }
     PopTable();
+    EndSideways(sideways);
     Dim(ui, Tr("Every run on this PC is kept here, ranked or not. Only clean runs recorded with Online Play and participation on "
                "are published."));
 }

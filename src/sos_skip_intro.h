@@ -50,13 +50,13 @@ int sos_skip_intro_hook_title(uint8_t *check, uint8_t *stubs);
  * (System V). */
 void sos_skip_intro_arm(void);
 void sos_skip_intro_set_ready_callback(void (*callback)(void));
-__attribute__((sysv_abi)) int sos_skip_intro_claim(const uint8_t *state);
-
-#if defined(_WIN32)
+#if defined(__x86_64__) || defined(_M_X64)
 #define SOS_SKIP_INTRO_SYSV __attribute__((sysv_abi))
 #else
 #define SOS_SKIP_INTRO_SYSV
 #endif
+SOS_SKIP_INTRO_SYSV int sos_skip_intro_claim(const uint8_t *state);
+
 typedef void (SOS_SKIP_INTRO_SYSV *SosSkipIntroCancel)(void *component);
 
 /* The title presentation is chained through ExecuteEventOnAnimationFinished watchers, which only test that the

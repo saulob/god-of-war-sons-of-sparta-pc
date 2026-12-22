@@ -23,6 +23,7 @@
 #include "dcp_latency_trace.h"
 #include "dcp_mouse.h"
 #include "dcp_present.h"
+#include "sos_input_focus.h"
 #include "dcp_settings.h"
 #include "dcp_stream.h"
 #include "dcp_title.h"
@@ -41,14 +42,34 @@ namespace {
 std::atomic<std::uint32_t> input_focus{0};
 
 void SetInputFocus(bool focused) {
-    const std::uint32_t previous = input_focus.load(std::memory_order_relaxed);
-    if ((previous & 1u) != static_cast<std::uint32_t>(focused))
-        input_focus.store(((previous & ~1u) + 2u) | static_cast<std::uint32_t>(focused), std::memory_order_release);
+    SosInputFocus::Set(input_focus, focused);
 }
 }
 
 extern "C" std::uint32_t dcpgpu_input_focus() {
     return input_focus.load(std::memory_order_acquire);
+}
+
+extern "C" int dcpgpu_display_size(int monitor, int* width, int* height) {
+    *width = *height = 0;
+    const bool video_ready = SDL_WasInit(SDL_INIT_VIDEO) != 0;
+#ifndef _WIN32
+    if (!video_ready) {
+        sos_video_backend_prepare(0);
+    }
+#endif
+    if (!video_ready && !SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        return 0;
+    }
+    const std::vector<sos::Display> displays = sos::ListDisplays();
+    if (const sos::Display* display = sos::DisplayForSetting(displays, monitor)) {
+        *width = display->bounds.w;
+        *height = display->bounds.h;
+    }
+    if (!video_ready) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    }
+    return *width > 0 && *height > 0;
 }
 
 namespace Frontend {
@@ -219,7 +240,7 @@ WindowSDL::WindowSDL(s32 width_, s32 height_, const char* title, GraphicsApi api
         ExitNoWindow("Cannot create the game window", SDL_GetError());
     }
 
-    SetInputFocus((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0);
+    SetInputFocus((SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0 || DcpPresent::SessionStartsFocused());
     const char* driver = SDL_GetCurrentVideoDriver();
     const SDL_PropertiesID wp = SDL_GetWindowProperties(window);
 #ifdef _WIN32

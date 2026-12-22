@@ -4,6 +4,7 @@
 #pragma once
 
 #include "common/recursive_lock.h"
+#include "dcp_issue84_diag.h"
 #include "dcp_narrow_water_reader.h"
 #include "dcp_water_diag.h"
 #include "common/shared_first_mutex.h"
@@ -12,9 +13,11 @@
 #include "video_core/renderer_backend.h"
 #include "video_core/renderer_vulkan/vk_bind_helper.h"
 #include "video_core/renderer_vulkan/vk_constant_ring.h"
+#include "video_core/renderer_vulkan/vk_feedback_snapshot.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/renderer_vulkan/vk_draw_pipe.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
+#include "video_core/renderer_vulkan/vk_pass_merge.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -134,6 +137,7 @@ public:
     u64 Flush() override;
     void Finish() override;
     void OnSubmit() override;
+    bool PumpIdle() override;
 
     PipelineCache& GetPipelineCache() {
         return pipeline_cache;
@@ -159,6 +163,10 @@ private:
     RenderState BeginRenderingFull(const GraphicsPipeline* pipeline);
     void CaptureWaterDiagLayouts(const GraphicsPipeline* pipeline);
     void ReportWaterDiag(const GraphicsPipeline* pipeline);
+    void ReportIssue84Diag(const GraphicsPipeline* pipeline, bool is_indexed, u32 vertex_count,
+                           bool indirect);
+    void FillIssue84PipelineSample(const GraphicsPipeline* pipeline,
+                                   DcpIssue84Diag::DrawInfo& info) const;
     bool SkipsNarrowWaterReader(const GraphicsPipeline* pipeline);
     /// dcp: a draw continuing the open render pass with the same inputs gets the same render
     /// state (RenderStateMemo); nothing can have broken the pass in between (barriers, copies and
@@ -185,7 +193,18 @@ private:
         RenderState state;
         u32 scene_size = 0;
         std::array<float, 2> target_scale{};
+        u64 joined_pass = 0; ///< the open pass the draw joined, with other attachments than `state`
     } begin_memo;
+    /// The images of the newest render pass a draw began.
+    struct PassImages {
+        u64 serial = 0;
+        u64 generation = 0;
+        std::array<VideoCore::ImageId, AmdGpu::NUM_COLOR_BUFFERS + 1> ids{};
+        std::array<const VideoCore::Image::BackingImage*, AmdGpu::NUM_COLOR_BUFFERS + 1> backings{};
+    } pass_images;
+    void JoinOpenPass(const GraphicsPipeline* pipeline, RenderState& state);
+    void NotePassImages(const RenderState& state);
+    PassMerge::ImageUse SampledUse(const VideoCore::Image& image) const;
     u64 begin_memo_hits = 0, begin_memo_misses = 0;
     void Resolve();
     void DepthStencilCopy(bool is_depth, bool is_stencil);
@@ -196,7 +215,7 @@ private:
     void UpdateDepthStencilState() const;
     /// dcp: the squaring pipeline of a scaled MIN/MAX blend when this draw can use it.
     vk::Pipeline SquarePass(const GraphicsPipeline& pipeline) const;
-    void UpdatePrimitiveState(bool is_indexed) const;
+    void UpdatePrimitiveState(bool is_indexed, const GraphicsPipelineKey& key) const;
     void UpdateRasterizationState() const;
     void UpdateColorBlendingState(const GraphicsPipeline* pipeline) const;
 
@@ -294,6 +313,9 @@ private:
     void ResolveVertexBuffers(const GraphicsPipeline* pipeline, const PreparedDraw* prepared);
     void EmitVertexBuffers();
     void ResolveIndexBuffer(u32 index_offset, bool is_indirect = false);
+    /// The quad list triangles route: binds the converted indices, returns how many to draw (0 skips the draw).
+    u32 ResolveQuadListTriangles(const GraphicsPipeline* pipeline, bool is_indexed, u32 index_offset);
+    void NoteQuadListTrianglesSkip(const char* reason);
     void EmitIndexBuffer();
 
     /// dcp: points the resolved buffer bindings at the arenas now holding them (a fully resident
@@ -324,6 +346,7 @@ private:
     PipelineCache pipeline_cache;
     std::unique_ptr<DrawPreparation> draw_prep;
     std::unique_ptr<SceneTargets> scene_targets;
+    std::unique_ptr<FeedbackSnapshots> feedback_snapshots;
     bool scene_started = false;
     std::array<float, 2> target_scale{1.0f, 1.0f}; ///< pass drawn into scaled scene targets
     const bool host_markers_enabled;
@@ -465,6 +488,11 @@ private:
     DcpWaterDiag::Monitor water_diag;
     /// Layouts of the sampled targets once the textures were bound (cb, then depth).
     std::array<u32, AmdGpu::NUM_COLOR_BUFFERS + 1> water_diag_layouts{};
+    DcpIssue84Diag::Monitor issue84_diag;
+    bool issue84_snapshot_used{};
+    u32 issue84_sample_layout{};
+    bool has_active_provoking_last{};
+    bool active_provoking_last{};
     // dcp: two-stage draw pipeline (stage B state; the thread is the last member so it
     // stops first).
     static inline thread_local const AmdGpu::Regs* stage_regs = nullptr;

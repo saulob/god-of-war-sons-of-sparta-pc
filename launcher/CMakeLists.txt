@@ -54,8 +54,8 @@ find_package(ZLIB REQUIRED)
 add_library(sos_launcher_core STATIC boot_image.cpp bug_report.cpp bug_report_link.cpp build_diagnostics.cpp
     controller_icons.cpp icon_bundle.cpp controller_prompts.c prompt_dialog.c image_glyphs.c file_browser.cpp
     game_files.cpp
-    game_install.cpp game_process.cpp game_profile.cpp header_art.cpp install_fs.cpp log_scrubber.cpp options.cpp page_icons.cpp paths.cpp recomplauncher.cpp
-    pkg_extract.cpp report_history.cpp resolution.cpp save_integrity.cpp save_lineage.cpp settings.cpp trophy_content.cpp localization/ui_text.cpp
+    game_install.cpp game_process.cpp game_profile.cpp header_art.cpp install_fs.cpp install_lock.cpp log_scrubber.cpp options.cpp page_icons.cpp paths.cpp recomplauncher.cpp
+    install_file_writer.cpp pkg_extract.cpp report_history.cpp resolution.cpp save_integrity.cpp save_lineage.cpp settings.cpp trophy_content.cpp localization/ui_text.cpp
     leaderboard_model.cpp ${PROJECT_SOURCE_DIR}/src/pit_history.cpp
     updater/json.cpp
     ${PROJECT_SOURCE_DIR}/src/net/json.cpp ${PROJECT_SOURCE_DIR}/src/net/report_link.cpp

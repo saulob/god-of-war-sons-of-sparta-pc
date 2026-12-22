@@ -8,6 +8,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
 $temp = New-SosTestDirectory 'memory_map'
+try {
 $source = Join-Path $temp 'test.c'
 @'
 #include "runtime.h"
@@ -151,5 +152,7 @@ if ($LASTEXITCODE -ne 0) { throw 'could not compile the memory map test' }
 $env:PATH = "$($tc.Bin);$env:PATH"
 & $exe
 $result = $LASTEXITCODE
-Remove-SosTestDirectory $temp
+} finally {
+    Remove-SosTestDirectory $temp
+}
 exit $result

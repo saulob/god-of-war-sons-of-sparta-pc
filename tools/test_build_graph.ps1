@@ -47,7 +47,7 @@ function Test-IdleBuild($Build, [datetime]$IconSourceBefore) {
 # Objects of production sources whose include closure (quoted includes, by file name) contains the file.
 function Get-ExpectedObjects([string]$Changed) {
     $scanRoots = @('gpu\shim', 'gpu\shadps4', 'src') | ForEach-Object { Join-Path $root $_ }
-    $files = @(Get-ChildItem -LiteralPath $scanRoots -Recurse -File -Include *.h, *.hpp, *.inl, *.cpp, *.c)
+    $files = @(Get-ChildItem -LiteralPath $scanRoots -Recurse -File | Where-Object { $_.Extension -in '.h', '.hpp', '.inl', '.cpp', '.c' })
     $includers = @{}
     foreach ($file in $files) {
         foreach ($match in [regex]::Matches([IO.File]::ReadAllText($file.FullName), '(?m)^\s*#\s*include\s*"([^"]+)"')) {

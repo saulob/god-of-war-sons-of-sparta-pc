@@ -10,15 +10,11 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_thread_runtime_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
-$source = Join-Path $temp 'test.c'
-$testSource = Join-Path $root 'tests\thread_runtime_tests.c'
-Copy-Item -LiteralPath $testSource -Destination $source
-
+$temp = New-SosTestDirectory 'thread_runtime'
 try {
+    $source = Join-Path $temp 'test.c'
+    $testSource = Join-Path $root 'tests\thread_runtime_tests.c'
+    Copy-Item -LiteralPath $testSource -Destination $source
     $tc = Resolve-Toolchain 'auto'
     $env:PATH = "$($tc.Bin);$env:PATH"
     $clang = Join-Path $tc.Bin 'clang.exe'
@@ -27,14 +23,15 @@ try {
     $stubs = Join-Path $PSScriptRoot 'startup_profile_stubs.c'
     $threadSource = Join-Path $root 'src\runtime_thread.c'
     $entrySource = Join-Path $root 'src\guest_entry.c'
+    $cpuSource = Join-Path $root 'src\guest_cpu_native.c'
     $compat = Join-Path $root 'src\compat_win.c'
     $tlsDefines = @('-DSOS_TLS_TEST')
 
     $threadObject = Join-Path $temp 'runtime_thread_tls.obj'
-    & $clang @flags @tlsDefines '-c' $threadSource '-o' $threadObject
+    $null = Invoke-ClangBuild $clang (@($flags) + @($tlsDefines) + @('-c', $threadSource, '-o', $threadObject)) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the TLS shim runtime thread layer' }
     $exe = Join-Path $temp 'thread_runtime_tests.exe'
-    & $clang @flags $source $threadObject $compat $stubs $entrySource '-lbcrypt' '-pthread' '-o' $exe
+    $null = Invoke-ClangBuild $clang (@($flags) + @($source, $threadObject, $compat, $stubs, $entrySource, $cpuSource, '-lbcrypt', '-pthread', '-o', $exe)) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the thread runtime test' }
     $run = Invoke-TimedProgram $exe 120
     ($run.Text -split "`r?`n") | Where-Object { $_ -match '^\s+\[(ok|fail)\]|tests:|timed out' } | ForEach-Object { Write-Host $_ }
@@ -96,13 +93,13 @@ try {
         $mutatedExe = Join-Path $work 'thread_runtime_tests.exe'
         $mutatedObject = Join-Path $work 'runtime_thread_tls.obj'
         $build = {
-            & $clang @flags @tlsDefines '-w' '-c' $copy '-o' $mutatedObject
-            if ($LASTEXITCODE -eq 0) { & $clang @flags '-w' $source $mutatedObject $compat $stubs $entrySource '-lbcrypt' '-pthread' '-o' $mutatedExe }
+            $null = Invoke-ClangBuild $clang (@($flags) + @($tlsDefines) + @('-w', '-c', $copy, '-o', $mutatedObject)) @($work)
+            if ($LASTEXITCODE -eq 0) { $null = Invoke-ClangBuild $clang (@($flags) + @('-w', $source, $mutatedObject, $compat, $stubs, $entrySource, $cpuSource, '-lbcrypt', '-pthread', '-o', $mutatedExe)) @($work) }
         }
         if (Test-MutationDetected $mutation.Name $build $mutatedExe) { $detected++ } else { $result = 1 }
     }
     Write-Host "thread runtime mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

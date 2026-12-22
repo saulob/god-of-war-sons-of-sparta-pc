@@ -42,7 +42,7 @@ try {
     $include = @('-I', (Join-Path $temp 'include'), '-I', (Join-Path $gpu 'shim'), '-I', (Join-Path $gpu 'shadps4'), '-I', (Join-Path $root 'src'), '-I', (Join-Path $build 'gpu\include'),
         '-I', (Join-Path $gpu 'third_party/gcn/include'), '-I', (Join-Path $gpu 'third_party/half/include'),
         '-I', (Join-Path $gpu 'third_party/magic_enum/include'), '-I', (Join-Path $gpu 'third_party/magic_enum/include/magic_enum'),
-        '-I', (Join-Path $gpu 'third_party/imgui'), '-I', (Join-Path $gpu 'third_party/xbyak'), '-I', (Join-Path $gpu 'third_party/sirit/include'),
+        '-I', (Join-Path $gpu 'third_party/imgui'), '-I', (Join-Path $gpu 'third_party/xbyak'), '-I', (Join-Path $gpu 'third_party/sirit/include'), '-I', (Join-Path $gpu 'third_party/sirit/externals/SPIRV-Headers/include'),
         '-I', (Join-Path $prefix 'include'), '-I', (Join-Path $prefix 'include/vma'))
     $flags = @($target, '-std=gnu++23', '-O2', '-fno-omit-frame-pointer', '-DIMGUI_IMPL_VULKAN_NO_PROTOTYPES', '-DMINIZ_STATIC_DEFINE', '-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN', '-DBOOST_ASIO_STANDALONE', '-DNDEBUG',
         '-Wno-deprecated-declarations', '-Wno-missing-field-initializers', '-include', (Join-Path $gpu 'shim/dcp_win_compat.h')) + $include

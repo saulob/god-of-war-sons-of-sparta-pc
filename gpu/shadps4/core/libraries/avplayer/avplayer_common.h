@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -10,6 +11,7 @@
 #include <queue>
 
 #include "core/libraries/avplayer/avplayer.h"
+#include "sos_guest_call.h"
 
 #define AVPLAYER_IS_ERROR(x) ((x) < 0)
 
@@ -91,5 +93,12 @@ private:
 };
 
 AvPlayerSourceType GetSourceType(std::string_view path);
+
+// The game's allocator, file and event callbacks are guest code: on ARM64 a host call would execute x86-64 bytes.
+template <typename Ret, typename... Params, typename... Args>
+Ret CallGame(Ret(SOS_GUEST_SYSV_ABI* function)(Params...), Args... args) {
+    return sos_guest::Invoke<Ret, Params...>(reinterpret_cast<std::uintptr_t>(function),
+                                             static_cast<Params>(args)...);
+}
 
 } // namespace Libraries::AvPlayer

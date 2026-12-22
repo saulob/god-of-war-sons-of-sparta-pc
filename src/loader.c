@@ -41,11 +41,12 @@
 #include "sos_image_format.h"
 #include "isa_emulate.h"
 #include "cpu_compat.h"
+#include "sos_guest_call.h"
 #ifdef _WIN32
 #include "crash_guard.h"
 #endif
 #include "sos_posix_signals.h"
-#if !defined(__x86_64__) || !defined(__GNUC__)
+#if !(defined(__x86_64__) || (defined(__ANDROID__) && defined(__aarch64__))) || !defined(__GNUC__)
 #error God of War Sons of Sparta PC requires x86-64 GCC or Clang (including MinGW).
 #endif
 #ifdef _WIN32
@@ -375,6 +376,7 @@ static uint64_t patch_tcb_loads(const Segment *segments, uint64_t count) {
     return patched;
 }
 #else
+#if defined(__x86_64__) && !defined(__ANDROID__)
 /* A library's file name without its folder: the folder may name the player's home. */
 static const char *base_name(const char *path) {
     const char *slash = strrchr(path, '/');
@@ -512,6 +514,10 @@ static void install_posix_fault_handlers(void) {
     if (!sos_fault_install(posix_fault_handler)) puts("Crash handler: a fatal signal handler could not be installed");
     sos_fault_install_termination();
 }
+#else
+/* Android: the JNI bridge owns the fatal signals, the guest CPU first (guest faults), then the video core. */
+static void install_posix_fault_handlers(void) {}
+#endif
 #endif
 
 static void load_module_names(const char *boot) {
@@ -587,6 +593,9 @@ static void note_render_target_values(const SosGameBuild *build, const SosRender
         }
     }
 }
+
+/* The game reports no first title frame; the frame after its menu is built is the closest event the port sees. */
+static void note_title_menu(void) { sos_startup_milestone("title menu built (nearest marker to its first frame)"); }
 
 /* Registers the splash overlay only when the guest's file is the one the patch was made for. */
 static const char *keep_splash_video_shape(void) {
@@ -710,6 +719,29 @@ static void report_image(const char *boot) {
  * says which subsystem owns it. Graphics/audio/input/network/VR are deferred; everything unproven stays deferred or
  * optional, never assumed to be an unused optional. */
 typedef enum { CLASS_CRITICAL = 0, CLASS_EARLY, CLASS_DEFERRED, CLASS_OPTIONAL, CLASS_COUNT } ImportClass;
+/* SOS_PIXEL_DIAG=1 (on Android, the launcher's Capture next start) samples the image at 1, 5, 15 and 30 s; the PNGs go
+ * to a diag folder beside the session log. */
+static void start_pixel_diagnostics(const char *log_path) {
+    const char *value = getenv("SOS_PIXEL_DIAG");
+    if (!value || value[0] != '1') return;
+    if (!log_path || !log_path[0]) {
+        printf("Pixel diagnostics: on, without images (no session log)\n");
+        return;
+    }
+    const char *slash = strrchr(log_path, '/'), *back = strrchr(log_path, '\\');
+    if (back && (!slash || back > slash)) slash = back;
+    char dir[4200];
+    const size_t length = slash ? (size_t)(slash - log_path) : 0;
+    if (length == 0 || length + sizeof("/diag") > sizeof(dir)) {
+        printf("Pixel diagnostics: on, without images (no log folder)\n");
+        return;
+    }
+    memcpy(dir, log_path, length);
+    memcpy(dir + length, "/diag", sizeof("/diag"));
+    dcpgpu_set_diag_dir(dir, log_path);
+    printf("Pixel diagnostics: on; samples at 1, 5, 15 and 30 s stall the GPU and write PNGs to the diag folder of the logs\n");
+}
+
 static const char *const class_names[CLASS_COUNT] = {
     "boot-critical (linked-module init)",
     "boot-path / likely early (kernel/posix)",
@@ -754,7 +786,18 @@ static ImportClass classify_import(const char *name, const char *symbol, int lin
     return CLASS_OPTIONAL;
 }
 
+#ifdef __ANDROID__
+/* Brackets guest code on the boot thread, so a stop made outside it can return to the game screen. */
+void dcp_game_boot_guest_section(int entering);
+#define GUEST_SECTION(entering) dcp_game_boot_guest_section(entering)
+/* --check-imports with missing imports: apart from fail()'s 1, so android/native/game_boot.c can tell them apart. */
+#define SOS_CHECK_IMPORTS_MISSING 3
+/* The Android game process enters here on its game thread (android/native/game_boot.c). */
+int sos_loader_main(int argc, char **argv) {
+#else
+#define GUEST_SECTION(entering) ((void)0)
 int main(int argc, char **argv) {
+#endif
     setvbuf(stdout, NULL, _IONBF, 0);
     /* The launcher's graphics probe, in a process of its own so that a driver that hangs or crashes cannot take the
        launcher with it. Nothing else starts. */
@@ -876,7 +919,9 @@ int main(int argc, char **argv) {
     if (!prepare_view) sos_system_report_log(SOS_PORT_VERSION);
 #ifndef _WIN32
     /* Steam on a Wayland desktop: X11 first, so Steam Input applies the game's layout (logged once). */
+#ifndef __ANDROID__
     if (!cpu_only && !check_imports && !prepare_view) sos_video_backend_prepare(1);
+#endif
 #endif
     runtime_memory_reserve();
 #ifdef _WIN32
@@ -1119,9 +1164,16 @@ int main(int argc, char **argv) {
         SosGameBuild game_build;
         const int known_build = sos_game_build(paths.image_dir, &game_build);
         const int supported = known_build && game_build.resolution_site_count != 0;
-        int resolution_choice = 0, aspect_choice = 0;
-        const SosRenderTarget requested =
-            sos_render_target_from_settings(settings_file, supported, &resolution_choice, &aspect_choice);
+        int resolution_choice = 0, aspect_choice = 0, display_width = 0, display_height = 0;
+        if (supported && !cpu_only && !check_imports && !prepare_view &&
+            sos_aspect_auto_from_settings(settings_file, supported)) {
+            if (dcpgpu_display_size(sos_monitor_from_settings(settings_file), &display_width, &display_height))
+                printf("Display: Automatic (Match Display) measured %dx%d\n", display_width, display_height);
+            else
+                printf("Display: Automatic (Match Display) could not measure the display, 16:9 kept\n");
+        }
+        const SosRenderTarget requested = sos_render_target_for_display(
+            settings_file, supported, display_width, display_height, &resolution_choice, &aspect_choice);
         if (!sos_render_target_is_native(&requested)) {
             char error[320];
             if (sos_apply_render_target(image, size, game_build.resolution_sites, game_build.resolution_site_count,
@@ -1183,13 +1235,18 @@ int main(int argc, char **argv) {
                              (uint32_t)sdk, 0, 1920, 1080, gpu_features, render_target.display_width,
                              render_target.display_height, game_version };
         sos_startup_phase("renderer initialization");
+        if (dcpgpu_available()) start_pixel_diagnostics(log_started ? log_path : NULL);
         if (dcpgpu_available() && dcpgpu_init(&gpu) == 0) {
             gpu_enabled = 1;
             printf("GPU: window and presenter ready, %u HLE symbols\n", dcpgpu_symbol_count());
             sos_startup_milestone("GPU ready");
         } else {
             sos_startup_overlay_cancel();
-            printf("GPU: video core not started (see the log)\n");
+            const char *detail = dcpgpu_available() ? dcpgpu_last_error() : "";
+            if (detail && detail[0])
+                printf("GPU: video core not started: %s\n", detail);
+            else
+                printf("GPU: video core not started (see the log)\n");
         }
     }
 
@@ -1212,7 +1269,8 @@ int main(int argc, char **argv) {
     for (uint64_t i = 0; i < import_count; ++i) {
         unsigned char *t = traps + i * 64;
         uint32_t index = (uint32_t)i;
-        uintptr_t handler = (uintptr_t)unresolved;
+        const uintptr_t handler = (uintptr_t)sos_guest_handler((const void *)unresolved, "unresolved import");
+        if (!handler) fail("the guest CPU cannot call the unresolved import trap");
         size_t at = 0;
         /* Keep the guest return address at [rsp] and six argument registers at [rsp+8..]. */
         t[at++] = 0x48; t[at++] = 0x8b; t[at++] = 0x04; t[at++] = 0x24; /* mov rax,[rsp] */
@@ -1242,6 +1300,12 @@ int main(int argc, char **argv) {
             const uint64_t slot = 2 * relocs[i].value + (relocs[i].kind == 2);
             if (!looked_up[slot]) {
                 resolved_imports[slot] = runtime_resolve(names[relocs[i].value], relocs[i].kind == 2);
+                if (resolved_imports[slot] && relocs[i].kind == 1) {
+                    const char *symbol = runtime_import_name(names[relocs[i].value]);
+                    resolved_imports[slot] = (uintptr_t)sos_guest_handler((const void *)resolved_imports[slot],
+                                                                          symbol ? symbol : names[relocs[i].value]);
+                    if (!resolved_imports[slot]) fail("the guest CPU cannot call a system library function");
+                }
                 looked_up[slot] = 1;
                 ++lookups;
             }
@@ -1316,7 +1380,11 @@ int main(int argc, char **argv) {
         if (!list_all) printf("Full unresolved inventory: rerun with -CheckImports.\n");
         printf("Exit: %s\n", missing ? "missing imports" : "all imports resolved");
         runtime_log_flush();
+#ifdef __ANDROID__
+        runtime_exit(missing ? SOS_CHECK_IMPORTS_MISSING : 0);
+#else
         _exit(missing ? 1 : 0);
+#endif
     }
     (void)cpu_only;
 
@@ -1416,6 +1484,7 @@ int main(int argc, char **argv) {
         if (sos_exit_game_install(image, size, prompt_key[0] ? prompt_key : NULL, exit_stubs, SOS_EXIT_GAME_STUB_BYTES,
                                   exit_message, sizeof(exit_message)))
             sos_exit_game_arm(image, prompt_key, dcpgpu_request_close);
+        sos_exit_game_set_title_handler(note_title_menu);
         printf("Exit Game: %s\n", exit_message);
     }
     {
@@ -1426,7 +1495,7 @@ int main(int argc, char **argv) {
         runtime_cheats_set_online(runtime_online_play_enabled());
         runtime_cheats_install(image, size, prompt_key[0] ? prompt_key : NULL, cheat_stubs, SOS_CHEAT_STUB_BYTES, cheat_message,
                                sizeof(cheat_message));
-        printf("Cheats: hooks %s\n", cheat_message);
+        printf("Cheats: hooks %s (guest CPU %s)\n", cheat_message, guest_cpu_backend_name());
     }
     {
         char online_message[200] = "unavailable";
@@ -1452,19 +1521,20 @@ int main(int argc, char **argv) {
         uint8_t *point_stubs = image + round_page(size) + SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES +
                                SOS_PROMPT_DIALOG_STUB_BYTES + SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES +
                                SOS_EXIT_GAME_STUB_BYTES + SOS_IMAGE_GLYPHS_STUB_BYTES + SOS_CHEAT_STUB_BYTES;
-        const char *points_status = __builtin_cpu_supports("avx")
+        const char *points_status = sos_guest_avx()
             ? sos_reveal_map_points_install(image, size, prompt_key, point_stubs, point_stub_bytes)
             : "unavailable (AVX required for marker hooks)";
         printf("Reveal Full Map points: %s\n", points_status);
     }
     if (!skip_dialogue_wanted) {
         printf("Skip Dialogue: off\n");
-    } else if (!__builtin_cpu_supports("avx")) {
+    } else if (!sos_guest_avx()) {
         printf("Skip Dialogue: unavailable (AVX required for guest hooks)\n");
     } else {
         const SosSkipDialogueInstall dialogue = sos_skip_dialogue_install(image, size, prompt_key,
             image + round_page(size) + dialogue_stub_offset, dialogue_stub_bytes, 1);
         if (dialogue.dialogue_hooks) runtime_pad_set_skip_dialogue_observer(sos_skip_dialogue_input);
+        if (dialogue.dialogue_hooks) runtime_set_feature_report(sos_skip_dialogue_report);
         printf("Skip Dialogue: %s (%s, %u hooks)\n", dialogue.dialogue_status, prompt_key, dialogue.dialogue_hooks);
         printf("Cutscene Fast Forward: %s (%u hooks)\n", dialogue.scene_status, dialogue.scene_hooks);
     }
@@ -1472,13 +1542,17 @@ int main(int argc, char **argv) {
     protect(image, round_page(size), 0);
     protect(image + round_page(size), stub_area, 5);
     if (compat_area) protect(image + round_page(size) + stub_area, compat_area, 5);
-    int executable_entry = 0;
+    const Segment *code = NULL;
     for (uint64_t i = 0; i < ns; ++i) {
         protect(image + segments[i].address, round_page(segments[i].size), (unsigned)segments[i].flags);
         if ((segments[i].flags & 1) && entry >= segments[i].address && entry - segments[i].address < segments[i].size)
-            executable_entry = 1;
+            code = &segments[i];
     }
-    if (!executable_entry) fail("entry is not executable");
+    if (!code) fail("entry is not executable");
+    char blocks_file[4200];
+    snprintf(blocks_file, sizeof(blocks_file), "%s/translated_blocks.bin", user_dir);
+    guest_cpu_translate_ahead(blocks_file, compat_key[0] ? compat_key : prompt_key,
+                              (uint64_t)(uintptr_t)(image + code->address), code->size);
     sos_startup_phase("guest image mapped");
     if (native_libc) {
         for (uint64_t m = 0; m < module_count; ++m) {
@@ -1501,8 +1575,9 @@ int main(int argc, char **argv) {
                 snprintf(event,sizeof(event),"linked module %llu %s",(unsigned long long)m,module_label(m));
                 runtime_history_note(event,"loader",0);
             }
-            typedef int (ABI *ModuleInit)(uint64_t, void *, void *);
-            int result = ((ModuleInit)(image + modules[m].init))(0, NULL, NULL);
+            GUEST_SECTION(1);
+            const int result = (int)SOS_GUEST_CALL_INTS(image + modules[m].init, 0, 0, 0);
+            GUEST_SECTION(0);
             runtime_module_linked_started(modules[m].init, result);
             printf("Module %" PRIu64 " %s initializer returned %d\n", m, module_label(m), result);
 #ifdef _WIN32
@@ -1531,7 +1606,11 @@ int main(int argc, char **argv) {
     unsigned char *stack = runtime_low_map(MAIN_STACK, PROT_READ | PROT_WRITE);
     if (!stack) fail("cannot allocate guest main stack");
     printf("Runtime: guest main stack 0x%" PRIxPTR "-0x%" PRIxPTR "\n", (uintptr_t)stack, (uintptr_t)stack + MAIN_STACK);
-    runtime_thread_enter_on_stack((void *)(image + entry), &params, (void *)guest_exit, stack, MAIN_STACK);
+    const uintptr_t exit_callback = (uintptr_t)sos_guest_handler((const void *)guest_exit, "guest exit");
+    if (!exit_callback) fail("the guest CPU cannot call the process finalizer");
+    GUEST_SECTION(1);
+    runtime_thread_enter_on_stack((void *)(image + entry), &params, (void *)exit_callback, stack, MAIN_STACK);
+    GUEST_SECTION(0);
 #endif
     fprintf(stderr,"Runtime: guest entry unexpectedly returned; entry=guest image+0x%" PRIx64 ", startup phase=%s, module operation=%s\n",
             entry,sos_startup_phase_current(),runtime_module_operation());

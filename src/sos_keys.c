@@ -1,5 +1,7 @@
 #include "sos_keys.h"
 
+#include "dcp_pad_buttons.h"
+
 #include <SDL3/SDL.h>
 #include <string.h>
 
@@ -88,6 +90,26 @@ const char *sos_pad_button_name(int button, char *buffer, size_t size) {
     const char *name=SDL_GetGamepadStringForButton((SDL_GamepadButton)button);
     SDL_strlcpy(buffer,name ? name : "",size);
     return buffer;
+}
+
+unsigned sos_pad_button_ps4_bit(int button) {
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return BTN_CROSS;
+    case SDL_GAMEPAD_BUTTON_EAST: return BTN_CIRCLE;
+    case SDL_GAMEPAD_BUTTON_WEST: return BTN_SQUARE;
+    case SDL_GAMEPAD_BUTTON_NORTH: return BTN_TRIANGLE;
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return BTN_L1;
+    case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return BTN_R1;
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return BTN_L3;
+    case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return BTN_R3;
+    case SDL_GAMEPAD_BUTTON_START: return BTN_OPTIONS;
+    case SDL_GAMEPAD_BUTTON_BACK: case SDL_GAMEPAD_BUTTON_TOUCHPAD: return BTN_TOUCHPAD;
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return BTN_UP;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return BTN_DOWN;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return BTN_LEFT;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return BTN_RIGHT;
+    default: return 0;
+    }
 }
 
 int sos_key_from_name(const char *name) {

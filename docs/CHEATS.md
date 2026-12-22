@@ -51,7 +51,11 @@ settings file, and the next game starts with no overrides.
 
 The run log has one line when the session starts, `Cheats: off` or `Cheats: active God Mode, Damage Multiplier 2x`, one line
 per menu change (`Cheats: Jump Height 4x (this session)`), and `Cheats: used this session` the first time a cheat really
-turns On or an item is added. That flag (`runtime_cheats_used`) never goes back to false in the process. Trophies are not
+turns On or an item is added. That flag (`runtime_cheats_used`) never goes back to false in the process. After each On,
+`Cheats: God Mode hook executed` marks the first run of the cheat's game hook and `Cheats: God Mode effect applied` the
+first run that changed the game; turning it Off logs the totals (`hook ran 812 times while On, effect applied 9 times`,
+or `hook never ran while On`). The start line names the guest CPU
+(`Cheats: hooks 9 of 9 ready for CUSA57767-1.00 (guest CPU native x86-64)`). Trophies are not
 blocked; cheat use keeps Pit runs and new trophy unlocks off the Leaderboards and marks the progression that benefited
 (docs/ONLINE.md, Save integrity).
 

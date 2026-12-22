@@ -4,12 +4,14 @@
 #pragma once
 
 #include <functional>
+#include <mutex>
 #include <string_view>
 #include <unordered_map>
 #include <shared_mutex>
 #include <variant>
 #include <boost/container/static_vector.hpp>
 #include <tsl/robin_map.h>
+#include "dcp_switch.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/specialization.h"
@@ -138,6 +140,9 @@ public:
     /// dcp: the same load on low-priority threads while the game runs; the GPU thread takes
     /// the results a few at a time (PumpWarmUp). False when it cannot (zip archive store).
     bool StartBackgroundWarmUp();
+    /// Goes on with that load on the GPU command thread while the game submits nothing, which
+    /// it does for seconds as it starts; false when nothing is left or another thread owns it.
+    bool PumpIdle();
     void StartOnDemand();
     void Sync();
     void ReportCompilerStats();
@@ -238,6 +243,9 @@ private:
     struct WarmupPool;
     /// dcp: StartBackgroundWarmUp state; owned here, deleted by StopWarmUp.
     BackgroundWarmup* background = nullptr;
+    const bool warmup_idle = DcpSwitch::OnAndroid("SOS_WARMUP_IDLE", "debug.sos.warmup_idle");
+    std::mutex idle_pump_mutex; ///< PumpIdle against the start and the end of the warm-up
+    bool idle_pump = false;
     /// dcp: serial after a pipeline failed while warm-up threads built in parallel; the game's
     /// own builds take game slots and go ahead of queued warm-up builds.
     PipelineCachePolicy::BuildGate build_gate;

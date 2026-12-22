@@ -1,5 +1,8 @@
 #include <stdlib.h>
 
+#include "guest_start.h"
+#include "sos_guest_call.h"
+
 static const void *test_address(unsigned method);
 #define SOS_MAP_POINT_ADDRESS(method) test_address(method)
 #include "../src/sos_reveal_map_points.c"
@@ -152,19 +155,59 @@ static void SOS_CHEAT_SYSV destroy(void *object, const void *method) {
     ++destroyed;
 }
 
+#if defined(__x86_64__) || defined(_M_X64)
+#define PASSED(fn) fn
+#else
+/* A veneer passes and returns the low half of xmm0 and xmm1: two floats each. */
+typedef struct { double low, high; } FloatPair;
+
+static FloatPair passed_get_position(void *a, void *b, const void *method) {
+    const Vector3 v = get_position(a, b, method);
+    FloatPair pair = {0, 0};
+    memcpy(&pair, &v, sizeof(v));
+    return pair;
+}
+
+static Vector3 passed_vector(double low, double high) {
+    const FloatPair pair = {low, high};
+    Vector3 v;
+    memcpy(&v, &pair, sizeof(v));
+    return v;
+}
+
+static Vector2Int passed_to_tile(void *a, double low, double high, const void *method) { return to_tile(a, passed_vector(low, high), method); }
+static void *passed_place_temple(void *a, double low, double high, const void *method) { return place_temple(a, passed_vector(low, high), method); }
+static void *passed_place_save(void *a, double low, double high, const void *method) { return place_save(a, passed_vector(low, high), method); }
+
+static FloatPair passed_get_color(void *sprite, const void *method) {
+    const Color color = get_color(sprite, method);
+    FloatPair pair;
+    memcpy(&pair, &color, sizeof(pair));
+    return pair;
+}
+
+static void passed_set_color(void *sprite, double low, double high, const void *method) {
+    const FloatPair pair = {low, high};
+    Color color;
+    memcpy(&color, &pair, sizeof(color));
+    set_color(sprite, color, method);
+}
+#define PASSED(fn) passed_##fn
+#endif
+
 static const void *test_address(unsigned method) {
     static const void *const addresses[kMethodCount] = {
         [kGetMap] = (const void *)has_map_view, [kGetTilemap] = (const void *)get_map, [kGetPoints] = (const void *)get_catalog,
         [kGetPlayer] = (const void *)get_player, [kGetFlags] = (const void *)get_flags, [kFlagId] = (const void *)get_flag_id,
         [kGetId] = (const void *)get_id, [kFindId] = (const void *)find_id, [kGetMarker] = (const void *)get_marker,
-        [kHasFlag] = (const void *)has_flag, [kGetPosition] = (const void *)get_position, [kToTile] = (const void *)to_tile,
-        [kValidTile] = (const void *)valid_tile, [kPlaceTemple] = (const void *)place_temple, [kPlaceSave] = (const void *)place_save,
-        [kGetObject] = (const void *)get_game_object, [kGetColor] = (const void *)get_color, [kSetColor] = (const void *)set_color,
+        [kHasFlag] = (const void *)has_flag, [kGetPosition] = (const void *)PASSED(get_position), [kToTile] = (const void *)PASSED(to_tile),
+        [kValidTile] = (const void *)valid_tile, [kPlaceTemple] = (const void *)PASSED(place_temple), [kPlaceSave] = (const void *)PASSED(place_save),
+        [kGetObject] = (const void *)get_game_object, [kGetColor] = (const void *)PASSED(get_color), [kSetColor] = (const void *)PASSED(set_color),
         [kSetActive] = (const void *)set_active, [kRemoveMarker] = (const void *)remove_marker, [kDestroy] = (const void *)destroy,
         [kValidateAuthored] = (const void *)validate_authored,
     };
     if (!addresses[method]) abort();
-    return addresses[method];
+    return (const void *)(uintptr_t)sos_guest_handler(addresses[method], "map point mock");
 }
 
 static void use_manager(Object *owner) {
@@ -216,6 +259,7 @@ static void load_catalog(void) {
 }
 
 int main(void) {
+    if (!guest_start("Map points")) return 1;
     load_catalog();
     SosCheatContext map_context = {.rdi = (uintptr_t)&menu};
     SosCheatContext unlock_context = {.rdi = (uintptr_t)&travel, .rsi = (uintptr_t)&points[1]};

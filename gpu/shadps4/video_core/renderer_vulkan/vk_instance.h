@@ -6,10 +6,14 @@
 #include <map>
 #include <mutex>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 
+#include "video_core/renderer_vulkan/vk_compat_device.h"
 #include "video_core/renderer_vulkan/vk_gpu_compat.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_vertex_input_route.h"
 
 #define TRACY_VK_USE_SYMBOL_TABLE
 #include <tracy/TracyVulkan.hpp>
@@ -23,8 +27,14 @@ VK_DEFINE_HANDLE(VmaAllocator)
 
 namespace Vulkan {
 
-/// The device meets the renderer's Vulkan version, extension and feature requirements.
-bool IsDeviceUsable(vk::PhysicalDevice physical);
+/// Structured initialization failure returned cleanly instead of aborting on unsupported GPUs.
+struct DeviceInitializationError : std::runtime_error {
+    explicit DeviceInitializationError(const std::string& message) : std::runtime_error{message} {}
+};
+
+/// The device can run the renderer with the requested compatibility profile (Auto: any profile).
+bool IsDeviceUsable(vk::PhysicalDevice physical, u32 loader_version, u32 instance_version,
+                    const Compat::Request& request);
 
 class Instance {
 public:
@@ -138,6 +148,59 @@ public:
         return vk12_features.shaderInt8;
     }
 
+    bool IsStorageBuffer8BitSupported() const {
+        return vk12_features.storageBuffer8BitAccess;
+    }
+
+    bool IsStorageBuffer16BitSupported() const {
+        return storage_buffer_16bit_access;
+    }
+
+    bool IsExtendedDynamicStateSupported() const {
+        return compat.extended_dynamic_state;
+    }
+
+    bool IsExtendedDynamicState2Supported() const {
+        return compat.extended_dynamic_state2;
+    }
+
+    bool IsVertexAttributeDivisorSupported() const {
+        return compat.vertex_divisor == VulkanCompat::VertexDivisorPath::Native;
+    }
+
+    bool IsDrawIndirectCountSupported() const {
+        return compat.indirect_count != VulkanCompat::IndirectCountPath::CpuFallback;
+    }
+
+    bool IsMultiDrawIndirectSupported() const {
+        return features.multiDrawIndirect;
+    }
+
+    bool IsNullDescriptorSupported() const {
+        return compat.robustness == VulkanCompat::RobustnessPath::Robustness2;
+    }
+
+    bool IsRobustBufferAccessSupported() const {
+        return features.robustBufferAccess;
+    }
+
+    bool IsRobustImageAccessSupported() const {
+        return vk13_features.robustImageAccess ||
+               compat.robustness == VulkanCompat::RobustnessPath::Robustness2;
+    }
+
+    bool IsDemoteToHelperInvocationSupported() const {
+        return compat.demote != VulkanCompat::DemotePath::KillFallback;
+    }
+
+    u32 GetMaxViewports() const {
+        return std::max<u32>(1u, properties.limits.maxViewports);
+    }
+
+    u32 GetMaxStorageBufferRange() const {
+        return properties.limits.maxStorageBufferRange;
+    }
+
     /// Returns true if VK_KHR_maintenance8 is supported
     bool IsMaintenance8Supported() const {
         return maintenance_8;
@@ -146,6 +209,22 @@ public:
     /// Returns true if VK_EXT_attachment_feedback_loop_layout is supported
     bool IsAttachmentFeedbackLoopLayoutSupported() const {
         return attachment_feedback_loop;
+    }
+
+    /// Draws stay in the open render pass where they can (vk_pass_merge.h).
+    bool MergesPasses() const {
+        return merges_passes;
+    }
+
+    /// Returns true if a pipeline may leave attachments of the render pass unused
+    bool IsUnusedAttachmentsSupported() const {
+        return unused_attachments;
+    }
+
+    /// Images are created with the formats their views use and without speculative storage usage
+    /// (texture_cache/view_formats.h).
+    bool DeclaresViewFormats() const {
+        return declares_view_formats;
     }
 
     /// Returns true when VK_EXT_custom_border_color is supported
@@ -189,6 +268,12 @@ public:
         return vertex_input_dynamic_state;
     }
 
+    /// Where pipelines of this device take their vertex formats and strides from.
+    VertexInputRoute::Mode GetVertexInputMode() const {
+        return VertexInputRoute::Resolve(vertex_input_choice, vertex_input_dynamic_state,
+                                         IsExtendedDynamicStateSupported());
+    }
+
     /// Returns true when VK_KHR_fragment_shader_barycentric is supported.
     bool IsFragmentShaderBarycentricSupported() const {
         return fragment_shader_barycentric;
@@ -212,6 +297,14 @@ public:
     /// Returns true when VK_EXT_provoking_vertex is supported.
     bool IsProvokingVertexSupported() const {
         return provoking_vertex;
+    }
+
+    bool IsProvokingVertexModePerPipelineSupported() const {
+        return provoking_vertex_mode_per_pipeline;
+    }
+
+    bool IsAttachmentFeedbackLoopLayoutOnlyAvailable() const {
+        return attachment_feedback_loop_layout_only;
     }
 
     /// dcp: the capabilities the renderer's compatibility routes depend on (vk_gpu_compat.h).
@@ -339,6 +432,17 @@ public:
     /// Returns the current Vulkan API version provided in Vulkan-formatted version numbers.
     u32 ApiVersion() const {
         return properties.apiVersion;
+    }
+
+    /// The version the renderer uses the device as: the device's own on the Vulkan 1.3 profile,
+    /// the profile's on 1.2 and 1.1.
+    u32 EffectiveApiVersion() const {
+        return compat.Modern() ? properties.apiVersion : compat.api_version;
+    }
+
+    /// The compatibility profile and the paths it selected.
+    const VulkanCompat::Decision& GetCompatDecision() const {
+        return compat;
     }
 
     /// Returns the vendor name reported from Vulkan.
@@ -519,6 +623,9 @@ public:
     /// (VK_EXT_memory_budget: what this process can use now, other processes included).
     [[nodiscard]] u64 GetDeviceMemoryBudgetNow() const;
 
+    /// Bytes free inside the memory blocks the allocator holds; asks no driver.
+    [[nodiscard]] u64 GetFreeBlockMemory() const;
+
     /// Returns the total memory budget available to the device.
     [[nodiscard]] u64 GetTotalMemoryBudget() const {
         return total_memory_budget;
@@ -537,12 +644,21 @@ private:
 
     /// Collects various information from the device.
     void CollectDeviceParameters();
+    std::string DriverCacheSuffix() const;
     void CollectPhysicalMemoryInfo();
     void CollectImageFormatInfo();
     void CollectToolingInfo() const;
 
     /// Gets the supported feature flags for a format.
     [[nodiscard]] vk::FormatFeatureFlags2 GetFormatFeatureFlags(vk::Format format) const;
+
+    /// dcp: the extensions, features and queue the selected profile needs, enabled on `physical_device`.
+    bool CreateCompatDevice(std::span<const char* const> extensions, const vk::DeviceQueueCreateInfo& queue,
+                            const struct CompatFeatures& reported);
+    /// Dispatcher, fallbacks, queues and allocator of the created device.
+    bool FinishDevice(std::span<const char* const> enabled_extensions, bool calibrated_timestamps);
+    void LogCompatibility() const;
+    void LogVertexInput() const;
 
 private:
     vk::UniqueInstance instance;
@@ -552,6 +668,13 @@ private:
     mutable std::map<GpuCompat::ClassicPass, vk::UniqueRenderPass> classic_render_passes;
     bool classic_render_pass{};
     bool emulated_intel_gen9{};
+    /// dcp: declared after `device`, so the fallback objects go before the device does.
+    std::unique_ptr<Compat::Runtime> compat_runtime;
+    Compat::Request request;
+    VulkanCompat::DeviceInfo device_info;
+    VulkanCompat::Decision compat;
+    u32 loader_version{};
+    u32 instance_version{};
     vk::PhysicalDeviceProperties properties;
     vk::PhysicalDeviceMemoryProperties memory_properties;
     vk::PhysicalDeviceVulkan11Properties vk11_props;
@@ -587,8 +710,10 @@ private:
     bool dynamic_state_3{};
     bool depth_range_unrestricted{};
     bool vertex_input_dynamic_state{};
+    VertexInputRoute::Choice vertex_input_choice{};
     bool list_restart{};
     bool provoking_vertex{};
+    bool provoking_vertex_mode_per_pipeline{true};
     bool shader_stencil_export{};
     bool image_load_store_lod{};
     bool amd_gcn_shader{};
@@ -603,6 +728,10 @@ private:
     vk::PipelineBinaryKeyKHR pipeline_binary_global_key{};
     bool maintenance_8{};
     bool attachment_feedback_loop{};
+    bool merges_passes{};
+    bool unused_attachments{};
+    bool declares_view_formats{};
+    bool attachment_feedback_loop_layout_only{};
     bool image_2d_view_of_3d{};
     bool image_view_min_lod{};
     bool shader_clock{};
@@ -610,6 +739,7 @@ private:
     bool device_fault{};
     bool supports_block_texel_view{};
     bool queue_sparse_binding{};
+    bool storage_buffer_16bit_access{};
     u64 total_memory_budget{};
     std::vector<size_t> valid_heaps;
     mutable GpuCompat::HeapBudgetTracker heap_budget_tracker;

@@ -10,10 +10,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 $python = Get-Python
 if (-not $python) { Stop-Tool 'Python 3 not found. Run tools\setup.ps1.' }
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_import_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'import'
 
 function Invoke-Scanner([string]$Image, [string]$Report, [string]$RuntimeLog) {
     $arguments = @((Join-Path $root 'tools\analyze-startup-imports.py'))
@@ -107,7 +104,7 @@ try {
     Check ($sources['runtime_pad.c'] -match 'sizeof\(DeviceClassExtendedInformation\)==20') `
         'pad device class ABI is asserted'
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 
 if ($failures) { Write-Bad "$failures check(s) failed"; exit 1 }

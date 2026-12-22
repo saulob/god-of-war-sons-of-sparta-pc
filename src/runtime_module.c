@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "runtime.h"
 #include "cpu_compat.h"
+#include "sos_guest_call.h"
 #include "runtime_log.h"
 #include "startup_phase.h"
 #include "startup_profile.h"
@@ -67,6 +68,7 @@ typedef struct {
     PendingReloc *pending;
 } LoadedModule;
 typedef struct { char token[16], name[64]; } NamedId;
+typedef struct { NamedId libraries[MAX_IDS], modules[MAX_IDS]; int library_count, module_count; } IdTables;
 typedef struct { char *name; int used, weak; } ImportTrap;
 
 static LoadedModule modules[MAX_MODULES];
@@ -122,7 +124,8 @@ static const Phdr *find_ph(const ElfFile *elf,uint32_t type) {
     for (int i=0;i<elf->phnum;++i) if (elf->ph[i].type==type) return &elf->ph[i];
     return NULL;
 }
-static int parse_self(const uint8_t *raw,uint64_t raw_size,ElfFile *out) {
+/* The ELF header and program headers behind the SELF segment table; `raw` holds at least them. */
+static int parse_headers(const uint8_t *raw,uint64_t raw_size,ElfFile *out,uint64_t *header_size) {
     if (raw_size<32 || rd32(raw)!=SELF_MAGIC) return 0;
     const uint16_t count=rd16(raw+24);
     const uint64_t base=32+(uint64_t)count*32;
@@ -147,24 +150,38 @@ static int parse_self(const uint8_t *raw,uint64_t raw_size,ElfFile *out) {
             out->image_size=h->vaddr+h->memsz;
     }
     if (!out->image_size || out->image_size>512ull*1024*1024) return 0;
-    uint8_t *elf=calloc(1,(size_t)end);
-    if (!elf) return 0;
-    memcpy(elf,raw+base,(size_t)(phoff+(uint64_t)nph*56));
-    for (int i=0;i<count;++i) {
-        const uint8_t *s=raw+32+(uint64_t)i*32;
-        if (!range_ok((uint64_t)(s-raw),32,raw_size)) { free(elf); return 0; }
-        const uint64_t flags=rd64(s),off=rd64(s+8),size=rd64(s+16),mem=rd64(s+24);
-        if (!(flags&0x800) || !size) continue;
-        if (flags&10) { free(elf); return 0; }
-        const unsigned index=(unsigned)((flags>>20)&4095);
-        if (index>=nph || !range_ok(off,size,raw_size)) { free(elf); return 0; }
-        const Phdr *p=&out->ph[index];
-        if (size!=p->filesz || size!=mem) { free(elf); return 0; }
-        memcpy(elf+p->offset,raw+off,(size_t)size);
-    }
-    out->data=elf;
     out->size=end;
     out->phnum=nph;
+    *header_size=phoff+(uint64_t)nph*56;
+    return 1;
+}
+/* Entry `i` of the SELF segment table: 1 with the program header it fills, 0 when it fills none, -1 when invalid. */
+static int self_segment(const uint8_t *raw,uint64_t file_size,const ElfFile *elf,int i,const Phdr **ph,uint64_t *offset) {
+    const uint8_t *s=raw+32+(uint64_t)i*32;
+    const uint64_t flags=rd64(s),off=rd64(s+8),size=rd64(s+16),mem=rd64(s+24);
+    if (!(flags&0x800) || !size) return 0;
+    const unsigned index=(unsigned)((flags>>20)&4095);
+    if ((flags&10) || index>=(unsigned)elf->phnum || !range_ok(off,size,file_size)) return -1;
+    if (size!=elf->ph[index].filesz || size!=mem) return -1;
+    *ph=&elf->ph[index];
+    *offset=off;
+    return 1;
+}
+static int parse_self(const uint8_t *raw,uint64_t raw_size,ElfFile *out) {
+    uint64_t header_size=0;
+    if (!parse_headers(raw,raw_size,out,&header_size)) return 0;
+    const int count=rd16(raw+24);
+    uint8_t *elf=calloc(1,(size_t)out->size);
+    if (!elf) return 0;
+    memcpy(elf,raw+32+(uint64_t)count*32,(size_t)header_size);
+    for (int i=0;i<count;++i) {
+        const Phdr *p=NULL;
+        uint64_t off=0;
+        const int kind=self_segment(raw,raw_size,out,i,&p,&off);
+        if (kind<0) { free(elf); return 0; }
+        if (kind) memcpy(elf+p->offset,raw+off,(size_t)p->filesz);
+    }
+    out->data=elf;
     return 1;
 }
 static uintptr_t read_file(const char *path,uint64_t *size) {
@@ -241,6 +258,61 @@ static void encode_id(unsigned value,char out[16]) {
     for (int i=0;i<count;++i) out[i]=reversed[count-1-i];
     out[count]=0;
 }
+static int read_exact(int fd,uint64_t offset,uint8_t *data,uint64_t size) {
+    if (runtime_file_lseek(fd,(int64_t)offset,0)!=(int64_t)offset) return 0;
+    while (size) {
+        const int64_t n=runtime_file_read(fd,data,size);
+        if (n<=0) return 0;
+        data+=n; size-=(uint64_t)n;
+    }
+    return 1;
+}
+#define SELF_HEADER_BYTES 65536
+/* Fills [offset, offset+size) of the ELF from the SELF segment that holds it. */
+static int read_elf_range(int fd,const uint8_t *raw,uint64_t file_size,ElfFile *elf,uint64_t offset,uint64_t size) {
+    if (!size) return 1;
+    for (int i=rd16(raw+24)-1;i>=0;--i) {
+        const Phdr *p=NULL;
+        uint64_t off=0;
+        if (self_segment(raw,file_size,elf,i,&p,&off)<=0 || offset<p->offset || !range_ok(offset-p->offset,size,p->filesz)) continue;
+        return read_exact(fd,off+(offset-p->offset),elf->data+offset,size);
+    }
+    return 0;
+}
+/* Only the headers, the dynamic section and its string and symbol tables: Il2cppUserAssemblies.prx is 130 MB and its
+ * exports are first needed on the main thread. Every other byte of elf->data stays zero. */
+static int read_export_tables(int fd,uint8_t *raw,ElfFile *elf) {
+    const int64_t length=runtime_file_lseek(fd,0,2);
+    if (length<=0) return 0;
+    const uint64_t file_size=(uint64_t)length,head=file_size<SELF_HEADER_BYTES ? file_size : SELF_HEADER_BYTES;
+    uint64_t header_size=0,off,size,strings,string_size,symbols,symbol_size;
+    if (!read_exact(fd,0,raw,head) || !parse_headers(raw,head,elf,&header_size)) return 0;
+    const int count=rd16(raw+24);
+    for (int i=0;i<count;++i) {
+        const Phdr *p=NULL;
+        if (self_segment(raw,file_size,elf,i,&p,&off)<0) return 0;
+    }
+    elf->data=calloc(1,(size_t)elf->size);
+    if (!elf->data) return 0;
+    memcpy(elf->data,raw+32+(uint64_t)count*32,(size_t)header_size);
+    return dynamic_entries(elf,&off,&size) && read_elf_range(fd,raw,file_size,elf,off,size) &&
+           dynlib_tables(elf,&strings,&string_size,&symbols,&symbol_size) &&
+           read_elf_range(fd,raw,file_size,elf,strings,string_size) &&
+           read_elf_range(fd,raw,file_size,elf,symbols,symbol_size);
+}
+static int load_elf_exports(const char *path,ElfFile *elf) {
+    elf->data=NULL;
+    uint8_t *raw=malloc(SELF_HEADER_BYTES);
+    if (!raw) return 0;
+    const int64_t fd=runtime_file_open(path,0,0);
+    const int ok=fd>=0 && read_export_tables((int)fd,raw,elf);
+    if (fd>=0) runtime_file_close((int)fd);
+    free(raw);
+    if (ok) return 1;
+    free(elf->data);
+    elf->data=NULL;
+    return load_elf(path,elf);
+}
 static int named_ids(const ElfFile *elf,int library,NamedId *ids) {
     const uint64_t first=library ? 0x61000013ull : 0x6100000dull;
     const uint64_t second=library ? 0x61000015ull : 0x6100000full;
@@ -262,7 +334,11 @@ static int named_ids(const ElfFile *elf,int library,NamedId *ids) {
     }
     return count;
 }
-static int decode_identity(const ElfFile *elf,const char *name,Identity *out) {
+static void read_ids(const ElfFile *elf,IdTables *ids) {
+    ids->library_count=named_ids(elf,1,ids->libraries);
+    ids->module_count=named_ids(elf,0,ids->modules);
+}
+static int decode_identity(const IdTables *ids,const char *name,Identity *out) {
     memset(out,0,sizeof(*out));
     const char *first=strchr(name,'#');
     if (!first || first-name>11) return 0;
@@ -272,20 +348,18 @@ static int decode_identity(const ElfFile *elf,const char *name,Identity *out) {
     out->nid[first-name]=0;
     const char *lib_token=first+1,*mod_token=second+1;
     if (!*lib_token || !*mod_token) return 0;
-    NamedId libraries[MAX_IDS],module_ids[MAX_IDS];
     char wanted[16];
     const size_t lib_length=(size_t)(second-lib_token);
     if (lib_length>=sizeof(wanted) || strlen(mod_token)>=sizeof(wanted)) return 0;
     memcpy(wanted,lib_token,lib_length); wanted[lib_length]=0;
-    const int nl=named_ids(elf,1,libraries),nm=named_ids(elf,0,module_ids);
     int found=0;
-    for (int i=0;i<nl;++i) if (!strcmp(libraries[i].token,wanted)) {
-        snprintf(out->library,sizeof(out->library),"%s",libraries[i].name); found=1; break;
+    for (int i=0;i<ids->library_count;++i) if (!strcmp(ids->libraries[i].token,wanted)) {
+        snprintf(out->library,sizeof(out->library),"%s",ids->libraries[i].name); found=1; break;
     }
     if (!found) return 0;
     found=0;
-    for (int i=0;i<nm;++i) if (!strcmp(module_ids[i].token,mod_token)) {
-        snprintf(out->module,sizeof(out->module),"%s",module_ids[i].name); found=1; break;
+    for (int i=0;i<ids->module_count;++i) if (!strcmp(ids->modules[i].token,mod_token)) {
+        snprintf(out->module,sizeof(out->module),"%s",ids->modules[i].name); found=1; break;
     }
     return found;
 }
@@ -321,6 +395,8 @@ static int export_add(LoadedModule *m,const char *name,const Identity *identity,
 static int load_exports(LoadedModule *m,const ElfFile *elf) {
     uint64_t strings,string_size,symbols,symbol_size;
     if (!dynlib_tables(elf,&strings,&string_size,&symbols,&symbol_size)) return 0;
+    IdTables ids;
+    read_ids(elf,&ids);
     for (uint64_t off=0;off<symbol_size;off+=24) {
         const uint8_t *s=elf->data+symbols+off;
         const uint32_t name_offset=rd32(s);
@@ -332,7 +408,7 @@ static int load_exports(LoadedModule *m,const ElfFile *elf) {
         const char *name=table_string(elf,strings,string_size,name_offset);
         if (!name) return 0;
         Identity identity;
-        const int has_identity=decode_identity(elf,name,&identity);
+        const int has_identity=decode_identity(&ids,name,&identity);
         const uintptr_t address=section==0xfff1 ? (uintptr_t)value : (uintptr_t)(m->base+value);
         if (!export_add(m,name,&identity,has_identity,address)) return 0;
     }
@@ -342,8 +418,7 @@ static int ensure_exports(LoadedModule *m) {
     if (m->exports_loaded) return 1;
     ElfFile elf;
     if (m->exports_failed) return 0;
-    elf.data=NULL;
-    if (!load_elf(m->path,&elf) || !load_exports(m,&elf)) {
+    if (!load_elf_exports(m->path,&elf) || !load_exports(m,&elf)) {
         free(elf.data);
         for (size_t i=0;i<m->export_count;++i) free(m->exports[i].name);
         m->export_count=0;
@@ -390,8 +465,11 @@ static ABI __attribute__((noreturn)) void unresolved_import(uint32_t id) {
     runtime_log_flush();
     runtime_exit(20);
 }
+static uintptr_t trap_handler(void) {
+    return (uintptr_t)sos_guest_handler((const void *)unresolved_import,"unresolved import");
+}
 static uintptr_t new_trap(const char *name) {
-    if (trap_count>=MAX_TRAPS) return (uintptr_t)unresolved_import;
+    if (trap_count>=MAX_TRAPS) return trap_handler();
     const uint32_t id=trap_count++;
     if (!trap_code) {
 #ifdef _WIN32
@@ -400,7 +478,7 @@ static uintptr_t new_trap(const char *name) {
         trap_code=mmap(NULL,(size_t)MAX_TRAPS*32,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
         if (trap_code==MAP_FAILED) trap_code=NULL;
 #endif
-        if (!trap_code) { --trap_count; return (uintptr_t)unresolved_import; }
+        if (!trap_code) { --trap_count; return trap_handler(); }
     }
 #ifdef _WIN32
     DWORD old;
@@ -411,7 +489,7 @@ static uintptr_t new_trap(const char *name) {
     traps[id].name=strdup(name);
     traps[id].used=1;
     unsigned char *at=trap_code+(size_t)id*32;
-    const uintptr_t handler=(uintptr_t)unresolved_import;
+    const uintptr_t handler=trap_handler();
     at[0]=0xbf; memcpy(at+1,&id,4);
     at[5]=0x48; at[6]=0xb8; memcpy(at+7,&handler,8);
     at[15]=0xff; at[16]=0xe0;
@@ -441,6 +519,7 @@ static int resolve_pending(const Identity *identity,int is_data,int weak,uint64_
     char canonical[160];
     snprintf(canonical,sizeof(canonical),"%s#%s",identity->nid,identity->library);
     uintptr_t resolved=runtime_resolve(canonical,is_data);
+    if (resolved && !is_data) resolved=(uintptr_t)sos_guest_handler((const void *)resolved,canonical);
     if (resolved) { *value=resolved; return 1; }
     GuestExport *guest=find_guest_export(identity);
     if (guest) { *value=guest->address; return 1; }
@@ -453,6 +532,8 @@ static int apply_table(LoadedModule *m,const ElfFile *elf,uint64_t relative,uint
     const uint64_t table=data->offset+relative;
     uint64_t strings,string_size,symbols,symbol_size;
     if (!range_ok(table,bytes,elf->size) || bytes%24 || !dynlib_tables(elf,&strings,&string_size,&symbols,&symbol_size)) return 0;
+    IdTables ids;
+    read_ids(elf,&ids);
     for (uint64_t at=0;at<bytes;at+=24) {
         const uint8_t *r=elf->data+table+at;
         const uint64_t target=rd64(r),info=rd64(r+8);
@@ -473,7 +554,7 @@ static int apply_table(LoadedModule *m,const ElfFile *elf,uint64_t relative,uint
             if (!found) {
                 const char *name=table_string(elf,strings,string_size,rd32(symbol));
                 Identity identity;
-                if (!name || !decode_identity(elf,name,&identity)) {
+                if (!name || !decode_identity(&ids,name,&identity)) {
                     if (weak) value=0;
                     else return 0;
                 } else {
@@ -594,6 +675,9 @@ static void *module_alloc(uint64_t size) {
     return p==MAP_FAILED ? NULL : p;
 #endif
 }
+static uint64_t mapped_bytes(const LoadedModule *m) {
+    return ((m->size+host_page_size()-1)&~(uint64_t)(host_page_size()-1))+m->compat_bytes;
+}
 static void abandon_module(LoadedModule *m) {
     if (!m->used || m->linked) return;
     if (m->tls_module) runtime_remove_module_tls(m->tls_module);
@@ -605,10 +689,11 @@ static void abandon_module(LoadedModule *m) {
     for (size_t i=0;i<m->export_count;++i) free(m->exports[i].name);
     free(m->exports);
     if (m->base) {
+        sos_guest_code_changed((const void *)(uintptr_t)m->base,mapped_bytes(m));
 #ifdef _WIN32
         VirtualFree((void *)(uintptr_t)m->base,0,MEM_RELEASE);
 #else
-        munmap((void *)(uintptr_t)m->base,(size_t)(((m->size+host_page_size()-1)&~(uint64_t)(host_page_size()-1))+m->compat_bytes));
+        munmap((void *)(uintptr_t)m->base,(size_t)mapped_bytes(m));
 #endif
     }
     memset(m,0,sizeof(*m));
@@ -802,10 +887,13 @@ static int32_t load_new_module(const char *path,uint64_t args,void *argp,int32_t
     printf("Runtime: module %s relocated (%" PRIu64 " import stubs, %" PRIu64 " TCB/thread loads)\n",path,stubs,tcb);
     free(elf.data);
     pthread_mutex_unlock(&module_lock);
+    /* Under FEX a translation cached for these addresses by earlier code there would otherwise run instead. */
+    sos_guest_code_changed((const void *)(uintptr_t)m->base,mapped_bytes(m));
     operation_set("starting module",path);
     typedef int32_t (ABI *ModuleStart)(uint64_t,void *,void *);
     printf("Runtime: starting module %s at 0x%" PRIx64 "\n",path,m->base+m->start_vaddr);
-    const int32_t started=((ModuleStart)(uintptr_t)(m->base+m->start_vaddr))(args,argp,parameter);
+    const int32_t started=(int32_t)SOS_GUEST_CALL_INTS((ModuleStart)(uintptr_t)(m->base+m->start_vaddr),args,
+                                                       SOS_GUEST_ARG(argp),SOS_GUEST_ARG(parameter));
     pthread_mutex_lock(&module_lock);
     m->started=1;
     m->start_result=started;
@@ -878,6 +966,17 @@ int runtime_module_contains(uintptr_t address) {
         if (__atomic_load_n(&modules[i].used,__ATOMIC_ACQUIRE) && address>=modules[i].base &&
             address-modules[i].base<modules[i].size) return 1;
     return 0;
+}
+/* For a fatal signal handler: no allocation or formatting, and no wait on a lock another thread may hold forever. */
+int runtime_module_signal_locate(uintptr_t address,const char **path,uint64_t *offset,uint64_t *image_offset,int *linked) {
+    if (pthread_mutex_trylock(&module_lock)!=0) return 0;
+    int found=0;
+    for (int i=0;i<MAX_MODULES && !found;++i) if (modules[i].used && address>=modules[i].base && address-modules[i].base<modules[i].size) {
+        *path=modules[i].path; *offset=address-modules[i].base;
+        *image_offset=modules[i].image_offset+*offset; *linked=modules[i].linked; found=1;
+    }
+    pthread_mutex_unlock(&module_lock);
+    return found;
 }
 int runtime_module_describe_address(uintptr_t address,char *out,size_t size) {
     pthread_mutex_lock(&module_lock);

@@ -16,6 +16,7 @@
 #include "dcp_renderer.h"
 #include "dcp_settings.h"
 #include "gpu_probe_answer.h"
+#include "video_core/renderer_vulkan/vk_compat_device.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
 
@@ -34,8 +35,10 @@ int MillisecondsSince(std::chrono::steady_clock::time_point& since) {
 }
 
 // The renderer's own requirements, asked without its assertions, which end the process with no word to the player.
+// Each device is judged by the same negotiation the renderer runs (Vulkan 1.3, 1.2 or 1.1 with fallbacks).
 // `found` also takes the usable cards' names and how long each step took.
-std::optional<VulkanProblem> FindVulkanProblem(sos::gpu_probe::Answer* found = nullptr) {
+std::optional<VulkanProblem> FindVulkanProblem(const Vulkan::Compat::Request& request,
+                                               sos::gpu_probe::Answer* found = nullptr) {
     using namespace Vulkan;
     auto step = std::chrono::steady_clock::now();
     static std::unique_ptr<vk::detail::DynamicLoader> loader;
@@ -54,8 +57,8 @@ std::optional<VulkanProblem> FindVulkanProblem(sos::gpu_probe::Answer* found = n
             version = value;
         }
     }
-    const u32 major = VK_VERSION_MAJOR(TargetVulkanApiVersion), minor = VK_VERSION_MINOR(TargetVulkanApiVersion);
-    if (version < TargetVulkanApiVersion) {
+    const u32 major = VK_VERSION_MAJOR(MinimumVulkanApiVersion), minor = VK_VERSION_MINOR(MinimumVulkanApiVersion);
+    if (version < MinimumVulkanApiVersion) {
         return VulkanProblem{fmt::format("This system's Vulkan runtime supports only {}.{}, but Vulkan {}.{} or newer "
                                          "is required.",
                                          VK_VERSION_MAJOR(version), VK_VERSION_MINOR(version), major, minor),
@@ -66,7 +69,9 @@ std::optional<VulkanProblem> FindVulkanProblem(sos::gpu_probe::Answer* found = n
     if (found) {
         found->loader_ms = MillisecondsSince(step);
     }
-    auto [result, instance] = CreateProbeInstance();
+    // Every profile's structures may be queried up to 1.3; each device is then judged at its own version.
+    const u32 instance_version = std::min<u32>(version, TargetVulkanApiVersion);
+    auto [result, instance] = CreateProbeInstance(instance_version);
     if (found) {
         found->instance_ms = MillisecondsSince(step);
     }
@@ -82,8 +87,15 @@ std::optional<VulkanProblem> FindVulkanProblem(sos::gpu_probe::Answer* found = n
         return no_driver;
     }
     bool any_usable = false;
+    std::string first_missing;
     for (const auto& device : devices) {
-        if (!IsDeviceUsable(device)) {
+        VulkanCompat::DeviceInfo info = Compat::QueryDeviceInfo(device, version, instance_version);
+        info.instance_version = VulkanCompat::InstanceApiFor(request.profile, version);
+        const VulkanCompat::Decision decision = VulkanCompat::Negotiate(info, request.profile, request.overrides);
+        if (!decision.supported) {
+            if (first_missing.empty()) {
+                first_missing = VulkanCompat::Join(decision.missing);
+            }
             continue;
         }
         any_usable = true;
@@ -100,9 +112,10 @@ std::optional<VulkanProblem> FindVulkanProblem(sos::gpu_probe::Answer* found = n
         found->devices_ms = MillisecondsSince(step);
     }
     if (!any_usable) {
-        return VulkanProblem{fmt::format("No graphics card here supports Vulkan {}.{} with the features the game "
-                                         "needs.",
-                                         major, minor),
+        return VulkanProblem{fmt::format("No graphics card here supports Vulkan {}.{} or newer with the features the "
+                                         "game needs{}{}.",
+                                         major, minor, first_missing.empty() ? "" : " (missing: ",
+                                         first_missing.empty() ? "" : first_missing + ")"),
                              "Update your graphics driver and try again."};
     }
     return std::nullopt;
@@ -115,7 +128,7 @@ std::optional<VulkanProblem> CheckVulkan() {
     if (g_vulkan_usable) {
         return std::nullopt;
     }
-    auto problem = FindVulkanProblem();
+    auto problem = FindVulkanProblem(Vulkan::Compat::RequestFor(VulkanCompat::Profile::Auto));
     g_vulkan_usable = !problem;
     return problem;
 }
@@ -133,6 +146,16 @@ extern "C" int dcp_check_vulkan(char* cause, size_t cause_size, char* advice, si
     return 0;
 }
 
+// SOS_VULKAN_PROFILE or SOS_VULKAN_FALLBACKS asked for something this system cannot run while automatic negotiation
+// can: the renderer starts on Vulkan to report the forced level instead of switching to another renderer.
+extern "C" int dcp_vulkan_profile_blocks(void) {
+    const Vulkan::Compat::Request forced = Vulkan::Compat::RequestFor(VulkanCompat::Profile::Auto);
+    if (!forced.development || !FindVulkanProblem(forced)) {
+        return 0;
+    }
+    return FindVulkanProblem(Vulkan::Compat::Request{}) ? 0 : 1;
+}
+
 // The launcher's probe process already asked: the UI thread does not load the driver to ask again.
 extern "C" void dcp_accept_vulkan_probe(void) {
     g_vulkan_usable = true;
@@ -144,7 +167,7 @@ extern "C" int dcp_gpu_probe_child(const char* token) {
         return 2;
     }
     sos::gpu_probe::Answer answer;
-    const auto problem = FindVulkanProblem(&answer);
+    const auto problem = FindVulkanProblem(Vulkan::Compat::RequestFor(VulkanCompat::Profile::Auto), &answer);
     answer.usable = !problem;
     if (problem) {
         answer.names.clear();

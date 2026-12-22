@@ -4,6 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "guest_cpu.h"
+#include "startup_profile.h"
+
 #define SOS_STALL_FIRST_MS 3000u
 #define SOS_STALL_SECOND_MS 20000u
 #define SOS_STALL_MAX_REPORTS 6u
@@ -34,5 +37,10 @@ int sos_stall_follows_call(const unsigned char *after_call);
  * semaphores with waiters and the recent PS4 calls. */
 void sos_stall_report(uint64_t stopped_ms, uint64_t flips);
 
+typedef struct { SosCostSnapshot costs; GuestCpuStats cpu; } SosStallSample;
+/* What the guest main thread did between two samples and the resulting cause of the stall, in one line. */
+void sos_stall_describe_cause(const SosStallSample *from, const SosStallSample *to, char *out, size_t size);
+
+/* On the guest main thread, before it enters the guest. */
 void runtime_stall_watch_start(void);
 #endif

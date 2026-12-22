@@ -13,15 +13,19 @@
 
 #include "video_core/host_shaders/tiling_macro_128_comp.h"
 #include "video_core/host_shaders/tiling_macro_16_comp.h"
+#include "video_core/host_shaders/tiling_macro_16_words_comp.h"
 #include "video_core/host_shaders/tiling_macro_32_comp.h"
 #include "video_core/host_shaders/tiling_macro_64_comp.h"
 #include "video_core/host_shaders/tiling_macro_8_comp.h"
+#include "video_core/host_shaders/tiling_macro_8_words_comp.h"
 #include "video_core/host_shaders/tiling_macro_96_comp.h"
 #include "video_core/host_shaders/tiling_micro_128_comp.h"
 #include "video_core/host_shaders/tiling_micro_16_comp.h"
+#include "video_core/host_shaders/tiling_micro_16_words_comp.h"
 #include "video_core/host_shaders/tiling_micro_32_comp.h"
 #include "video_core/host_shaders/tiling_micro_64_comp.h"
 #include "video_core/host_shaders/tiling_micro_8_comp.h"
+#include "video_core/host_shaders/tiling_micro_8_words_comp.h"
 #include "video_core/host_shaders/tiling_micro_96_comp.h"
 
 #include <magic_enum/magic_enum.hpp>
@@ -88,13 +92,25 @@ TileManager::TileManager(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
 
 TileManager::~TileManager() = default;
 
+bool TileManager::UsesWordAccess(u32 num_bits) const {
+    if (num_bits == 8) {
+        return force_word_access || !instance.IsStorageBuffer8BitSupported();
+    }
+    if (num_bits == 16) {
+        return force_word_access || !instance.IsStorageBuffer16BitSupported();
+    }
+    return false;
+}
+
 vk::Pipeline TileManager::GetTilingPipeline(const ImageInfo& info, bool is_tiler) {
+    const bool word_access = UsesWordAccess(info.num_bits);
     const TilingKey key{
         .tile_mode = info.tile_mode,
         .num_bits = info.num_bits,
         .num_samples = info.num_samples,
         .alt_tile = info.alt_tile,
         .is_tiler = is_tiler,
+        .word_access = word_access,
     };
     if (const auto it = tiling_pipelines.find(key); it != tiling_pipelines.end()) {
         return *it->second;
@@ -126,10 +142,20 @@ vk::Pipeline TileManager::GetTilingPipeline(const ImageInfo& info, bool is_tiler
     std::span<const u32> code;
     switch (info.num_bits) {
     case 8:
+        if (word_access) {
+            code = is_macro ? std::span<const u32>{TILING_MACRO_8_WORDS_COMP}
+                            : std::span<const u32>{TILING_MICRO_8_WORDS_COMP};
+            break;
+        }
         code = is_macro ? std::span<const u32>{TILING_MACRO_8_COMP}
                         : std::span<const u32>{TILING_MICRO_8_COMP};
         break;
     case 16:
+        if (word_access) {
+            code = is_macro ? std::span<const u32>{TILING_MACRO_16_WORDS_COMP}
+                            : std::span<const u32>{TILING_MICRO_16_WORDS_COMP};
+            break;
+        }
         code = is_macro ? std::span<const u32>{TILING_MACRO_16_COMP}
                         : std::span<const u32>{TILING_MICRO_16_COMP};
         break;
@@ -173,6 +199,10 @@ vk::Pipeline TileManager::GetTilingPipeline(const ImageInfo& info, bool is_tiler
     const auto module_name = fmt::format("{}_{} {}", magic_enum::enum_name(info.tile_mode),
                                          info.num_bits, is_tiler ? "tiler" : "detiler");
     LOG_INFO(Render_Vulkan, "Creating tiling pipeline {}", module_name);
+    if (word_access) {
+        LOG_WARNING(Render_Vulkan, "Tiling pipeline {} uses 32-bit word access: no {}-bit storage buffers",
+                    module_name, info.num_bits);
+    }
     Vulkan::SetObjectName(device, module, module_name);
 
     const vk::PipelineShaderStageCreateInfo shader_ci = {
@@ -228,19 +258,25 @@ void TileManager::RecordTilingDispatch(vk::Pipeline pipeline, const vk::Descript
 }
 
 std::pair<const Buffer*, u64> TileManager::DetileImage(const VideoCore::Buffer* in_buffer,
-                                                       u64 in_offset, const ImageInfo& info) {
-    return DetileImageFrom(nullptr, in_buffer, in_offset, info);
+                                                       u64 in_offset, const ImageInfo& info,
+                                                       MemoryType dst_memory,
+                                                       Vulkan::StagingBufferRef* out_staging) {
+    return DetileImageFrom(nullptr, in_buffer, in_offset, info, dst_memory, out_staging);
 }
 
 std::pair<const Buffer*, u64> TileManager::DetileImage(const BufferCache& buffer_cache,
                                                        const VideoCore::Buffer* in_buffer,
-                                                       u64 in_offset, const ImageInfo& info) {
-    return DetileImageFrom(&buffer_cache, in_buffer, in_offset, info);
+                                                       u64 in_offset, const ImageInfo& info,
+                                                       MemoryType dst_memory,
+                                                       Vulkan::StagingBufferRef* out_staging) {
+    return DetileImageFrom(&buffer_cache, in_buffer, in_offset, info, dst_memory, out_staging);
 }
 
 std::pair<const Buffer*, u64> TileManager::DetileImageFrom(const BufferCache* buffer_cache,
                                                            const VideoCore::Buffer* in_buffer,
-                                                           u64 in_offset, const ImageInfo& info) {
+                                                           u64 in_offset, const ImageInfo& info,
+                                                           MemoryType dst_memory,
+                                                           Vulkan::StagingBufferRef* out_staging) {
     if (!info.props.is_tiled) {
         return {in_buffer, in_offset};
     }
@@ -265,14 +301,17 @@ std::pair<const Buffer*, u64> TileManager::DetileImageFrom(const BufferCache* bu
         .range = sizeof(params),
     };
 
-    const auto staging = runtime.GetStagingPool().Request(info.guest_size, MemoryType::DeviceLocal);
+    const auto staging = runtime.GetStagingPool().Request(info.guest_size, dst_memory);
+    if (out_staging) {
+        *out_staging = staging;
+    }
     // The params copy and the staging request can wait for the GPU; faults processed then may
     // have migrated a fully resident source arena.
     if (buffer_cache) {
         buffer_cache->RefreshBinding(in_buffer, in_offset);
     }
 
-    scheduler.EndRendering();
+    scheduler.EndRendering(DcpStats::PassEnd::Image);
     runtime.FlushBarriers();
 
     const vk::DescriptorBufferInfo tiled_buffer_info{

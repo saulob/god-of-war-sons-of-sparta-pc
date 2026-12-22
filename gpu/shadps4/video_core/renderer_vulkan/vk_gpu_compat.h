@@ -77,6 +77,63 @@ constexpr bool NeedsMixedSamplesInfo(bool supported, std::uint32_t rasterization
     return false;
 }
 
+constexpr std::uint64_t ClampStorageBufferRange(std::uint64_t requested, std::uint64_t buffer_size,
+                                                std::uint64_t offset_aligned,
+                                                std::uint64_t max_storage_buffer_range) noexcept {
+    if (buffer_size <= offset_aligned || requested == 0) {
+        return 0;
+    }
+    const std::uint64_t avail = buffer_size - offset_aligned;
+    const std::uint64_t limit = max_storage_buffer_range >= 4 ? max_storage_buffer_range : 4;
+    const std::uint64_t capped = avail < limit ? avail : limit;
+    return requested < capped ? requested : capped;
+}
+
+constexpr std::uint32_t ResolveIndirectDrawCount(std::uint32_t raw_count,
+                                                 std::uint32_t max_count) noexcept {
+    return raw_count < max_count ? raw_count : max_count;
+}
+
+enum class TargetSampleAction {
+    NormalSample,
+    StorageGeneral,
+    FeedbackLoopLayout,
+    SnapshotCopy,
+};
+
+// Without VK_EXT_attachment_feedback_loop_layout, sampling an active color attachment in GENERAL
+// layout is undefined behavior (and breaks TBDR tile memory coherency). Sample a pre-draw copy.
+constexpr TargetSampleAction ChooseTargetSampleAction(bool feedback_loop, bool is_target,
+                                                      bool is_storage, bool force_general,
+                                                      bool is_depth) {
+    if (is_storage) {
+        return TargetSampleAction::StorageGeneral;
+    }
+    if (is_depth) {
+        return TargetSampleAction::NormalSample;
+    }
+    if (is_target && !force_general) {
+        return feedback_loop ? TargetSampleAction::FeedbackLoopLayout
+                             : TargetSampleAction::SnapshotCopy;
+    }
+    if (force_general) {
+        return TargetSampleAction::StorageGeneral;
+    }
+    return TargetSampleAction::NormalSample;
+}
+
+constexpr bool UsesFeedbackLoopAttachment(bool feedback_loop, bool is_bound,
+                                          bool sampled_snapshot) {
+    return feedback_loop ? is_bound : (is_bound && !sampled_snapshot);
+}
+
+constexpr bool NeedsProvokingVertexPassBreak(bool provoking_supported, bool per_pipeline_supported,
+                                             bool active_rendering, bool current_last,
+                                             bool next_last) {
+    return provoking_supported && !per_pipeline_supported && active_rendering &&
+           current_last != next_last;
+}
+
 constexpr const char* InterpolationName(Interpolation interpolation) {
     switch (interpolation) {
     case Interpolation::AmdExplicit:

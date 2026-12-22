@@ -1,4 +1,5 @@
 #include "sos_skip_intro.h"
+#include "sos_guest_call.h"
 
 #include <ctype.h>
 #include <stdatomic.h>
@@ -279,7 +280,8 @@ int sos_skip_intro_hook_title(uint8_t *check, uint8_t *stubs) {
     if (!check || !stubs || memcmp(check, original, sizeof(original))) return 0;
     const int64_t reach = (int64_t)(intptr_t)stubs - (int64_t)(intptr_t)(check + 5);
     if (reach < INT32_MIN || reach > INT32_MAX) return 0;
-    const uint64_t claim = (uint64_t)(uintptr_t)sos_skip_intro_claim;
+    const uint64_t claim = sos_guest_handler((const void *)sos_skip_intro_claim, "skip intro claim");
+    if (!claim) return 0;
     uint8_t *at = stubs;
     memcpy(at, kTitleStubHead, sizeof(kTitleStubHead));
     at += sizeof(kTitleStubHead);
@@ -331,7 +333,7 @@ void sos_skip_intro_dismiss_title(void) {
     if (!atomic_exchange(&title_guard.watching, 0)) return;
     for (int i = 0; i < title_guard.pending_count; ++i) {
         void *const component = title_guard.pending[i];
-        if (title_object_alive(component) && title_guard.cancel) title_guard.cancel(component);
+        if (title_object_alive(component) && title_guard.cancel) SOS_GUEST_CALL_INTS(title_guard.cancel, SOS_GUEST_ARG(component));
     }
     title_guard.pending_count = 0;
 }
@@ -355,7 +357,7 @@ static int title_ready(const uint8_t *state) {
     return menu_state != kMenuClosed && !menu[kMenuProcessingLoad];
 }
 
-__attribute__((sysv_abi)) int sos_skip_intro_claim(const uint8_t *state) {
+SOS_SKIP_INTRO_SYSV int sos_skip_intro_claim(const uint8_t *state) {
     if (!atomic_load(&armed) || !state || !title_ready(state) || !atomic_exchange(&armed, 0)) return 0;
     puts("Skip Intro: title intro skipped");
     if (ready_callback) ready_callback();

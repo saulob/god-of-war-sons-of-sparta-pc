@@ -10,10 +10,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 
-$parent = 'E:\ClaudeTemp\opencode'
-if (-not (Test-Path -LiteralPath $parent)) { $parent = [IO.Path]::GetTempPath() }
-$temp = Join-Path $parent ('sos_device_lost_test_' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $temp | Out-Null
+$temp = New-SosTestDirectory 'device_lost'
 
 try {
     $tc = Resolve-Toolchain 'auto'
@@ -35,7 +32,7 @@ try {
     $test = Join-Path $root 'tests/device_lost_tests.cpp'
 
     $exe = Join-Path $temp 'device_lost_tests.exe'
-    & $clang @flags @include $test $monitorSource $traceSource '-o' $exe
+    $null = Invoke-ClangBuild $clang (@($flags) + @($include) + @($test, $monitorSource, $traceSource, '-o', $exe)) @($temp)
     if ($LASTEXITCODE -ne 0) { throw 'could not compile the device lost test' }
     & $exe
     $result = $LASTEXITCODE
@@ -72,11 +69,11 @@ try {
         $target = @{ header = $header; monitor = $source; semaphore = $semaphore }[$mutation.File]
         Edit-WorkspaceText $target $mutation.Old $mutation.New
         $mutatedExe = Join-Path $work 'device_lost_tests.exe'
-        $build = { & $clang @flags '-w' '-I' $work @include $test $source $traceSource '-o' $mutatedExe }
+        $build = { $null = Invoke-ClangBuild $clang (@($flags) + @('-w', '-I', $work) + @($include) + @($test, $source, $traceSource, '-o', $mutatedExe)) @($work) }
         if (Test-MutationDetected $mutation.Name $build $mutatedExe) { $detected++ } else { $result = 1 }
     }
     Write-Host "device lost mutations: $detected of $($mutations.Count) detected"
 } finally {
-    Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-SosTestDirectory $temp -AllowSubdirectories -ClearReadOnly
 }
 exit $result

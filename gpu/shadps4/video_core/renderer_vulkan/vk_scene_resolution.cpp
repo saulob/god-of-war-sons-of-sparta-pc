@@ -5,6 +5,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "video_core/renderer_vulkan/vk_host_shader.h"
 #include "video_core/host_shaders/depth_resample_frag.h"
 #include "video_core/host_shaders/depth_stencil_resample_frag.h"
 #include "video_core/host_shaders/depth_stencil_bits_frag.h"
@@ -318,9 +319,11 @@ void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image
                                  vk::ArrayProxy<const vk::WriteDescriptorSet>(
                                      stencil ? 2u : 1u, writes.data()));
         cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
-        cmd.setViewportWithCount(vk::Viewport{0.f, 0.f, float(dst_size.width),
-                                              float(dst_size.height), 0.f, 1.f});
-        cmd.setScissorWithCount(vk::Rect2D{{0, 0}, dst_size});
+        const vk::Viewport viewport{0.f, 0.f, float(dst_size.width), float(dst_size.height),
+                                    0.f, 1.f};
+        const vk::Rect2D scissor{{0, 0}, dst_size};
+        cmd.setViewport(0, 1, &viewport);
+        cmd.setScissor(0, 1, &scissor);
         if (stencil_bits) {
             // Copy depth first, then reconstruct all eight stencil bits without needing
             // VK_EXT_shader_stencil_export (e.g. Pascal). Discard keeps unset bits clear.
@@ -344,15 +347,15 @@ void SceneTargets::Resample(vk::Image src, vk::Image dst, const VideoCore::Image
 }
 void SceneTargets::CreateResampleResources() {
     const auto device = instance.GetDevice();
-    fs_tri_vert = vk::UniqueShaderModule(CompileSPV(FS_TRI_VERT, device), device);
-    depth_frag = vk::UniqueShaderModule(CompileSPV(DEPTH_RESAMPLE_FRAG, device), device);
+    fs_tri_vert = vk::UniqueShaderModule(CompileSPV(HOST_SHADER(FS_TRI_VERT), device), device);
+    depth_frag = vk::UniqueShaderModule(CompileSPV(HOST_SHADER(DEPTH_RESAMPLE_FRAG), device), device);
     if (instance.IsShaderStencilExportSupported() && !force_stencil_bits) {
         depth_stencil_frag =
-            vk::UniqueShaderModule(CompileSPV(DEPTH_STENCIL_RESAMPLE_FRAG, device), device);
+            vk::UniqueShaderModule(CompileSPV(HOST_SHADER(DEPTH_STENCIL_RESAMPLE_FRAG), device), device);
     }
     if (!depth_stencil_frag) {
         stencil_bits_frag =
-            vk::UniqueShaderModule(CompileSPV(DEPTH_STENCIL_BITS_FRAG, device), device);
+            vk::UniqueShaderModule(CompileSPV(HOST_SHADER(DEPTH_STENCIL_BITS_FRAG), device), device);
     }
     const std::array bindings{
         vk::DescriptorSetLayoutBinding{0, vk::DescriptorType::eSampledImage, 1,
@@ -392,8 +395,8 @@ vk::Pipeline SceneTargets::ResamplePipeline(vk::Format format, bool stencil) {
         .depthCompareOp = vk::CompareOp::eAlways,
         .stencilTestEnable = stencil, .front = stencil_op, .back = stencil_op,
     };
-    const std::array dynamic_states{vk::DynamicState::eViewportWithCount,
-                                    vk::DynamicState::eScissorWithCount,
+    const std::array dynamic_states{vk::DynamicState::eViewport,
+                                    vk::DynamicState::eScissor,
                                     vk::DynamicState::eStencilWriteMask,
                                     vk::DynamicState::eStencilReference};
     const vk::PipelineDynamicStateCreateInfo dynamic_info{
@@ -430,7 +433,10 @@ vk::Pipeline SceneTargets::ResamplePipeline(vk::Format format, bool stencil) {
             instance.GetClassicRenderPass(GpuCompat::ClassicPassCompatibleOnly(pass));
     }
     const vk::PipelineColorBlendStateCreateInfo color_blending{};
-    const vk::PipelineViewportStateCreateInfo viewport_info{};
+    const vk::PipelineViewportStateCreateInfo viewport_info{
+        .viewportCount = 1,
+        .scissorCount = 1,
+    };
     const vk::PipelineVertexInputStateCreateInfo vertex_input{};
     const vk::PipelineRasterizationStateCreateInfo raster{.lineWidth = 1.f};
     auto pipeline = Check(instance.GetDevice().createGraphicsPipelineUnique(VK_NULL_HANDLE, {

@@ -8,6 +8,7 @@
 #include <initializer_list>
 
 #include "common/types.h"
+#include "video_core/renderer_vulkan/host_passes/smaa_output.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/texture_cache/image.h"
 
@@ -25,7 +26,7 @@ public:
 
     /// `input` is in ShaderReadOnlyOptimal; returns a view of the same size in that layout.
     vk::ImageView Render(vk::CommandBuffer cmdbuf, Scheduler& scheduler, vk::ImageView input,
-                         vk::Extent2D size, bool input_linear);
+                         vk::Format input_format, vk::Extent2D size, bool input_linear);
     /// The image behind Render's result (tests).
     vk::Image OutputImage() const {
         return output.image;
@@ -37,6 +38,7 @@ private:
         vk::UniqueImageView view;
     };
     void CreateTarget(Target& target, vk::Format format, vk::Extent2D size, const char* name);
+    void CreateBlendPipeline(vk::Format format);
     void UploadLookupTextures(vk::CommandBuffer cmdbuf, Scheduler& scheduler);
     void Draw(vk::CommandBuffer cmdbuf, u32 pass, Target& target, vk::Extent2D size,
               std::initializer_list<vk::DescriptorImageInfo> inputs, bool input_linear);
@@ -52,6 +54,8 @@ private:
     bool lookup_ready = false;
     Target edges, weights, output;
     vk::Extent2D cur_size{};
+    vk::Format output_format{}; ///< of pipelines[2] and `output`
+    bool compact_output = false;
 };
 
 } // namespace Vulkan::HostPasses

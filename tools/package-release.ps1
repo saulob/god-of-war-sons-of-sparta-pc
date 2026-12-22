@@ -3,11 +3,11 @@
   Unified local-only release orchestrator for God of War: Sons of Sparta PC (Windows ZIP + Linux AppImage).
 .DESCRIPTION
   Runs:
-    1. Complete Windows headless test suite (tools\test.ps1) unless -SkipTests is set
+    1. Complete Windows headless test suite (tools\test.ps1 -Full) unless -SkipTests is set
     2. Windows Release build, verification, and ZIP packaging (tools\package.ps1); the staged folder dist\<name>\ the ZIP is
        made from stays in dist\, and both it and the ZIP are verified again with package.ps1 -VerifyOnly
-    3. Ubuntu 20.04 (glibc 2.31) WSL Linux Release build, headless tests, and AppImage packaging
-       (tools/package-release-linux.sh)
+    3. Linux Release build, headless tests, and AppImage packaging (tools/package-release-linux.sh) in the WSL2 distribution
+       UbuntuBuild (Ubuntu 20.04, glibc 2.31), provisioned once for all projects (ubuntu-build/docs/MIGRATION.md; ub-doctor)
     4. SHA-256 verification of all dist\ artifacts and local release notes generation
   Fails closed: when the test gate or a packaging step fails, nothing that looks like a release stays in dist\ (the artifacts of
   the failed run are moved to build\package-failed\), and no package is built from a tree that failed the gate.
@@ -22,7 +22,7 @@ param(
     [switch]$SkipWindows,
     [switch]$SkipLinux,
     [switch]$NotesOnly,
-    [string]$WslDistro = ''
+    [string]$WslDistro = 'UbuntuBuild'
 )
 
 . (Join-Path $PSScriptRoot '_common.ps1')
@@ -34,16 +34,6 @@ function Get-ProjectVersion {
     $text = Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw
     if ($text -match 'project\s*\(\s*sons_of_sparta_pc\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)') { return $Matches[1] }
     Stop-Tool 'Could not read project VERSION from CMakeLists.txt'
-}
-
-function Find-FocalWslDistro {
-    $raw = (& wsl.exe -l -q 2>$null | ForEach-Object { ($_ -replace "`0", '').Trim() } | Where-Object { $_ })
-    $preferred = @($raw | Where-Object { $_ -match 'Focal' }) + @($raw | Where-Object { $_ -notmatch 'Focal' })
-    foreach ($d in $preferred) {
-        $probe = (& wsl.exe -d $d -- bash -lc 'ldd --version | head -n1; command -v clang cmake ninja pkg-config patchelf rsync >/dev/null && pkg-config --exists sdl3 libavcodec && echo READY' 2>$null | Out-String)
-        if ($probe -match '2\.31' -and $probe -match 'READY') { return $d }
-    }
-    return $null
 }
 
 $version = Get-ProjectVersion
@@ -102,9 +92,9 @@ if (-not $SkipWindows) {
 }
 
 if (-not $SkipTests) {
-    Write-Step 'Step 1: Windows headless test gate (tools\test.ps1)'
-    & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test.ps1')
-    if ($LASTEXITCODE -ne 0) { $failures.Add("Windows tools\test.ps1 failed (exit $LASTEXITCODE)") }
+    Write-Step 'Step 1: Windows headless test gate (tools\test.ps1 -Full)'
+    & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'test.ps1') -Full
+    if ($LASTEXITCODE -ne 0) { $failures.Add("Windows tools\test.ps1 -Full failed (exit $LASTEXITCODE)") }
 }
 
 $packaging = $failures.Count -eq 0
@@ -127,14 +117,14 @@ if (-not $SkipWindows -and $packaging) {
 
 if (-not $SkipLinux -and $packaging) {
     Write-Step "Step 3: Linux x86_64 Release build, headless tests & AppImage packaging (v$version)"
-    $distro = if ($WslDistro) { $WslDistro } else { Find-FocalWslDistro }
+    $distro = $WslDistro
     if (-not $distro) {
-        $failures.Add('No Ubuntu 20.04 (glibc 2.31) WSL distro with clang/cmake/ninja/sdl3/ffmpeg found')
+        $failures.Add('No WSL distribution named: the Linux side builds in UbuntuBuild (ubuntu-build/docs/MIGRATION.md; ub-doctor)')
     } else {
         Write-Host "  [wsl]  Using distro $distro"
         $wslRoot = (& wsl.exe -d $distro -- wslpath -a ($root.Replace('\', '/'))).Trim()
         & wsl.exe -d $distro -- bash -lc "bash '$wslRoot/tools/package-release-linux.sh'"
-        if ($LASTEXITCODE -ne 0) { $failures.Add("Linux package-release-linux.sh failed on $distro (exit $LASTEXITCODE)") }
+        if ($LASTEXITCODE -ne 0) { $failures.Add("Linux package-release-linux.sh failed on $distro (exit $LASTEXITCODE); UbuntuBuild is provisioned once for all projects (ub-doctor checks it)") }
     }
 }
 

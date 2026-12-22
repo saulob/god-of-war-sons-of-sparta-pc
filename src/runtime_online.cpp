@@ -233,6 +233,8 @@ int EnvPort() {
 const char* PlatformName() {
 #if defined(_WIN32)
     return "Windows";
+#elif defined(__ANDROID__)
+    return "Android";
 #else
     const std::string product = [] {
         std::FILE* file = std::fopen("/sys/devices/virtual/dmi/id/product_name", "rb");

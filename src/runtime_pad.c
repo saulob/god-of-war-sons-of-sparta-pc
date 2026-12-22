@@ -531,16 +531,17 @@ static uint32_t list_buttons(void) {
     pthread_mutex_unlock(&lock);
     return buttons;
 }
-/* Skip Dialogue's own key and button, read before the game's PS4 mapping. A key shared with a menu belongs to the menu. */
+/* Skip Dialogue's own key and button (RUNTIME_SKIP_FROM_*), read before the game's PS4 mapping. A key shared with a menu
+ * belongs to the menu. */
 static int skip_dialogue_held(void) {
     const int key=keys.scancode[SOS_KEY_HOTKEY_SKIP_DIALOGUE];
     const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
     if (k && key>SDL_SCANCODE_UNKNOWN && key!=keys.scancode[SOS_KEY_HOTKEY_CHEATS_MENU] &&
-        key!=keys.scancode[SOS_KEY_HOTKEY_WINDOW_MODE] && key!=keys.scancode[SOS_KEY_HOTKEY_ONLINE_MENU] && k[key]) return 1;
+        key!=keys.scancode[SOS_KEY_HOTKEY_WINDOW_MODE] && key!=keys.scancode[SOS_KEY_HOTKEY_ONLINE_MENU] && k[key]) return RUNTIME_SKIP_FROM_KEYBOARD;
     SDL_Gamepad *g=slots[0].gamepad;
     return g && keys.skip_dialogue_button>SDL_GAMEPAD_BUTTON_INVALID &&
            keys.skip_dialogue_button<SDL_GAMEPAD_BUTTON_COUNT &&
-           SDL_GetGamepadButton(g,(SDL_GamepadButton)keys.skip_dialogue_button) ? 1 : 0;
+           SDL_GetGamepadButton(g,(SDL_GamepadButton)keys.skip_dialogue_button) ? RUNTIME_SKIP_FROM_GAMEPAD : 0;
 }
 
 static void sample_player1_scripts(PadData *d) {
@@ -655,7 +656,7 @@ static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
             const uint32_t focus=dcpgpu_input_focus();
             const int blocked=slots[0].hold_after_capture || !(focus & 1u) || dcpgpu_overlay_captures_input();
             const uint32_t device=slots[0].gamepad ? SDL_GetGamepadID(slots[0].gamepad) : 0;
-            skip_dialogue_observer(!blocked && skip_dialogue_held(),blocked,((uint64_t)focus << 32) | device);
+            skip_dialogue_observer(skip_dialogue_held(),blocked,((uint64_t)focus << 32) | device);
         }
     }
     pthread_mutex_unlock(&lock);

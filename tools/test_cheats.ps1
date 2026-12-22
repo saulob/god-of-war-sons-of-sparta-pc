@@ -90,6 +90,22 @@ function Get-ContractFailures([hashtable]$Text) {
     if ($overlay -notmatch 'MenuTop\(margin, fps_shown, fps_shown \? FpsBox\(\) : sos::cheats::Box\{\}' -or $overlay -notmatch 'SetNextWindowPos\(ImVec2\(right, top\)') { $failures.Add('the menu is placed below a shown frame counter') }
     if ($overlay -notmatch 'ImGuiKey_UpArrow, true\) \|\| pressed\(ImGuiKey_W, true\)' -or $overlay -notmatch 'ImGuiKey_Enter, false\)' -or $overlay -notmatch 'AddMouseButtonEvent' -or $overlay -notmatch 'AddMousePosEvent') { $failures.Add('keyboard and mouse still work in the menu') }
     if ($Text['cmake'] -notmatch 'src/sos_cheat_patch\.c' -or $Text['cmake'] -notmatch 'src/runtime_cheats\.cpp') { $failures.Add('the game links the cheat engine and runtime') }
+    $fex = $Text['fex']
+    if (-not $fex.Contains('for (auto* thread : g_threads) g_context->InvalidateThreadCachedCodeRange(thread, address, size);') -or
+        -not $fex.Contains('g_threads.push_back(t.fex);') -or -not $fex.Contains('std::erase(g_threads, t.fex);')) { $failures.Add('static: a guest code change clears the block caches of every FEX thread, not only of the calling thread') }
+    if (-not $Text['patchc'].Contains('if (result == SOS_CHEAT_WRITE_DONE) sos_guest_code_changed(block, SOS_CHEAT_ATOMIC_BLOCK);')) { $failures.Add('static: every cheat code write invalidates the translated guest code') }
+    if (-not $Text['selftest'].Contains('test_code_change_other_thread(&r);') -or -not $Text['selftest'].Contains('test_detour_other_thread(&r);') -or
+        -not $Text['selftest'].Contains('guest_cpu_invalidate_code((uint64_t)(uintptr_t)code, 16);')) { $failures.Add('the CPU self-test checks a code change and a cheat detour on another running thread (real FEX on the device)') }
+    $module = $Text['module']
+    $abandon = $module.IndexOf('static void abandon_module(')
+    $dropped = $module.IndexOf('sos_guest_code_changed((const void *)(uintptr_t)m->base,mapped_bytes(m));', [Math]::Max($abandon, 0))
+    $freed = $module.IndexOf('VirtualFree((void *)(uintptr_t)m->base', [Math]::Max($abandon, 0))
+    if ($abandon -lt 0 -or $dropped -lt 0 -or $freed -lt 0 -or $dropped -gt $freed) { $failures.Add('static: a module mapping is invalidated before it is released') }
+    $unlocked = $module.IndexOf("pthread_mutex_unlock(&module_lock);`n    /* Under FEX")
+    $started = $module.IndexOf('operation_set("starting module",path);')
+    $mapped = $module.IndexOf('sos_guest_code_changed((const void *)(uintptr_t)m->base,mapped_bytes(m));', [Math]::Max($unlocked, 0))
+    if ($unlocked -lt 0 -or $started -lt 0 -or $mapped -lt 0 -or $mapped -gt $started) { $failures.Add('static: a new module mapping is invalidated after the module lock is dropped and before the module starts') }
+    if ($Text['runtime'] -notmatch 'Counted<SOS_CHEAT_SITE_GOD_HP, GodHp>' -or $Text['runtime'] -notmatch 'hook never ran while On') { $failures.Add('every hook run is counted and an Off reports a hook that never ran') }
     return ,$failures
 }
 
@@ -102,18 +118,25 @@ try {
     $clang = Join-Path $tc.Bin 'clang.exe'
     $clangxx = Join-Path $tc.Bin 'clang++.exe'
 
-    function Build-Test([string]$Folder, [string[]]$Include, [hashtable]$Sources) {
+    # Mutation builds reuse the baseline object of a unit whose inputs (its dependency file) do not include the mutated file.
+    function Build-Test([string]$Folder, [string[]]$Include, [hashtable]$Sources, [string]$Baseline = '', [string]$Mutated = '') {
         $common = @('--target=x86_64-w64-mingw32', '-Wall', '-Wextra', '-Werror', '-O1', '-D_WIN32_WINNT=0x0A00')
         $includes = @()
-        $dirs = if ($Include.Count) { $Include + @($tests) } else { @($src, $tests) }
+        # A mutated workspace goes first; everything it does not hold (sos_guest_call.h, guest_cpu.h, ...) is the production header.
+        $dirs = if ($Include.Count) { $Include + @($src, $tests) } else { @($src, $tests) }
         foreach ($dir in $dirs) { $includes += @('-I', $dir) }
-        $objects = @()
-        & $clang @common '-std=gnu11' @includes '-c' $Sources['patch'] '-o' (Join-Path $Folder 'patch.o')
-        if ($LASTEXITCODE -ne 0) { return $false }
-        & $clangxx @common '-std=c++20' @includes '-c' $Sources['runtime'] '-o' (Join-Path $Folder 'runtime.o')
-        if ($LASTEXITCODE -ne 0) { return $false }
-        & $clangxx @common '-std=c++20' (Get-StringDefine 'SOS_SOURCE_DIR' $rootText) @includes '-c' $Sources['test'] '-o' (Join-Path $Folder 'test.o')
-        if ($LASTEXITCODE -ne 0) { return $false }
+        $units = @(
+            @{ Name = 'patch'; Compiler = $clang; Flags = @('-std=gnu11'); Extra = @() },
+            @{ Name = 'runtime'; Compiler = $clangxx; Flags = @('-std=c++20'); Extra = @() },
+            @{ Name = 'test'; Compiler = $clangxx; Flags = @('-std=c++20'); Extra = @((Get-StringDefine 'SOS_SOURCE_DIR' $rootText)) }
+        )
+        foreach ($unit in $units) {
+            $object = Join-Path $Folder "$($unit.Name).o"
+            $baseObject = if ($Baseline) { Join-Path $Baseline "$($unit.Name).o" } else { '' }
+            if ($baseObject -and -not (Test-ObjectDependsOn $baseObject $Mutated)) { Copy-Item -LiteralPath $baseObject -Destination $object -Force; continue }
+            & $unit.Compiler @common @($unit.Flags) @($unit.Extra) @includes '-MD' '-MF' "$object.d" '-c' $Sources[$unit.Name] '-o' $object
+            if ($LASTEXITCODE -ne 0) { return $false }
+        }
         $objects = @((Join-Path $Folder 'test.o'), (Join-Path $Folder 'runtime.o'), (Join-Path $Folder 'patch.o'))
         & $clangxx '--target=x86_64-w64-mingw32' '-pthread' @objects '-o' (Join-Path $Folder 'cheats_tests.exe')
         return $LASTEXITCODE -eq 0
@@ -145,6 +168,8 @@ try {
         runtimeh = Read-Source 'src\runtime_cheats.h'; sites = Read-Source 'src\sos_cheat_sites.h'; generator = Read-Source 'scripts\cheat_sites.py'
         ui = Read-Source 'launcher\localization\ui_text.cpp'
         docs = Read-Source 'docs\CHEATS.md'; readme = Read-Source 'README.md'; package = Read-Source 'packaging\README.txt'
+        fex = Read-Source 'src\guest_cpu_fex.cpp'; patchc = Read-Source 'src\sos_cheat_patch.c'; selftest = Read-Source 'src\guest_selftest.c'
+        module = Read-Source 'src\runtime_module.c'
     }
     $failures = Get-ContractFailures $texts
     foreach ($f in $failures) { Report "contract: $f" $false }
@@ -163,6 +188,13 @@ try {
         @{ Key = 'model'; Old = '{Toggle::PassThroughGates, "cheat_pass_through_gates"'; New = '{Toggle::PassThroughGates, "cheat_god_mode"'; What = 'Pass Through Gates shares God Mode''s saved key' }
         @{ Key = 'menu'; Old = '    ToggleRow(Toggle::PassThroughGates),'; New = '    HeadingRow("Pass Through Gates"),'; What = 'Pass Through Gates is not a toggle in the F10 menu' }
 
+        @{ Key = 'fex'; Old = 'for (auto* thread : g_threads) g_context->InvalidateThreadCachedCodeRange(thread, address, size);'; New = 'if (t_host.fex) g_context->InvalidateThreadCachedCodeRange(t_host.fex, address, size);'; What = 'a code change clears only the block caches of the calling thread (build 085)' }
+        @{ Key = 'fex'; Old = 'g_threads.push_back(t.fex);'; New = ''; What = 'a new FEX thread is not registered for invalidation' }
+        @{ Key = 'patchc'; Old = 'if (result == SOS_CHEAT_WRITE_DONE) sos_guest_code_changed(block, SOS_CHEAT_ATOMIC_BLOCK);'; New = ''; What = 'a cheat write leaves the old translation in place' }
+        @{ Key = 'selftest'; Old = '    test_code_change_other_thread(&r);'; New = ''; What = 'the CPU self-test no longer checks a code change seen by another thread' }
+        @{ Key = 'selftest'; Old = '    test_detour_other_thread(&r);'; New = ''; What = 'the CPU self-test no longer runs a cheat detour on another thread' }
+        @{ Key = 'module'; Old = "        sos_guest_code_changed((const void *)(uintptr_t)m->base,mapped_bytes(m));`n#ifdef _WIN32"; New = "#ifdef _WIN32"; What = 'a released module mapping keeps its translations' }
+        @{ Key = 'module'; Old = "    /* Under FEX a translation cached for these addresses by earlier code there would otherwise run instead. */`n    sos_guest_code_changed((const void *)(uintptr_t)m->base,mapped_bytes(m));`n"; New = ''; What = 'a new module runs translations left at its addresses' }
         @{ Key = 'launcher'; Old = '        ui.Heading("ITEMS");'; New = "        ui.Toggle(`"Add 1000 Blood Orbs`", nullptr, `"cheat_add_orbs`", false);`n        ui.Heading(`"ITEMS`");"; What = 'an item action offered as a saved setting' }
     )
     $contractDetected = 0
@@ -203,6 +235,9 @@ try {
         @{ File = 'runtime_cheats.cpp'; Old = "    damage = MultipliedDamage(factor, original);"; New = "    (void)MultipliedDamage(factor, original);"; What = 'Damage Multiplier does not write the scaled damage to the cloned config' }
         @{ File = 'runtime_cheats.cpp'; Old = '    wallet_action.store(action);'; New = "    game.get_pawn(nullptr, nullptr);`n    wallet_action.store(action);"; What = 'an item action touches game objects on the requesting (window) thread' }
         @{ File = 'runtime_cheats.cpp'; Old = 'game.player_index(controller, nullptr) != 0 ||'; New = ''; What = "player 2's controller takes the action" }
+        @{ File = 'runtime_cheats.cpp'; Old = '    NoteRun(UnitOfSite(Site));'; New = '    if (Site < 0) NoteRun(UnitOfSite(Site));'; What = 'a hook run is not counted' }
+        @{ File = 'runtime_cheats.cpp'; Old = '        NoteEffect(kGod);'; New = ''; What = 'a God Mode effect on the player is not counted' }
+        @{ File = 'runtime_cheats.cpp'; Old = "    if (player) {`n        NoteEffect(kMovement);`n    }"; New = '    NoteEffect(kMovement);'; What = 'a Movement Speed effect is counted for another character' }
         @{ File = 'sos_cheat_patch.c'; Old = "    if (fnv1a(image + site->method.begin, site->method.end - site->method.begin) != site->method_hash)`n        return fail(why, `"the method holding the site is not the analysed code`");"; New = ''; What = 'patch installed without the method fingerprint' }
         @{ File = 'sos_cheat_patch.c'; Old = 'if (!strcmp(kBuilds[i]->build, build_key)) return kBuilds[i];'; New = 'if (!strcmp(kBuilds[i]->build, build_key)) return kBuilds[0];'; What = 'the 1.00 sites used for 1.01' }
         @{ File = 'sos_cheat_patch.c'; Old = '    if (!memcmp(expected + offset, from, detour->length)) {'; New = '    if (!memcmp(expected + offset, from, detour->length) || 1) {'; What = 'a write that does not check the bytes it replaces' }
@@ -214,7 +249,7 @@ try {
         @{ File = 'sos_gate_pass.h'; Old = '        signal.excluded = signal.excluded || StructuralWord(word, length) ||'; New = '        signal.excluded = signal.excluded || false ||'; What = 'walls and floors are not excluded' }
     )
     # Every cheat source is copied, so a header the others include by a quoted path is the mutated one too.
-    $cheatSources = @('sos_cheats.h', 'sos_gate_pass.h', 'sos_cheat_menu.h', 'sos_menu_input.h', 'sos_cheat_patch.h', 'sos_cheat_patch.c', 'sos_cheat_sites.h', 'runtime_cheats.h', 'runtime_cheats.cpp')
+    $cheatSources = @('sos_cheats.h', 'sos_gate_pass.h', 'sos_cheat_menu.h', 'sos_menu_input.h', 'sos_cheat_patch.h', 'sos_cheat_patch.c', 'sos_cheat_sites.h', 'runtime_cheats.h', 'runtime_cheats_abi.h', 'runtime_cheats.cpp')
     if ($env:SOS_TEST_NO_MUTATIONS -eq '1') { $mutations = @() }
     $index = 0
     $detected = 0
@@ -230,7 +265,7 @@ try {
         $sources['patch'] = Join-Path $workspace 'sos_cheat_patch.c'
         $exe = Join-Path $folder 'cheats_tests.exe'
         $compile = {
-            $ok = Build-Test $folder @($workspace) $sources
+            $ok = Build-Test $folder @($workspace) $sources $build $m.File
             $global:LASTEXITCODE = if ($ok) { 0 } else { 1 }
         }
         $mutantSandbox = Join-Path $folder 'sos_cheats_data'

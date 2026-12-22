@@ -77,7 +77,11 @@ int sos_prompt_menu_verify(const uint8_t *image, uint64_t size, const char *buil
 int sos_prompt_menu_install(uint8_t *image, uint64_t size, const char *build_key, int index, uint8_t *stub, size_t stub_capacity,
                             char *message, size_t message_size);
 
+#if defined(__x86_64__) || defined(_M_X64)
 #define SOS_PROMPT_DIALOG_SYSV __attribute__((sysv_abi))
+#else
+#define SOS_PROMPT_DIALOG_SYSV
+#endif
 
 /* The game functions and method info slots the handler uses. */
 typedef struct {

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -34,6 +35,7 @@
 #include "updater/update_paths.h"
 #include "updater/update_platform.h"
 #include "update_config.h"
+#include "update_test_folder.h"
 #include "update_test_server.h"
 
 using namespace trg::update;
@@ -54,19 +56,9 @@ int g_checks = 0;
 
 using namespace update_test;
 
-class TempDir {
+class TempDir : public TestFolder {
  public:
-  TempDir() {
-    const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-    path = std::filesystem::temp_directory_path() / ("sos-update-network-tests-" + std::to_string(now));
-    std::error_code ec;
-    std::filesystem::create_directories(path, ec);
-  }
-  ~TempDir() {
-    std::error_code ec;
-    std::filesystem::remove_all(path, ec);
-  }
-  std::filesystem::path path;
+  TempDir() : TestFolder("sos-update-network-tests-") {}
 };
 
 std::string MakeZip(const std::string& name, const std::string& content) {
@@ -168,17 +160,21 @@ UpdateSnapshot RetryAndSettle(UpdateController& controller) {
   return Settle(controller);
 }
 
-int Workspaces() {
-  int count = 0;
-  const std::string prefix = "trg-update-" + std::to_string(CurrentProcessId()) + "-";
+std::vector<std::filesystem::path> WorkspacePaths() {
+  std::vector<std::filesystem::path> found;
+  const std::string prefix = std::string(kWorkspacePrefix) + std::to_string(CurrentProcessId()) + "-";
   std::error_code ec;
   for (std::filesystem::directory_iterator it(std::filesystem::temp_directory_path(), ec), end; !ec && it != end;
        it.increment(ec)) {
     if (Utf8Path(it->path().filename()).rfind(prefix, 0) == 0) {
-      ++count;
+      found.push_back(it->path());
     }
   }
-  return count;
+  return found;
+}
+
+int Workspaces() {
+  return int(WorkspacePaths().size());
 }
 
 void ExpectFailedWithRetry(const UpdateSnapshot& snapshot) {
@@ -468,24 +464,24 @@ void TestProductionConfig() {
   const std::optional<SemanticVersion> current = ParseVersion(SOS_PORT_VERSION);
   CHECK(current && current->stable());
 
-  const SemanticVersion next = *ParseVersion("0.3.0");
+  const SemanticVersion next = *ParseVersion("0.4.0");
 #ifdef _WIN32
   CHECK(config.package_kind == UpdatePackageKind::kZip);
-  CHECK(config.asset_name(next) == "SonsOfSpartaPC-v0.3.0-windows-x64.zip");
-  CHECK(config.checksum_asset_name(next) == "SonsOfSpartaPC-v0.3.0-windows-x64.zip.sha256");
+  CHECK(config.asset_name(next) == "SonsOfSpartaPC-v0.4.0-windows-x64.zip");
+  CHECK(config.checksum_asset_name(next) == "SonsOfSpartaPC-v0.4.0-windows-x64.zip.sha256");
   CHECK(config.restart_executable.filename() == "sons_of_sparta.exe");
 #else
   CHECK(config.package_kind == UpdatePackageKind::kAppImage);
-  CHECK(config.asset_name(next) == "SonsOfSpartaPC-v0.3.0-x86_64.AppImage");
-  CHECK(config.checksum_asset_name(next) == "SonsOfSpartaPC-v0.3.0-x86_64.AppImage.sha256");
+  CHECK(config.asset_name(next) == "SonsOfSpartaPC-v0.4.0-x86_64.AppImage");
+  CHECK(config.checksum_asset_name(next) == "SonsOfSpartaPC-v0.4.0-x86_64.AppImage.sha256");
 #endif
-  const std::string asset = "https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v0.3.0/" + config.asset_name(next);
+  const std::string asset = "https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v0.4.0/" + config.asset_name(next);
   CHECK(UrlAllowed(asset, config.allowed_hosts, config.download_url_prefix));
   CHECK(UrlHostAllowed("https://release-assets.githubusercontent.com/github-production-release-asset/1/2",
                        config.allowed_hosts));
-  CHECK(!UrlAllowed("https://github.com/saulob/other-project/releases/download/v0.3.0/" + config.asset_name(next),
+  CHECK(!UrlAllowed("https://github.com/saulob/other-project/releases/download/v0.4.0/" + config.asset_name(next),
                     config.allowed_hosts, config.download_url_prefix));
-  CHECK(!UrlAllowed("http://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v0.3.0/" + config.asset_name(next),
+  CHECK(!UrlAllowed("http://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v0.4.0/" + config.asset_name(next),
                     config.allowed_hosts, config.download_url_prefix));
   CHECK(!UrlHostAllowed("https://github.com.example.com/saulob/god-of-war-sons-of-sparta-pc", config.allowed_hosts));
   CHECK(!UrlHostAllowed("https://user@github.com/saulob/god-of-war-sons-of-sparta-pc", config.allowed_hosts));
@@ -558,7 +554,7 @@ void TestAppImageReplacementAndRelaunch() {
 
   const int running = open(installed.c_str(), O_RDONLY);
   CHECK(running >= 0);
-  const std::filesystem::path update = downloads / "SonsOfSpartaPC-v0.3.0-x86_64.AppImage";
+  const std::filesystem::path update = downloads / "SonsOfSpartaPC-v0.4.0-x86_64.AppImage";
   WriteExecutable(update, "#!/bin/sh\nprintf '%s %s\\n' \"$0\" \"$1\" > \"$(dirname \"$0\")/started.txt\"\n");
   std::string error;
   CHECK(ApplyAppImageUpdate(update, found, {"--launcher"}, error));
@@ -805,16 +801,25 @@ void MakeAgedDirectory(const std::filesystem::path& path, std::chrono::hours age
   std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now() - age, ec);
 }
 
+void MakeAgedWorkspace(const std::filesystem::path& path, std::chrono::hours age) {
+  std::error_code ec;
+  std::filesystem::create_directories(path, ec);
+  CHECK(MarkUpdateWorkspace(path));
+  MakeAgedDirectory(path, age);
+}
+
 void TestStartupNeverWaitsForExternalWork() {
   std::printf("starting the updater never waits for the network or the temporary folder\n");
   Fixture fixture;
   const std::filesystem::path swept = fixture.temp.path / "swept";
+  const std::string prefix(kWorkspacePrefix);
+  MakeAgedWorkspace(swept / (prefix + "old"), std::chrono::hours(48));
+  MakeAgedWorkspace(swept / (prefix + "fresh"), std::chrono::hours(1));
   MakeAgedDirectory(swept / "trg-update-old", std::chrono::hours(48));
-  MakeAgedDirectory(swept / "trg-update-fresh", std::chrono::hours(1));
   MakeAgedDirectory(swept / "other-old", std::chrono::hours(48));
+  const ScopedTemporaryFolder scope(swept);
   UpdateConfig config = fixture.Config();
   config.receive_timeout_ms = 30000;
-  config.stale_workspace_root = swept;
   fixture.server.Script("/release", {Delayed(Body(fixture.ReleaseJson(true)), 20000)});
 
   const auto begin = std::chrono::steady_clock::now();
@@ -829,7 +834,7 @@ void TestStartupNeverWaitsForExternalWork() {
     CHECK(Settle(controller).failure == UpdateFailure::kCancelled);
     CHECK(std::chrono::steady_clock::now() - closing < std::chrono::seconds(3));
   }
-  CHECK(std::filesystem::exists(swept / "trg-update-old"));
+  CHECK(std::filesystem::exists(swept / (prefix + "old")));
 
   Fixture ready;
   config.releases_url = ready.server.Url("/release");
@@ -837,9 +842,59 @@ void TestStartupNeverWaitsForExternalWork() {
   ready.ServeRelease(true);
   UpdateController controller(config);
   CHECK(CheckAndSettle(controller).state == UpdateState::kAvailable);
-  CHECK(!std::filesystem::exists(swept / "trg-update-old"));
-  CHECK(std::filesystem::exists(swept / "trg-update-fresh"));
+  CHECK(!std::filesystem::exists(swept / (prefix + "old")));
+  CHECK(std::filesystem::exists(swept / (prefix + "fresh")));
+  CHECK(std::filesystem::exists(swept / "trg-update-old"));
   CHECK(std::filesystem::exists(swept / "other-old"));
+}
+
+// Closing the launcher, a failed start of the installation and a briefly held file all end with the workspace removed.
+void TestWorkspaceEnds() {
+  std::printf("the workspace ends with the update\n");
+  Fixture fixture;
+  WriteInstall(fixture.temp.path / "install");
+  fixture.ServeRelease(true);
+  fixture.server.Script("/package", {Body(fixture.package)});
+  const auto prepare = [](UpdateController& controller) {
+    CHECK(CheckAndSettle(controller).state == UpdateState::kAvailable);
+    CHECK(DownloadAndSettle(controller).state == UpdateState::kReadyToRestart);
+    const std::vector<std::filesystem::path> found = WorkspacePaths();
+    CHECK(found.size() == 1);
+    return found.empty() ? std::filesystem::path() : found.front();
+  };
+  {
+    UpdateController closed(fixture.Config());
+    prepare(closed);
+  }
+  CHECK(Workspaces() == 0);
+  {
+    UpdateController failed(fixture.Config());
+    const std::filesystem::path workspace = prepare(failed);
+    if (!workspace.empty()) {
+      // The job file cannot replace a folder, so the helper is never started.
+      std::filesystem::create_directories(workspace / "job.txt" / "blocked");
+      CHECK(!failed.BeginInstall());
+      CHECK(failed.snapshot().state == UpdateState::kFailed && failed.snapshot().retry_available);
+      CHECK(Workspaces() == 1);
+    }
+  }
+  CHECK(Workspaces() == 0);
+#ifdef _WIN32
+  std::ifstream reader;
+  std::thread release;
+  {
+    UpdateController held(fixture.Config());
+    const std::filesystem::path workspace = prepare(held);
+    reader.open(workspace / PathFromUtf8(kWorkspaceOwnerName), std::ios::binary);
+    CHECK(reader.is_open());
+    release = std::thread([&reader] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      reader.close();
+    });
+  }
+  release.join();
+  CHECK(Workspaces() == 0);
+#endif
 }
 
 void TestInstalledPackageUntouched() {
@@ -955,13 +1010,14 @@ void TestSelfUpdateSelection() {
   snapshot = check(ReleaseWith(server, "v1.4.0-rc1", false, false, {good}));
   CHECK(snapshot.state == UpdateState::kNoUpdate);
 
+  const std::string extension = good.substr(good.rfind('.'));
   const std::vector<std::string> wrong = {
       good + ".sig",
       "Other" + good,
       ReplaceFirst(good, "SonsOfSpartaPC", "SonsOfSparta"),
       ReplaceFirst(ReplaceFirst(good, "x64", "arm64"), "x86_64", "aarch64"),
-      ReplaceFirst(ReplaceFirst(good, "windows", "linux"), "zip", "tar.gz"),
-      ReplaceFirst(good, ".zip", "-debug.zip"),
+      ReplaceFirst(good, extension, ".tar.gz"),
+      ReplaceFirst(good, extension, "-debug" + extension),
       ReplaceFirst(good, "v1.3.0", "v1.3.1"),
       name_for("1.2.3"),
       checksum_for("1.3.0"),
@@ -969,6 +1025,7 @@ void TestSelfUpdateSelection() {
       good + " ",
   };
   for (const std::string& name : wrong) {
+    CHECK(name != good);
     snapshot = check(ReleaseWith(server, "v1.3.0", false, false, {name}));
     CHECK(!available(snapshot) && snapshot.state == UpdateState::kFailed);
   }
@@ -1014,23 +1071,25 @@ void TestTransportTimeouts() {
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  TestReleaseCheckFailures();
-  TestChecksumFailures();
-  TestPackageFailures();
-  TestRedirects();
-  TestAddressPolicyInController();
-  TestNoReleasePublished();
-  TestProductionConfig();
+  RunScenario("failed checks", TestReleaseCheckFailures);
+  RunScenario("failed checksums", TestChecksumFailures);
+  RunScenario("failed packages", TestPackageFailures);
+  RunScenario("redirects", TestRedirects);
+  RunScenario("address policy", TestAddressPolicyInController);
+  RunScenario("no release", TestNoReleasePublished);
+  RunScenario("production configuration", TestProductionConfig);
 #ifndef _WIN32
-  TestAppImageReplacementAndRelaunch();
+  RunScenario("AppImage replacement", TestAppImageReplacementAndRelaunch);
 #endif
-  TestAutomaticRetries();
-  TestFailureCategories();
-  TestCancelledUpdate();
-  TestStartupNeverWaitsForExternalWork();
-  TestInstalledPackageUntouched();
-  TestSelfUpdateSelection();
-  TestTransportTimeouts();
+  RunScenario("automatic retries", TestAutomaticRetries);
+  RunScenario("failure categories", TestFailureCategories);
+  RunScenario("cancelled update", TestCancelledUpdate);
+  RunScenario("startup", TestStartupNeverWaitsForExternalWork);
+  RunScenario("installed package", TestInstalledPackageUntouched);
+  RunScenario("end of the workspace", TestWorkspaceEnds);
+  RunScenario("self update selection", TestSelfUpdateSelection);
+  RunScenario("transport timeouts", TestTransportTimeouts);
+  g_failures += FolderFailures();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

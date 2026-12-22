@@ -2,6 +2,7 @@
  * and the account checks passing. Bound only with online play on. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "sos_guest_call.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -102,7 +103,8 @@ static ABI int32_t np_check_callback(void) {
     pthread_mutex_unlock(&lock);
     for (int i=0;i<count;++i) {
         printf("Online: NP signed in as %.16s (user %d)\n",(const char *)id,LOCAL_USER);
-        due[i].callback(LOCAL_USER,NP_STATE_SIGNED_IN,id,due[i].arg);
+        SOS_GUEST_CALL_INTS(due[i].callback,(uint64_t)LOCAL_USER,(uint64_t)NP_STATE_SIGNED_IN,SOS_GUEST_ARG(id),
+                            SOS_GUEST_ARG(due[i].arg));
         signed_in=1;
     }
     if (pump) pump();

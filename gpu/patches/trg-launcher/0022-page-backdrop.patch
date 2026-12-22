@@ -1,0 +1,29 @@
+diff --git a/include/trg/launcher.h b/include/trg/launcher.h
+index c78bb52..d095b29 100644
+--- a/include/trg/launcher.h
++++ b/include/trg/launcher.h
+@@ -144,6 +144,8 @@ struct Page {
+   std::function<int()> badge;             // a count in the sidebar instead of the dot; 0 hides it
+   // White image of that many pixels square for the sidebar to tint; none hides the icon.
+   std::function<ImTextureID(int pixels)> icon = nullptr;
++  // Drawn over the page's panel (min to max, whole pixels), under its title and widgets; scale is the UI scale.
++  std::function<void(ImDrawList* draw, ImVec2 min, ImVec2 max, float scale)> backdrop = nullptr;
+ };
+ 
+ struct Option {
+diff --git a/src/launcher.cpp b/src/launcher.cpp
+index c478f9c..86b58cb 100644
+--- a/src/launcher.cpp
++++ b/src/launcher.cpp
+@@ -1315,6 +1315,11 @@ void Launcher::DrawContent(ImVec2 size) {
+   }
+   const int current_page = navigation_.current();
+   const Page& page = config_.pages[size_t(current_page)];
++  if (page.backdrop) {
++    const ImVec2 min = ImGui::GetWindowPos();
++    page.backdrop(ImGui::GetWindowDrawList(), ImVec2(std::floor(min.x), std::floor(min.y)),
++                  ImVec2(std::floor(min.x) + std::floor(size.x), std::floor(min.y) + std::floor(size.y)), s_);
++  }
+   const float pad = layout::kContentPadding * s_;
+   const float title_y = layout::kContentTop * s_;
+   ImGui::SetCursorPos(ImVec2(pad, title_y));

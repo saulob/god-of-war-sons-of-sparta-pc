@@ -8,6 +8,8 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
 $temp = New-SosTestDirectory 'runtime_log'
+$started = New-Object System.Collections.Generic.List[Diagnostics.Process]
+try {
 $source = Join-Path $temp 'test.c'
 $logs = Join-Path $temp 'logs'
 @'
@@ -88,17 +90,17 @@ $processes = @(1, 2 | ForEach-Object {
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $process = [Diagnostics.Process]::Start($info)
+    $started.Add($process)
     @{ Process = $process; Stdout = $process.StandardOutput.ReadToEndAsync(); Stderr = $process.StandardError.ReadToEndAsync() }
 })
 $result = 0
 foreach ($run in $processes) {
     $process = $run.Process
-    $process.WaitForExit()
+    if (-not $process.WaitForExit(60000)) { throw "runtime log process $($process.Id) did not end in 60 s" }
     if ($process.ExitCode -ne 0) {
         Write-Host "FAIL: runtime log process $($process.Id) exited $($process.ExitCode): $($run.Stderr.Result)"
         $result = 1
     }
-    $process.Dispose()
 }
 $names = @(Get-ChildItem -LiteralPath $logs -File -Filter '*.log' | Sort-Object Name | Select-Object -ExpandProperty Name)
 if (($names -join ',') -ne 'sons_of_sparta_100.log,sons_of_sparta_101.log' -or [IO.File]::ReadAllText($dump) -ne 'existing dump') {
@@ -106,5 +108,14 @@ if (($names -join ',') -ne 'sons_of_sparta_100.log,sons_of_sparta_101.log' -or [
     $result = 1
 }
 if ($result -eq 0) { Write-Host 'runtime log concurrency: two sessions kept 2400 intact lines each and reserved distinct names' }
-Remove-SosTestDirectory $temp -AllowSubdirectories
+} finally {
+    foreach ($process in $started) {
+        if (-not $process.HasExited) {
+            try { $process.Kill() } catch { $null = $_ }
+            $null = $process.WaitForExit(10000)
+        }
+        $process.Dispose()
+    }
+    Remove-SosTestDirectory $temp -AllowSubdirectories
+}
 exit $result

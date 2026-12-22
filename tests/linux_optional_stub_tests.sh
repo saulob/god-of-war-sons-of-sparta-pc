@@ -59,19 +59,31 @@ run_main() { env -i PATH="$PATH" LD_LIBRARY_PATH="$1" "$work/main" 2>&1; }
 check "the stand-in builder accepts the linked library" bash "$root/tools/linux-optional-stubs.sh" "$stubs" "$work/libuser.so.1"
 check "one stand-in per VA-API library" test -f "$stubs/libva/libva.so.2" -a -f "$stubs/libva-drm/libva-drm.so.2"
 check "a stand-in has no dependency of its own" not bash -c "readelf -d '$stubs/libva/libva.so.2' | grep -q '(NEEDED)'"
+refusal=$(bash "$root/tools/linux-optional-stubs.sh" "$stubs" "$work/libuser.so.1" 2>&1)
 check "the builder refuses an existing folder" not bash "$root/tools/linux-optional-stubs.sh" "$stubs" "$work/libuser.so.1"
+check "the refusal says why" bash -c "[[ '$refusal' == *'OUTDIR must be a new absolute folder'* ]]"
 check "the builder refuses a library without VA-API" not bash "$root/tools/linux-optional-stubs.sh" "$temp/none" "$real/libva.so.2"
 
-# Neither the real libraries nor the stand-ins: the loader refuses, which is what the stand-ins prevent.
+# AppRun's own detection and stand-in logic, run as written.
+sed -n '/^find_library() {/,/^}/p;/^host_has_soname() {/,/^}/p' "$root/packaging/linux/AppRun" >"$work/detect.sh"
+sed -n '/^for soname in libva.so.2 libva-drm.so.2; do/,/^done/p' "$root/packaging/linux/AppRun" >"$work/standins.sh"
+check "AppRun defines the detection functions" grep -q host_has_soname "$work/detect.sh"
+check "AppRun has the stand-in loop" grep -q 'usr/lib/optional' "$work/standins.sh"
+detect() { bash -c ". '$work/detect.sh'; LD_LIBRARY_PATH='$1'; host_has_soname '$2'"; }
+
+# The real libraries hidden, the loader decides which host this is: with its own libva it loads (not run: the real library gets
+# a call it was not written for), without one it refuses, which is what the stand-ins prevent.
 mv "$real" "$temp/real_hidden"
-text=$(run_main "")
-if [[ $text == *'cannot open shared object'* ]]; then
-    echo "  [ok  ] without libva and without the stand-ins the library cannot load"
-elif ldconfig -p 2>/dev/null | grep -q 'libva\.so\.2 '; then
-    echo "  [skip] this host has its own libva.so.2, so the missing-library control cannot run"
+resolved=$(env -i PATH="$PATH" LD_LIBRARY_PATH="" ldd "$work/main" 2>&1)
+for soname in libva.so.2 libva-drm.so.2; do
+    if [[ $resolved == *"$soname => /"* ]]; then loader=yes; else loader=no; fi
+    if detect "" "$soname"; then apprun=yes; else apprun=no; fi
+    check "AppRun and the loader agree on this host's $soname ($loader)" test "$loader" = "$apprun"
+done
+if [[ $resolved != *"libva.so.2 => /"* && $resolved != *"libva-drm.so.2 => /"* ]]; then
+    check "without libva and without the stand-ins the library cannot load" bash -c "[[ '$(run_main "")' == *'cannot open shared object'* ]]"
 else
-    echo "  [FAIL] without libva and without the stand-ins the library loaded"
-    failures=$((failures + 1))
+    check "with this host's own libva the loader resolves the library without the stand-ins" bash -c "[[ '$resolved' != *'libva.so.2 => not found'* && '$resolved' != *'libva-drm.so.2 => not found'* ]]"
 fi
 text=$(run_main "$stubs/libva:$stubs/libva-drm")
 check "with the stand-ins it loads and VA-API reports no display" bash -c "[[ '$text' == 'open=0 text='* ]]"
@@ -80,12 +92,30 @@ text=$(run_main "$temp/real_hidden:$stubs/libva:$stubs/libva-drm")
 check "a real libva earlier in the path wins over the stand-ins" bash -c "[[ '$text' == 'open=1 text=real ok' ]]"
 mv "$temp/real_hidden" "$real"
 
-# AppRun's own detection, run as written.
-sed -n '/^find_library() {/,/^}/p;/^host_has_soname() {/,/^}/p' "$root/packaging/linux/AppRun" >"$work/detect.sh"
-check "AppRun defines the detection functions" grep -q host_has_soname "$work/detect.sh"
-detect() { bash -c ". '$work/detect.sh'; LD_LIBRARY_PATH='$1'; host_has_soname '$2'"; }
 check "AppRun finds a library on LD_LIBRARY_PATH" detect "$real" libva.so.2
 check "AppRun reports a missing library" not detect "$temp/empty" libsos-no-such-library.so.9
+
+# A simulated host, the same on every machine: a library name no host has, and an ldconfig that lists it or does not.
+fake=libsos-fake-optional.so.7
+mkdir -p "$work/fakebin" "$work/app/usr/lib/optional/${fake%.so.*}"
+printf '#!/bin/sh\n[ "$1" = "-p" ] || exit 1\ncat "$FAKE_LDCONFIG_LISTING"\n' >"$work/fakebin/ldconfig"
+chmod +x "$work/fakebin/ldconfig"
+printf '\t%s (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/%s\n' "$fake" "$fake" >"$work/listing_present"
+printf '\tlibother.so.1 (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/libother.so.1\n\t%s (libc6) => /usr/lib/i386-linux-gnu/%s\n' "$fake" "$fake" >"$work/listing_absent"
+sed "s/^for soname in libva.so.2 libva-drm.so.2; do/for soname in $fake; do/" "$work/standins.sh" >"$work/standins_fake.sh"
+check "the simulated host loop names only the simulated library" grep -q "for soname in $fake" "$work/standins_fake.sh"
+simulate() { # listing -> LD_LIBRARY_PATH after the loop, stderr included
+    bash -c ". '$work/detect.sh'; . '$work/standins_fake.sh'; printf 'path=%s\n' \"\${LD_LIBRARY_PATH:-}\"" _ 2>&1
+}
+text=$(here="$work/app" PATH="$work/fakebin:$PATH" FAKE_LDCONFIG_LISTING="$work/listing_present" LD_LIBRARY_PATH="" simulate)
+check "a host that lists the library gets no stand-in folder" bash -c "[[ '$text' == 'path=' ]]"
+text=$(here="$work/app" PATH="$work/fakebin:$PATH" FAKE_LDCONFIG_LISTING="$work/listing_absent" LD_LIBRARY_PATH="" simulate)
+check "a host that lacks the library gets its stand-in folder and a notice" bash -c "[[ '$text' == *'$fake (VA-API) not found'* && '$text' == *'path=$work/app/usr/lib/optional/${fake%.so.*}' ]]"
+text=$(here="$work/app" PATH="$work/fakebin:$PATH" FAKE_LDCONFIG_LISTING="$work/listing_absent" LD_LIBRARY_PATH="/opt/own" simulate)
+check "the stand-in folder is appended after the user's own path" bash -c "[[ '$text' == *'path=/opt/own:$work/app/usr/lib/optional/${fake%.so.*}' ]]"
+cp "$real/libva.so.2" "$real/$fake"
+text=$(here="$work/app" PATH="$work/fakebin:$PATH" FAKE_LDCONFIG_LISTING="$work/listing_absent" LD_LIBRARY_PATH="$real" simulate)
+check "the same library found in a folder of LD_LIBRARY_PATH gets no stand-in" bash -c "[[ '$text' == 'path=$real' ]]"
 check "AppRun appends the stand-in folders for the missing libraries only" grep -q 'usr/lib/optional/${soname%.so.\*}' "$root/packaging/linux/AppRun"
 
 if ((failures)); then echo "optional-stubs: $failures check(s) failed"; exit 1; fi

@@ -8,6 +8,7 @@
 
 #include "pit_telemetry.h"
 #include "runtime_online.h"
+#include "sos_guest_call.h"
 #include "sos_pit_stats_sites.h"
 
 namespace {
@@ -249,7 +250,7 @@ int sos_pit_stats_install(uint8_t* image, uint64_t size, const char* build_key, 
         if (message && message_size) std::snprintf(message, message_size, "%s", text);
         return hooks;
     };
-    if (!__builtin_cpu_supports("avx")) return report("AVX is required for the Pit statistics hooks");
+    if (!sos_guest_avx()) return report("AVX is required for the Pit statistics hooks");
     const SosPitStatsBuild* build = nullptr;
     for (const auto* candidate : kPitStatsBuilds) {
         if (build_key && std::strcmp(build_key, candidate->build) == 0) build = candidate;
