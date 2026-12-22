@@ -17,6 +17,7 @@
 #include "prompt_dialog.h"
 #include "sos_exit_game.h"
 #include "sos_skip_intro.h"
+#include "startup_overlay.h"
 
 namespace fs = std::filesystem;
 
@@ -34,6 +35,7 @@ void Check(bool ok, const std::string& name) {
 }
 
 constexpr const char* kBuilds[] = {"CUSA57767-1.00", "CUSA57767-1.01"};
+const char* g_loading_build = nullptr;
 
 struct FakeObj {
     std::vector<uint8_t> bytes = std::vector<uint8_t>(0x100, 0);
@@ -213,6 +215,18 @@ void TestTranslations() {
           "original key 9203 fallback resolves localized strings");
 }
 
+void TestLoadingEndsAtTheTitleMenu(const std::string& build, void* quit) {
+    sos_startup_overlay_begin(0);
+    sos_startup_overlay_follow_title();
+    sos_exit_game_set_title_handler(sos_startup_overlay_title_menu);
+    sos_startup_overlay_scene();
+    Check(sos_startup_overlay_visible() != 0, build + ": the indicator shows while the main menu loads");
+    Check(sos_exit_game_on_toggle(quit) == 1 && sos_startup_overlay_state() == SOS_OVERLAY_READY,
+          build + ": the title menu of this build ends the load");
+    sos_startup_overlay_presented(1, 1);
+    Check(!sos_startup_overlay_visible() && !sos_startup_overlay_loading(), build + ": nothing after the title frame");
+}
+
 void TestHeadlessRuntime() {
     FakeWorld world;
     world.allocated.reserve(128);
@@ -259,9 +273,13 @@ void TestHeadlessRuntime() {
     locInstance.SetInt(0x40, 0);
     uintptr_t locSlot = reinterpret_cast<uintptr_t>(locClass.ptr());
 
-    SosExitGameSite site = *sos_exit_game_site("CUSA57767-1.00");
+    SosExitGameSite site = *sos_exit_game_site(g_loading_build ? g_loading_build : "CUSA57767-1.00");
     SosExitGameBindings bindings{FakeGetGameObject, FakeGetTransform, FakeGetParent, FakeGetName, FakeAllocString, &locSlot};
     sos_exit_game_arm_with(&site, &bindings, FakeHostExit);
+    if (g_loading_build) {
+        TestLoadingEndsAtTheTitleMenu(g_loading_build, nodes["QuitButton"].comp.ptr());
+        return;
+    }
     static int titles = 0;
     sos_exit_game_set_title_handler([] { ++titles; });
 
@@ -505,7 +523,16 @@ void TestRealBootImage(const char* buildKey) {
 
 }  // namespace
 
-int main() {
+extern "C" void sos_startup_milestone(const char*, ...) {}
+extern "C" void sos_startup_event(const char*, ...) {}
+
+int main(int argc, char** argv) {
+    if (argc == 3 && !std::strcmp(argv[1], "--loading")) {
+        g_loading_build = argv[2];
+        TestHeadlessRuntime();
+        std::printf("Loading indicator ends at the title menu of %s: %d failures\n", argv[2], g_failures);
+        return g_failures ? 1 : 0;
+    }
     TestTables();
     TestTranslations();
     TestHeadlessRuntime();

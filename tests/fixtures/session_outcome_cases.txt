@@ -130,6 +130,17 @@ Overlay compatibility: original game process
 Startup: first present +9000 ms (process +9100 ms)
 Runtime: first present
 Session: normal exit
+=== closed while a slow start still showed no picture (SOS-L2MHVS)
+expect: normal_exit
+detail: last stage: process exit; closed while the game was still loading
+Stage event: Runtime handoff: the game starts in this process +5200 ms
+Runtime: first present
+Stage: game running started +60825 ms (after guest entry, 700 ms)
+Startup: first FMOD bank load +70261 ms (process +116261 ms)
+Stage event: closed while the game was still loading (Loading game...) +121226 ms
+Stage: runtime window closed started +121226 ms (after game running, 60401 ms)
+Session: normal exit
+Stage: process exit started +121227 ms (after runtime window closed, 1 ms)
 === Steam "Exit game" during play (SDL quit)
 expect: normal_exit
 Startup: game-only child process

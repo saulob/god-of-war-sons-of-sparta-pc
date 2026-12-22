@@ -26,7 +26,7 @@ This release adds an **experimental Android (ARM64) package**. The rest of the l
 - **Trophy system and notifications**: the game's own trophy unlocks now reach the local trophy engine, and an in-game notification (icon, name, grade, chime) can be tuned on the launcher's Trophies page. Trophy rankings are part of the Leaderboards
 - **Community**: friend codes, friend requests, invitations and an optional lobby listing, all private by default
 - **RecompLauncher**: the port can be installed and updated from [RecompLauncher](https://recomplauncher.com) with a headless setup. See [Installing](#installing)
-- **Launcher and quality of life**: asynchronous graphics card detection and a lighter startup, an animated loading overlay while Skip Intro is on, and configurable keyboard and controller shortcuts for the online menu
+- **Launcher and quality of life**: asynchronous graphics card detection and a lighter startup, an animated loading overlay, and configurable keyboard and controller shortcuts for the online menu
 - **Graphics and compatibility**: changes for legacy Intel Gen9 GPUs (depth/stencil handling, vertex formats, interpolation, cache isolation) that are **not yet confirmed on real Intel hardware**, and a new `SOS_EMULATE_GPU=intel-gen9` profile for testing them. See [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md)
 - **Fixes**: Infinite Magic covers the event and per-second mana paths and Cutscene Fast Forward no longer keeps a stale timeline (both candidate fixes, awaiting confirmation), and the runtime's red-zone protection covers bounded jump-table functions (the Temple of Nike crash, awaiting confirmation in its original scenario)
 - **Diagnostics**: frame-stall and GPU queue-wait reports for the map photo and Eikon capture freezes, whose root cause is **not yet proven**
@@ -45,7 +45,8 @@ This release adds an **experimental Android (ARM64) package**. The rest of the l
 - **The Pit of Agonies from the beginning**: the game's own challenge mode, reachable without finishing the story first. See [The Pit of Agonies](#the-pit-of-agonies)
 - **Local two-player co-op in The Pit**: the original local co-op, with Kratos and Deimos on the same PC. The story campaign stays single-player
 - **Unlock The Pit Early** and **Unlock Hermes Mode**: two independent launcher options, off by default, that open The Pit and the game's own Hermes Mode from the start. Your campaign save is never modified. See [Hermes Mode](#hermes-mode)
-- **Skip Intro**: skips the startup logos and video and continues to the title screen, with an animated loading overlay while the game starts
+- **Skip Intro**: skips the startup logos and video and continues to the title screen
+- **Loading overlay**: an animated indicator, in the launcher's language, while the game loads behind a black screen. With Skip Intro off it stays hidden during the intro video
 - **Skip Dialogue** advances one spoken line per confirm press and can briefly speed up supported cinematic timelines. See [Skip Dialogue](#skip-dialogue).
 - **Reveal Full Map** uncovers unexplored areas while keeping the game's real exploration progress. See [Reveal Full Map](#reveal-full-map).
 - **Cheats**: God Mode, Super Armor, Infinite Spartan Spirit, Infinite Magic, Damage Multiplier (up to 10x), Movement Speed, Jump Height and Pass Through Gates, all Off by default, with the item actions Add 1000 Blood Orbs and Add 10 Upgrade Materials. The launcher's **Cheats** page saves the defaults; **F10** (configurable under Controls > Port hotkeys) changes them for the current session only. Cheats are disabled while Online play is On. See [Cheats](#cheats)

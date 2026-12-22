@@ -31,6 +31,7 @@ $mutations = @(
     @{ Name = 'the 90 FPS cadence is changed'; File = $policy; Old = 'std::clamp(hz == 0 ? kUnlimitedVblankHz : hz, kGameHz, kUnlimitedVblankHz)'; New = 'std::clamp(hz == 0 ? kUnlimitedVblankHz : (hz == 90 ? 89 : hz), kGameHz, kUnlimitedVblankHz)' },
     @{ Name = '30 FPS halves a game that already flips every second vblank'; File = $policy; Old = 'return RenderFps(setting) != 30 || flip_rate > 0 || flip_index % 2 == 0;'; New = 'return RenderFps(setting) != 30 || flip_index % 2 == 0;' },
     @{ Name = '60 FPS drops flips'; File = $policy; Old = 'return RenderFps(setting) != 30 ||'; New = 'return RenderFps(setting) == 60 ? (flip_index % 2 == 0) : RenderFps(setting) != 30 ||' },
+    @{ Name = 'the startup overlay freezes while the game loads'; File = $driver; Old = 'DcpOverlay::CapturesInput() || sos_startup_overlay_visible(),'; New = 'DcpOverlay::CapturesInput(),' },
     @{ Name = 'a redraw can win over a real flip'; File = $driver; Old = 'const auto request = receive_request();'; New = 'const auto request = Request{};' },
     @{ Name = 'the Frame rate changes at runtime without resetting the limiter'; File = $menu; Old = 'Apply::Restart, kFrameRates'; New = 'Apply::Live, kFrameRates' },
     @{ Name = 'the limiter reads a wall clock'; File = $thread; Old = 'const auto begin_sleep = std::chrono::steady_clock::now();'; New = 'const auto begin_sleep = std::chrono::system_clock::now();' },

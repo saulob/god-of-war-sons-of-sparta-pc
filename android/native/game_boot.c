@@ -13,6 +13,8 @@
 #include "runtime_performance.h"
 #include "runtime.h"
 #include "runtime_online.h"
+#include "startup_overlay.h"
+#include "startup_phase.h"
 #ifdef SOS_ANDROID_GPU
 #include "dcp_keys.h"
 #include "dcpgpu.h"
@@ -363,6 +365,7 @@ int dcp_game_boot_stopping(void) {
 /* Returns at once: the wait for a save runs on its own thread, never on the caller's (the UI thread). */
 void dcp_game_boot_cancel(void) {
     if (__atomic_exchange_n(&g_cancel_pending, 1, __ATOMIC_ACQ_REL)) return;
+    sos_startup_overlay_closed();
     pthread_t thread;
     pthread_attr_t attr;
     pthread_attr_init(&attr);

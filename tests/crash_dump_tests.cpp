@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "bug_report.h"
+#include "session_outcome.h"
 #include "game_profile.h"
 #include "log_scrubber.h"
 
@@ -720,6 +721,79 @@ void TestDesktopSessionFacts(const fs::path& dir) {
     }
 }
 
+// SOS-L2MHVS: a slow start closed before its first picture; the 0.1.2 report kept only the last 64 KiB of it.
+void TestSlowStartReport(const fs::path& dir) {
+    const fs::path logs = dir / "slow_start";
+    fs::create_directories(logs);
+    const std::time_t now = std::time(nullptr);
+    const auto filler = [](std::string& text, size_t bytes) {
+        for (const size_t end = text.size() + bytes; text.size() < end;)
+            text += "Runtime: mapped direct memory 0000001089A00000, size=16384, prot=0x32\n";
+    };
+    const std::string stall = "Frame stall cause: file access; main thread in 32100 ms: 900 ms of CPU (3%), files 30200 ms (412 reads, 260.0 MiB)";
+    for (const bool android : {false, true}) {
+        const std::string mark = android ? "20:37:42.580 [native] " : "";
+        std::string text = android ? "20:37:42.580 [session] game session sos_android_031.log, build x\n"
+                                   : "Build: God of War: Sons of Sparta (USA) 1.01\nCPU: Example 4-Core Processor\n"
+                                     "GPU: selected Example GPU\n";
+        text += mark + "System: memory total 7.9 GiB, available 1.2 GiB, swap 0.0 GiB\n" + mark + "Startup: GPU ready +4100 ms (process +50100 ms)\n";
+        filler(text, 90 * 1024);
+        text += mark + "Runtime: first present\n" + mark + "Startup: first game frame presented +14825 ms (process +60825 ms)\n" +
+                mark + "Stage: game running started +60825 ms (after guest entry, 700 ms)\n" +
+                mark + "Runtime: first graphics pipeline creation finished: Success (result 0)\n" +
+                mark + "Runtime: first guest draw: recorded, vs 0x1 ps 0x2, 3 vertices, 1 instances\n";
+        filler(text, 90 * 1024);
+        text += mark + stall + "\n" + mark + "Startup: first FMOD bank load +70261 ms (process +116261 ms)\n";
+        filler(text, 200 * 1024);
+        text += mark + "Stage event: closed while the game was still loading (Loading game...) +121226 ms\nSession: normal exit\n";
+        const std::string name = android ? "sos_android_031.log" : "sons_of_sparta_031.log";
+        WriteFile(logs / name, text);
+        for (const GameLog& log : FindGameLogs(logs, {}, 10, now)) {
+            if (log.name != name) continue;
+            const auto package = BuildBugReportPackage("Black screen at the start.", log, SampleFacts(), PrivateFacts{}, false, now);
+            Check(package.has_value(), "a report builds from " + name);
+            if (!package) continue;
+            const std::string& sent = package->Value("log_text");
+            const size_t startup = sent.find("== startup ==\n"), end = sent.find("== end of the log ==\n");
+            Check(sent.size() <= kMostLogBytes && startup < end && end != std::string::npos, "a clipped log has a startup section: " + name);
+            const std::string section = startup < end ? sent.substr(startup, end - startup) : "";
+            const char* const order[] = {"System: memory total 7.9 GiB", "Startup: GPU ready +4100 ms", "Runtime: first present\n",
+                                         "Startup: first game frame presented +14825 ms", "Stage: game running started",
+                                         "Runtime: first graphics pipeline creation finished: Success", "Runtime: first guest draw: recorded",
+                                         "Frame stall cause: file access;", "Startup: first FMOD bank load +70261 ms"};
+            size_t at = 0;
+            for (const char* part : order) {
+                at = section.find(part, at);
+                Check(at != std::string::npos, std::string("the startup section keeps, in order: ") + part);
+                if (at == std::string::npos) at = 0;
+            }
+            Check(!Has(section, "mapped direct memory"), "the startup section holds no filler");
+            Check(Has(sent.substr(end == std::string::npos ? 0 : end), "closed while the game was still loading") &&
+                      Has(sent, "Session: normal exit"),
+                  "the final state follows");
+            Check(android || sos::AnalyzeSessionOutcome(sent).detail.find("closed while the game was still loading") != std::string::npos,
+                  "the outcome of the sent log names the unfinished start");
+        }
+    }
+
+    std::string crowded = "Build: God of War: Sons of Sparta (USA) 1.01\n";
+    for (int i = 0; i < 400; ++i) crowded += "GPU compatibility: " + std::string(100, 'f') + "\n";
+    for (int i = 0; i < 400; ++i) crowded += "Startup: step " + std::to_string(i) + " " + std::string(100, 's') + "\n";
+    filler(crowded, 100 * 1024);
+    for (int i = 0; i < 20; ++i) crowded += "Performance: " + std::string(2000, 'p') + "\n";
+    crowded += "Session: normal exit\n";
+    WriteFile(logs / "sons_of_sparta_032.log", crowded);
+    for (const GameLog& log : FindGameLogs(logs, {}, 10, now)) {
+        if (log.name != "sons_of_sparta_032.log") continue;
+        const auto package = BuildBugReportPackage("Black screen at the start.", log, SampleFacts(), PrivateFacts{}, false, now);
+        const std::string sent = package ? package->Value("log_text") : "";
+        const size_t end = sent.find("\n== end of the log ==\n");
+        Check(sent.size() <= kMostLogBytes && end != std::string::npos && end <= kMostLogBytes * 3 / 8 + 1 &&
+                  Has(sent, "Startup: step 0 ") && !Has(sent, "Startup: step 399 ") && sent.ends_with("Session: normal exit\n"),
+              "crowded sections stay bounded, end on a whole line and leave the end of the log its share");
+    }
+}
+
 void AppendFile(const fs::path& path, const std::string& content) {
     std::ofstream out(path, std::ios::binary | std::ios::app);
     out << content;
@@ -812,6 +886,7 @@ int main() {
     TestCxxExceptionType();
     TestAndroidSessions(temp);
     TestDesktopSessionFacts(temp);
+    TestSlowStartReport(temp);
     TestLogWatch(temp);
     std::error_code ec;
     fs::remove_all(temp, ec);

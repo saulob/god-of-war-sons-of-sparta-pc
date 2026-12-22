@@ -160,7 +160,7 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
     // A closing record counts for the game only when it comes after the handoff: "Launcher: closed, starting the game"
     // is in every in-process start. Logs with no Stage/Session line come from before 0.1.1, which wrote no closing
     // record at all, so their silence proves nothing.
-    bool game_quit = false, modern = false;
+    bool game_quit = false, modern = false, closed_loading = false;
     std::string blocked;  // the last PLAY refusal not followed by a start
     std::string last_stage, watchdog_stage, signal_line, driver_module;
     std::string trace;  // the GPU trace summary of a device loss or GPU assertion, without its prefix
@@ -208,6 +208,7 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
         if (line == "Runtime: first present" || line.starts_with("Stage: game running started")) first_present = true;
         if (line.starts_with("Runtime: first flip taken") || line.starts_with("Runtime: first flip prepared")) first_flip = true;
         if (line.starts_with("Session: normal exit")) normal_exit = true;
+        if (line.starts_with("Stage event: closed while the game was still loading")) closed_loading = true;
         if (line.starts_with("Session: ended by signal")) {
             ended_by_signal = true;
             signal_line = std::string(line);
@@ -287,7 +288,7 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
         return with("play_blocked", joined(where, "PLAY did not start the game"));
     }
     const bool game_closed = normal_exit || game_quit || ended_by_signal;
-    if (normal_exit) return with("normal_exit", where);
+    if (normal_exit) return with("normal_exit", joined(where, closed_loading ? "closed while the game was still loading" : ""));
     if (!first_present) {
         if (watchdog || !game_closed) {
             return with(first_flip ? "black_screen" : "startup_hang",

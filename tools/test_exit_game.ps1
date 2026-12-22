@@ -21,6 +21,7 @@ function Build-Objects([string]$Folder, [hashtable]$Replace) {
     $objects = @()
     foreach ($unit in @(
             @{ Source = (Join-Path $src 'sos_exit_game.c') },
+            @{ Source = (Join-Path $src 'startup_overlay.c') },
             @{ Source = (Join-Path $src 'sos_skip_intro.c') },
             @{ Source = (Join-Path $launcher 'controller_prompts.c') },
             @{ Source = (Join-Path $launcher 'prompt_dialog.c') })) {
@@ -48,6 +49,10 @@ try {
     Build-Test $temp $baseObjects $exe
     & $exe
     if ($LASTEXITCODE -ne 0) { $result = 1 }
+    foreach ($build in 'CUSA57767-1.00', 'CUSA57767-1.01') {
+        & $exe --loading $build
+        if ($LASTEXITCODE -ne 0) { $result = 1 }
+    }
 
     $python = Get-Python
     if ($python) {

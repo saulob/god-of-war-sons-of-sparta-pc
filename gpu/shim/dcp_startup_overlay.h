@@ -6,8 +6,7 @@
 #include "startup_overlay.h"
 
 inline bool StartupOverlayVisible() {
-    const int state = sos_startup_overlay_state();
-    return state >= SOS_OVERLAY_SKIPPING && state <= SOS_OVERLAY_READY;
+    return sos_startup_overlay_visible() != 0;
 }
 
 inline void DrawStartupActivity(const DcpOverlayBox::Box& box, float size) {

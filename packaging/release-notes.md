@@ -19,7 +19,7 @@ Updating from an earlier release keeps your installed game files, saves and sett
 - **Community**: friend codes, friend requests, invitations and an optional lobby listing
 - **RecompLauncher**: the port ships its `recomplauncher.json` manifest and a headless setup, so it can be installed and started from RecompLauncher
 - **Native Windows and Linux builds**: the same features on Windows x64 and the experimental Linux x86-64 AppImage, including Steam Deck
-- **Since v0.1.2**: a lighter launcher startup with asynchronous GPU detection, configurable online shortcuts for keyboard and controller, an animated Skip Intro loading overlay, Cutscene Fast Forward and Infinite Magic fixes, Intel Gen9 graphics compatibility and shader interpolation corrections, a red-zone crash correction, and screenshot and GPU stall diagnostics
+- **Since v0.1.2**: a lighter launcher startup with asynchronous GPU detection, configurable online shortcuts for keyboard and controller, an animated loading overlay, Cutscene Fast Forward and Infinite Magic fixes, Intel Gen9 graphics compatibility and shader interpolation corrections, a red-zone crash correction, and screenshot and GPU stall diagnostics
 - **Unchanged from earlier releases**: True Ultrawide Hor+, up to 4K, up to 240 FPS and Unlimited, Hermes Mode and Unlock The Pit Early, Reveal Full Map, Skip Dialogue and Cutscene Fast Forward, Skip Intro, optional cheats (Off by default), Xbox and PlayStation controller support, Bug Reports, the self-updater and save backups
 
 ## Exclusive Online Co-op
@@ -75,7 +75,7 @@ The launcher's **Leaderboards** page has the tabs **Players**, **The Pit**, **Tr
 
 - **RecompLauncher**: `--sos-prepare --game=PATH [--update=PATH]` installs the game without opening a window, and `--sos-skip-launcher` starts it. Managed installs use the external folder RecompLauncher selects. Standalone installs keep their own launcher, updater and data folders
 - **Lighter launcher startup**: graphics cards are detected in a separate process in the background, and the updater's workspace cleanup no longer runs on the window thread
-- **Skip Intro loading overlay**: an animated "Skipping intro..." and "Loading main menu..." message while the game starts
+- **Loading overlay**: an animated message while the game starts, with Skip Intro on or off, in the port's language and never over the intro video
 - **Online settings are saved at once**: Online play, Leaderboard Participation and their notice are written when changed, without Save or Play
 - **Configurable online shortcuts**: the keyboard key and the controller combination of the online menu can be changed under Controls, and **Reset Keys** restores them
 - **Diagnostics**: frame-stall reports now name what the GPU queue is waiting for (see Bug Reports Addressed)

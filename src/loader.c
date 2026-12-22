@@ -595,7 +595,10 @@ static void note_render_target_values(const SosGameBuild *build, const SosRender
 }
 
 /* The game reports no first title frame; the frame after its menu is built is the closest event the port sees. */
-static void note_title_menu(void) { sos_startup_milestone("title menu built (nearest marker to its first frame)"); }
+static void note_title_menu(void) {
+    sos_startup_milestone("title menu built (nearest marker to its first frame)");
+    sos_startup_overlay_title_menu();
+}
 
 /* Registers the splash overlay only when the guest's file is the one the patch was made for. */
 static const char *keep_splash_video_shape(void) {
@@ -1482,8 +1485,10 @@ int main(int argc, char **argv) {
         uint8_t *exit_stubs = image + round_page(size) + SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES +
                               SOS_PROMPT_DIALOG_STUB_BYTES + SOS_PROMPT_MENUS * SOS_PROMPT_MENU_STUB_BYTES;
         if (sos_exit_game_install(image, size, prompt_key[0] ? prompt_key : NULL, exit_stubs, SOS_EXIT_GAME_STUB_BYTES,
-                                  exit_message, sizeof(exit_message)))
+                                  exit_message, sizeof(exit_message))) {
             sos_exit_game_arm(image, prompt_key, dcpgpu_request_close);
+            sos_startup_overlay_follow_title();
+        }
         sos_exit_game_set_title_handler(note_title_menu);
         printf("Exit Game: %s\n", exit_message);
     }

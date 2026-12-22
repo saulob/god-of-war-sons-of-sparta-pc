@@ -17,7 +17,7 @@
   Each invocation has a session of its own and -Fresh applies to that invocation only: the next one without it reuses the earlier
   results again, and nothing is left in the PowerShell session.
 
-  Without -Full, -AndroidTests or -Filter it runs the current development focus ($focus below: the Android port and the
+  Without -Full, -AndroidTests or -Filter it runs the current development focus ($focus below: the Android port, the startup overlay and the
   validation tools); -Full runs every group and is the gate before a release (tools\package-release.ps1 runs it).
   Every group runs even after one fails; the exit code is non-zero when any failed. Nothing is built by this script: the
   groups compile their own small test programs in a temporary folder, as before.
@@ -499,7 +499,10 @@ $steps = @(
     @{ Name = 'controller-icons'; Scope = 'host'; Title = 'Controller icons (Xbox left-stick glyphs and interaction icons in resources.assets and the Addressables icon bundle, prepared copies, cache, mutations; the base game''s files serve both builds)'; Block = { Invoke-Helper 'test_controller_icons.ps1' 'host' } },
     @{ Name = 'guest-file-paths'; Scope = 'host'; Title = 'Guest file paths, prepared icon aliases and isolated writable mounts over one read-only app0'; Block = { Invoke-Helper 'test_file_paths.ps1' 'host' } },
     @{ Name = 'skip-intro'; Scope = 'build'; Title = 'Skip Intro (patch flow, title stub, player), the AvPlayer API tests and the decoded NV12 frame copy (rows at the guest pitch for any decoder row size, padded height, mutated copies)'; Block = { Invoke-Helper 'test_skip_intro.ps1' 'build' } },
-    @{ Name = 'startup-overlay'; Scope = 'host'; Title = 'Startup overlay lifecycle, placement and concurrent events'; Block = { Invoke-Helper 'test_startup_overlay.ps1' 'host' } },
+    @{ Name = 'startup-overlay'; Scope = 'host'; Title = 'Loading indicator: shown with Skip Intro on or off, never over an intro video or during gameplay, moving without new frames, translated, placed and scaled at every resolution and rotation (the production overlay rasterized on the CPU), mutations'; Block = { Invoke-Helper 'test_startup_overlay.ps1' 'host' } },
+    @{ Name = 'startup-overlay-present'; Scope = 'host'; Title = 'Loading indicator on a Vulkan device of this computer (tools\test_startup_overlay.ps1 -Present): the production overlay, video watch, compatibility layer and, where the driver has a headless surface, the production swapchain, pixels read back, both Skip Intro modes, pre-rotation, long load, sizes, language, menu and gameplay, with mutations'; Block = { Invoke-Helper 'test_startup_overlay.ps1' 'host' @('-Present') } },
+    @{ Name = 'android-startup-overlay-present'; Scope = 'host'; Title = 'Loading indicator presented on a connected device (tools\test_startup_overlay.ps1 -Android -Present): the production swapchain on a real ANativeWindow and the system Vulkan driver, the surface destroyed, recreated and resized, pause and resume, pixels read from the buffers the display receives, no Activity, with mutations'; Block = { Invoke-Helper 'test_startup_overlay.ps1' 'host' @('-Android', '-Present') } },
+    @{ Name = 'android-startup-overlay'; Scope = 'host'; Title = 'Loading indicator on ARM64 (tools\test_startup_overlay.ps1 -Android): the same state and drawing tests run through adb shell on a connected device, no Activity, install or launch, its pictures compared with this computer''s, Android-only mutations'; Block = { Invoke-Helper 'test_startup_overlay.ps1' 'host' @('-Android') } },
     @{ Name = 'image-reuse'; Scope = 'host'; Title = 'Texture cache address reuse (linear/tiled layouts, depth never aliases color), write-back before fences, boundary pages, repeated 1280x720 and 256x144 captures over the memory of the previous one'; Block = { Invoke-Helper 'test_image_reuse.ps1' 'host' } },
     @{ Name = 'redzone'; Scope = 'host'; Title = 'Red-zone analysis: hand-made functions and malformed tables, jump-table functions run under a handled fault (synthetic, and the game''s Transform writer in 1.00 and 1.01) with the shapes that must stay unresolved, parallel analysis against a sequential decode at several worker counts, install digest, cache rejections and cached startup reuse'; Block = { Invoke-Helper 'test_redzone.ps1' 'host' } },
     @{ Name = 'clear-startup-cache'; Scope = 'host'; Title = 'Startup cache tool: missing, present and nested caches, status mode, deletion limited to the red-zone folder, and refusals for links and unsafe paths'; Block = { Invoke-Helper 'test_clear_startup_cache.ps1' 'host' } },
@@ -596,8 +599,8 @@ $steps = @(
     @{ Name = 'git-whitespace'; Scope = 'host'; Title = 'git diff --check (staged, unstaged and new files)'; Block = { Invoke-GitWhitespace } }
 )
 
-# The current development focus, the run without -Full: the Android port and the validation tools.
-$focus = 'android-*', 'performance', 'image-layout', 'pass-merge', 'mobile-launcher', 'trg-patches', 'pixel-diagnostics', 'pre-rotation', 'issue84', 'validation', 'test-runner', 'progress-reporter', 'scheduler', 'harness-audit', 'feature-coverage', 'native-hooks', 'skip-dialogue', 'localization*', 'mutation-reuse', 'clang-cache', 'ffmpeg-preflight', 'package-release', 'git-whitespace'
+# The current development focus, the run without -Full: the Android port, the startup overlay and the validation tools.
+$focus = 'android-*', 'performance', 'image-layout', 'pass-merge', 'mobile-launcher', 'trg-patches', 'pixel-diagnostics', 'pre-rotation', 'issue84', 'validation', 'test-runner', 'progress-reporter', 'scheduler', 'harness-audit', 'feature-coverage', 'native-hooks', 'skip-dialogue', 'startup-overlay', 'startup-overlay-present', 'startup-diagnostics', 'frame-pacing', 'presentation-swapchain', 'exit-game', 'localization*', 'mutation-reuse', 'clang-cache', 'ffmpeg-preflight', 'package-release', 'git-whitespace'
 $androidGroups = 'android-*', 'performance', 'image-layout', 'pass-merge', 'mobile-launcher', 'trg-patches', 'pixel-diagnostics', 'pre-rotation'
 
 # The programs of tools\test_android_fex.ps1 that each shared feature name runs on the device.

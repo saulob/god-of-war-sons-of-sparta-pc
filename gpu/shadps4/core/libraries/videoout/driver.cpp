@@ -28,6 +28,7 @@
 #include "dcp_startup_watch.h"
 #include "dcp_toggles.h"
 #include "dcp_overlay.h"
+#include "startup_overlay.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -821,11 +822,13 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         if (vblank_status.count % (main_port.flip_rate + 1) == 0 && !FlipWaitsForPresenter()) {
             const auto request = receive_request();
             if (!request) {
-                // The save list, the cheat menu and the text entry stay live while the game draws nothing.
+                // The save list, the cheat menu, the text entry and the startup overlay stay live while the game draws
+                // nothing.
                 const auto now = std::chrono::steady_clock::now();
                 static auto last_redraw = now;
-                if (main_port.is_open && DcpOverlay::CapturesInput() &&
-                    now - last_redraw >= std::chrono::milliseconds(16)) {
+                if (DcpPresent::RedrawsLiveOverlay(main_port.is_open,
+                                                   DcpOverlay::CapturesInput() || sos_startup_overlay_visible(),
+                                                   now - last_redraw)) {
                     last_redraw = now;
                     DrawLastFrame();
                 } else if (DcpStream::PresentsWithoutFlip(main_port.is_open, DcpStream::GuestLive())) {

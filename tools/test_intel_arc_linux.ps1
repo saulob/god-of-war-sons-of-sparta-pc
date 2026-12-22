@@ -27,7 +27,7 @@ $mutations = @(
     @{ Name = 'the ARL device is treated as barycentric'; File = $compat; Old = '    } else if (caps.fragment_shader_barycentric) {'; New = '    } else if (true) {' },
     @{ Name = 'the AMD explicit-vertex path is enabled on an Intel device'; File = $compat; Old = '    if (caps.amd_explicit_vertex_parameter) {'; New = '    if (caps.amd_explicit_vertex_parameter || caps.vendor_id == 0x8086) {' },
     @{ Name = 'the driver-interpolation route loses the integer fix'; File = $compat; Old = "    route.integer_fix =`n        route.interpolation != Interpolation::AmdExplicit && !route.manual_interpolation;"; New = '    route.integer_fix = false;' },
-    @{ Name = 'a log that stops while starting is read as a normal exit'; File = $outcome; Old = '    if (normal_exit) return with("normal_exit", where);'; New = '    if (normal_exit || !first_present) return with("normal_exit", where);' },
+    @{ Name = 'a log that stops while starting is read as a normal exit'; File = $outcome; Old = '    if (normal_exit) return'; New = '    if (normal_exit || !first_present) return' },
     @{ Name = "the renderer's own first present counts as the game's first frame"; File = $outcome; Old = '        if (line == "Runtime: first present" ||'; New = '        if (line.starts_with("Startup: first present") || line == "Runtime: first present" ||' },
     @{ Name = 'a crash report is not read as a crash'; File = $outcome; Old = 'const bool fatal_line = line.starts_with("CRASH:") || line.starts_with("STOP: ");'; New = 'const bool fatal_line = line.starts_with("STOP: ");' }
 )

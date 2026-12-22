@@ -117,6 +117,12 @@ void TestStartupPhaseProgressionAndCrashContext() {
 
     // Milestones and checkpoints are bounded (no unbounded high-frequency spam).
     for (int i = 0; i < 40; ++i) sos_startup_milestone("synthetic milestone %d", i);
+    sos_startup_milestone("title readiness signaled");
+    for (int i = 40; i < 200; ++i) sos_startup_milestone("synthetic milestone %d", i);
+    static char timeline[16 * 1024];
+    sos_startup_timeline(timeline, sizeof(timeline));
+    Check(Contains(timeline, "title readiness signaled") && !Contains(timeline, "synthetic milestone 199"),
+          "a full start keeps the milestone of the game being ready, and the lines stay bounded");
     for (int i = 0; i < 120; ++i) sos_checkpoint("synthetic checkpoint %d", i);
     Check(std::string(sos_checkpoint_last()).find("synthetic checkpoint 119") != std::string::npos,
           "last checkpoint stays updated even after log line cap");
@@ -142,6 +148,13 @@ void TestStartupStagesWiredInSharedHostPaths() {
     const std::string dcpgpu = ReadSource("gpu/shim/dcpgpu.cpp");
     Check(Contains(dcpgpu, "sos_startup_phase(\"renderer selection\")"), "dcpgpu.cpp records renderer selection");
     Check(Contains(dcpgpu, "sos_startup_phase(\"window creation\")"), "dcpgpu.cpp records window creation");
+    Check(InOrder(dcpgpu, {"while (window->PollEvents())", "sos_startup_overlay_closed();",
+                           "sos_startup_phase(\"runtime window closed\")", "runtime_log_mark_clean_exit()"}),
+          "a window closed before the main menu says so in the log");
+    Check(InOrder(loader, {"static void note_title_menu(void) {", "sos_startup_overlay_title_menu();",
+                           "sos_startup_overlay_begin(skip_intro_wanted);", "if (sos_exit_game_install(",
+                           "sos_startup_overlay_follow_title();", "sos_exit_game_set_title_handler(note_title_menu);"}),
+          "the title menu reaches the startup overlay, only when its hook is installed");
     Check(Contains(dcpgpu, "SetExitFlush") && Contains(dcpgpu, "runtime_log_flush()"),
           "dcpgpu.cpp wires DeviceLost exit log flush and startup phase output");
 
@@ -162,6 +175,14 @@ void TestStartupStagesWiredInSharedHostPaths() {
               Contains(watch, "guest submit") && Contains(watch, "GPU submission") &&
               Contains(watch, "flip prepared") && Contains(watch, "flip taken") && Contains(watch, "present"),
           "dcp_startup_watch.cpp retains all Dragon + Sons pipeline stages");
+
+    Check(InOrder(watch, {"playing_video.exchange(source) != source", "sos_startup_overlay_video();",
+                          "playing_video.compare_exchange_strong(playing, nullptr)", "sos_startup_overlay_video_ended();"}),
+          "the overlay hears of every video that starts and ends");
+    const std::string android_boot = ReadSource("android/native/game_boot.c");
+    Check(InOrder(android_boot, {"void dcp_game_boot_cancel(void) {", "sos_startup_overlay_closed();",
+                                 "cancel_after_save"}),
+          "an Android game closed before the main menu says so in the log");
 
     const std::string audio = ReadSource("src/runtime_audio.c");
     Check(Contains(audio, "sos_startup_milestone(\"audio backend %s\""),

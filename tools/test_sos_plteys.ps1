@@ -24,7 +24,7 @@ $outcome = 'launcher/session_outcome.h'
 $fixture = 'tests/fixtures/SOS_PLTEYS_v010_steamos_log.txt'
 $mutations = @(
     @{ Name = 'a game that was handed off is read as a launcher-only session'; File = $outcome; Old = 'const bool game = handoff || game_child || first_present;'; New = 'const bool game = game_child || first_present;' },
-    @{ Name = 'a log that stops while starting is read as a clean exit'; File = $outcome; Old = '    if (normal_exit) return with("normal_exit", where);'; New = '    if (normal_exit || !first_present) return with("normal_exit", where);' },
+    @{ Name = 'a log that stops while starting is read as a clean exit'; File = $outcome; Old = '    if (normal_exit) return'; New = '    if (normal_exit || !first_present) return' },
     @{ Name = 'a crash report is not read as a crash'; File = $outcome; Old = 'const bool fatal_line = line.starts_with("CRASH:") || line.starts_with("STOP: ");'; New = 'const bool fatal_line = line.starts_with("STOP: ");' },
     @{ Name = 'the fixture without semaphore id=2 still classified as the issue #5 end'; File = $fixture; Old = "Runtime: semaphore id=2, attr=0, initial=0, max=256`n"; New = '' },
     @{ Name = 'the fixture with a different line in the issue #5 tail'; File = $fixture; Old = 'Runtime: dlsym handle 0 scriptingGetMem -> 0x801411d40'; New = 'Runtime: dlsym handle 0 scriptingGetMem -> 0x801411d48' }

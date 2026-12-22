@@ -1156,7 +1156,7 @@ void BuildFrame(u32 width, u32 height, void (*new_frame)()) {
         const bool stack = sos_startup_overlay_stack_fps(DcpSettings::Get().show_fps && frame_ms_avg > 0.0f, DcpSettings::Get().overlay_corner);
         const Panel fps = stack ? PlacePanel(FrameCounterText().c_str(), 0) : Panel{};
         char label[64];
-        std::snprintf(label, sizeof(label), "%s    ", sos_startup_overlay_text(sos_startup_overlay_state()));
+        std::snprintf(label, sizeof(label), "%s    ", sos::Tr(sos_startup_overlay_text(sos_startup_overlay_state())));
         startup = PlacePanel(label, 0, stack ? &fps : nullptr);
         DrawPanel(startup, label);
         DrawStartupActivity(startup.box, startup.size);

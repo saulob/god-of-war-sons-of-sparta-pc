@@ -273,6 +273,43 @@ run_suite "frame-pacing" bash -c "
     '$tmp/frame_pacing_tests'
 "
 
+# 8b. Startup overlay lifecycle
+run_suite "startup-overlay" bash -c "
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -I'$root/src' '$root/tests/startup_overlay_tests.c' -pthread -o '$tmp/startup_overlay_tests' &&
+    '$tmp/startup_overlay_tests' &&
+    mkdir -p '$tmp/overlay_render' && cd '$tmp/overlay_render' &&
+    '$CC' -std=gnu11 -O1 -w -I'$root/src' -c '$root/src/startup_overlay.c' '$root/src/sos_cheat_patch.c' &&
+    '$CXX' -std=gnu++23 -O1 -Wno-deprecated-declarations -DIMGUI_IMPL_VULKAN_NO_PROTOTYPES -ffunction-sections -fdata-sections \
+        -I'$root/src' -I'$root/launcher' -I'$root/gpu/shim' -I'$root/gpu/shadps4' -I'$root/gpu/third_party/gcn/include' \
+        -I'$root/gpu/third_party/half/include' -I'$root/gpu/third_party/imgui' -I'$root/gpu/third_party/imgui/backends' \
+        -I'$root/gpu/third_party/robin-map/include' -I'$root/gpu/third_party/magic_enum/include' \
+        '$root/tests/startup_overlay_render_tests.cpp' '$root/src/runtime_cheats.cpp' '$root/src/online/protocol.cpp' \
+        '$root/src/online/json.cpp' '$root/launcher/localization/ui_text.cpp' '$root/gpu/shim/dcp_png.cpp' \
+        '$root'/gpu/third_party/imgui/imgui.cpp '$root'/gpu/third_party/imgui/imgui_draw.cpp \
+        '$root'/gpu/third_party/imgui/imgui_tables.cpp '$root'/gpu/third_party/imgui/imgui_widgets.cpp \
+        startup_overlay.o sos_cheat_patch.o -Wl,--gc-sections -pthread -lSDL3 -lpng -lz -o render &&
+    ./render intro && ./render skip
+"
+# The indicator through Vulkan on lavapipe: the production overlay and swapchain on a headless surface.
+run_suite "startup-overlay-present" bash -c "
+    mkdir -p '$tmp/overlay_present' && cd '$tmp/overlay_present' &&
+    includes=\"-I'$root/tests/overlay_present' -I'$root/src' -I'$root/launcher' -I'$root/gpu/shim' -I'$root/gpu/shadps4' \
+        -I'$root/gpu/third_party/gcn/include' -I'$root/gpu/third_party/half/include' -I'$root/gpu/third_party/imgui' \
+        -I'$root/gpu/third_party/imgui/backends' -I'$root/gpu/third_party/robin-map/include' -I'$root/gpu/third_party/magic_enum/include'\" &&
+    for source in startup_overlay.c sos_cheat_patch.c; do eval '$CC' -std=gnu11 -O1 -w \$includes -c '$root/src/'\$source || exit 1; done &&
+    for source in tests/startup_overlay_present_tests.cpp gpu/shadps4/video_core/renderer_vulkan/vk_swapchain.cpp \
+        gpu/shadps4/video_core/renderer_vulkan/vk_compat_device.cpp gpu/shim/dcp_startup_watch.cpp gpu/shim/common/logging/log.cpp \
+        gpu/shim/common/assert.cpp gpu/shim/common/device_lost.cpp gpu/shim/common/gpu_trace.cpp gpu/shim/dcp_png.cpp \
+        src/runtime_cheats.cpp src/online/protocol.cpp src/online/json.cpp launcher/localization/ui_text.cpp \
+        gpu/third_party/imgui/imgui.cpp gpu/third_party/imgui/imgui_draw.cpp gpu/third_party/imgui/imgui_tables.cpp \
+        gpu/third_party/imgui/imgui_widgets.cpp gpu/third_party/imgui/backends/imgui_impl_vulkan.cpp; do
+        eval '$CXX' -std=gnu++23 -O1 -w -DIMGUI_IMPL_VULKAN_NO_PROTOTYPES -DFMT_HEADER_ONLY -ffunction-sections -fdata-sections \
+            \$includes -c '$root/'\$source || exit 1
+    done &&
+    '$CXX' *.o -Wl,--gc-sections -pthread -lSDL3 -lpng -lz -ldl -o present &&
+    ./present intro && ./present skip && ./present intro passes
+"
+
 # 9. Presentation swapchain state machine
 run_suite "presentation-swapchain" bash -c "
     '$CXX' -std=c++23 -Wall -Wextra -O1 -I'$root/gpu/shim' -I'$root/gpu/shadps4' -I'$root/src' \

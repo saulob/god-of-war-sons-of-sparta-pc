@@ -15,6 +15,7 @@
 #include "dcp_copy_pool.h"
 #include "dcp_latency_trace.h"
 #include "dcp_overlay.h"
+#include "startup_overlay.h"
 #include "dcp_milestone.h"
 #include "dcp_renderer.h"
 #include "dcp_png.h"
@@ -65,6 +66,7 @@ void runtime_log_finalize(void);
 void runtime_online_leave(void);
 // startup_phase.c
 void sos_startup_phase(const char* phase);
+void sos_startup_event(const char* format, ...);
 const char* sos_startup_phase_current(void);
 }
 
@@ -304,6 +306,7 @@ extern "C" int dcpgpu_init(const DcpGpuConfig* config) {
             SDL_Delay(2);
 #endif
         }
+        sos_startup_overlay_closed();
         sos_startup_phase("runtime window closed");
         LOG_INFO(Frontend, "Window closed by user");
         runtime_online_leave();

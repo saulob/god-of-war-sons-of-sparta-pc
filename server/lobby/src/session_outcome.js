@@ -127,6 +127,7 @@ export function analyzeSessionOutcome(log) {
   // in-process start). Logs with no Stage/Session line come from before 0.1.1, which wrote no closing record.
   let gameQuit = false;
   let modern = false;
+  let closedLoading = false;
   const recent = [];
   let install = newInstall();
 
@@ -165,6 +166,7 @@ export function analyzeSessionOutcome(log) {
     if (line === 'Runtime: first present' || line.startsWith('Stage: game running started')) s.firstPresent = true;
     if (line.startsWith('Runtime: first flip taken') || line.startsWith('Runtime: first flip prepared')) s.firstFlip = true;
     if (line.startsWith('Session: normal exit')) s.normalExit = true;
+    if (line.startsWith('Stage event: closed while the game was still loading')) closedLoading = true;
     if (line.startsWith('Session: ended by signal')) {
       s.endedBySignal = true;
       signalLine = line;
@@ -228,7 +230,7 @@ export function analyzeSessionOutcome(log) {
     return out('play_blocked', joined(where, 'PLAY did not start the game'));
   }
   const gameClosed = s.normalExit || gameQuit || s.endedBySignal;
-  if (s.normalExit) return out('normal_exit', where);
+  if (s.normalExit) return out('normal_exit', joined(where, closedLoading ? 'closed while the game was still loading' : ''));
   if (!s.firstPresent) {
     if (s.watchdog || !gameClosed) {
       return out(s.firstFlip ? 'black_screen' : 'startup_hang', joined(where, s.watchdog ? `watchdog: ${watchdogStage}` : NO_RECORD));

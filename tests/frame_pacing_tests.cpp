@@ -244,6 +244,12 @@ void TestArchitecture() {
     Check(Contains(driver, "if (!request) {\n                // The save list") &&
               Contains(driver, "} else if (timer.GetTotalWait().count() < 0) { // Dont draw too fast"),
           "a redraw of the last frame happens only when no real flip is queued, and never while behind");
+    Check(Contains(driver, "if (DcpPresent::RedrawsLiveOverlay(main_port.is_open,\n"
+                           "                                                   DcpOverlay::CapturesInput() || sos_startup_overlay_visible(),\n"
+                           "                                                   now - last_redraw)) {"),
+          "the startup overlay keeps moving while the loading game hands over no frame");
+    Check(InOrder(driver, "if (DcpBackground::Paused()) {", "if (DcpPresent::RedrawsLiveOverlay("),
+          "a paused Android game redraws nothing");
     Check(Contains(driver, "SetVblankFrequency(DcpFramePacing::GuestVblankHz(") &&
               Contains(driver, "vblank_period(1000000000 /\n                                                 EmulatorSettings.GetVblankFrequency())"),
           "the guest vblank and the present thread period come from the setting");

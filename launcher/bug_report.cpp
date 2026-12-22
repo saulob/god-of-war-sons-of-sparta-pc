@@ -69,6 +69,16 @@ constexpr PerformanceMark kDisplayMarks[] = {
     {"Swapchain: VSync ", 1}, {"Swapchain: recreated ", 4}, {"GPU: game image ", 1}, {"VideoOut: VSync changed", 1},
     {"VideoOut: display refresh changed ", 1}, {"Window: surface ", 1}, {"Window: Windowed", 1}, {"Window: Borderless Fullscreen", 1},
     {"Exit Game: language ", 1}, {"Shader: interpolated integer fix, ", 8}, {"Cutscene Fast Forward: started ", 1}};
+// The start of the session, kept first to last: what loaded when, the first GPU work and what held the frames back
+// (startup_phase.c, system_report.c, dcp_first_ops.h, runtime_stall.c).
+constexpr std::string_view kStartupMarks[] = {
+    "System: ", "Startup: ", "Stage: game running started ", "Runtime: first compute pipeline creation finished",
+    "Runtime: first graphics pipeline creation ", "Runtime: first guest draw", "Runtime: first present",
+    "Frame stall so far: ", "Frame stall cause: ", "Stage event: closed while the game was still loading",
+};
+constexpr size_t kStartupScanBytes = 1024 * 1024;
+constexpr size_t kMostStartupBytes = 8 * 1024;
+constexpr size_t kMostStartupLineChars = 480;
 constexpr uintmax_t kDisplayScanBytes = 8 * 1024 * 1024;
 constexpr size_t kMostDisplayLineChars = 300;
 constexpr std::string_view kLogSuffix = ".log";
@@ -226,11 +236,11 @@ Session ReadSession(const fs::path& file) {
     return {LogActivity::kLauncher, holds(kLauncherClosedMark)};
 }
 
-std::string SessionHead(const fs::path& file) {
+std::string SessionHead(const fs::path& file, size_t bytes = kSessionHeadBytes) {
     std::string head = ReadPart(file, 0, kSessionHeadBytes);
     const uintmax_t start = SessionStart(file, head);
     if (start == uintmax_t(-1)) return {};
-    return start ? ReadPart(file, start, kSessionHeadBytes) : head;
+    return start || bytes != kSessionHeadBytes ? ReadPart(file, start, bytes) : head;
 }
 
 std::time_t SystemTimeOf(fs::file_time_type written) {
@@ -585,6 +595,25 @@ std::string SessionFacts(std::string_view head) {
     return facts;
 }
 
+static std::string StartupLines(std::string_view head) {
+    std::string kept;
+    for (size_t at = 0; at < head.size();) {
+        const size_t end = head.find('\n', at);
+        if (end == std::string_view::npos) break; // a cut last line
+        const std::string_view line = head.substr(at, end - at);
+        at = end + 1;
+        const bool wanted = std::any_of(std::begin(kStartupMarks), std::end(kStartupMarks), [&](std::string_view mark) {
+            const size_t found = line.find(mark);
+            return found == 0 || (found != std::string_view::npos && line.substr(0, found).ends_with("] ")); // Android's prefix
+        });
+        if (!wanted) continue;
+        const std::string bounded = BoundedSingleLine(line, kMostStartupLineChars) + "\n";
+        if (kept.size() + bounded.size() > kMostStartupBytes) break;
+        kept += bounded;
+    }
+    return kept;
+}
+
 static std::string LatestDisplayLines(const fs::path& file) {
     std::error_code ec;
     const uintmax_t size = fs::file_size(file, ec);
@@ -829,6 +858,8 @@ std::optional<BugReportPackage> BuildBugReportPackage(std::string_view descripti
         std::string prefix;
         const std::string session_facts = ScrubText(SessionFacts(SessionHead(log.path)), private_facts);
         if (!session_facts.empty()) prefix = "== session facts from the start of the log ==\n" + session_facts;
+        const std::string startup = ScrubText(StartupLines(SessionHead(log.path, kStartupScanBytes)), private_facts);
+        if (!startup.empty()) prefix += "== startup ==\n" + startup;
         const std::string display = ScrubText(LatestDisplayLines(log.path), private_facts);
         if (!display.empty()) prefix += "== latest display lines ==\n" + display;
         std::string performance;
@@ -847,8 +878,9 @@ std::optional<BugReportPackage> BuildBugReportPackage(std::string_view descripti
         }
         if (!performance.empty()) prefix += ScrubText("== latest performance lines ==\n" + performance, private_facts);
         if (!prefix.empty()) {
+            constexpr size_t kMostPrefixBytes = kMostLogBytes * 3 / 8;
+            if (prefix.size() > kMostPrefixBytes) prefix.resize(prefix.rfind('\n', kMostPrefixBytes - 1) + 1);
             prefix += "== end of the log ==\n";
-            prefix.resize(std::min(prefix.size(), kMostLogBytes * 3 / 8));
             text = prefix + LastBytes(text, kMostLogBytes - prefix.size());
         }
     }

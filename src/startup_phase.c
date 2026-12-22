@@ -333,7 +333,7 @@ static double elapsed_seconds(void) {
     return (play >= 0 ? play : process_ms()) / 1000.0;
 }
 
-#define MAX_MILESTONES 32
+#define MAX_MILESTONES 64
 static unsigned milestone_count;
 static struct { char text[64]; float seconds; int ready; } milestones[MAX_MILESTONES];
 

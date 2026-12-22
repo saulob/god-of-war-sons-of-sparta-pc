@@ -9,10 +9,12 @@
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 std::mutex Vulkan::Scheduler::submit_mutex;
 
+#ifndef SOS_OVERLAY_REAL_VULKAN
 bool ImGui_ImplVulkan_LoadFunctions(uint32_t, PFN_vkVoidFunction (*)(const char*, void*), void*) { std::abort(); }
 bool ImGui_ImplVulkan_Init(ImGui_ImplVulkan_InitInfo*) { std::abort(); }
 void ImGui_ImplVulkan_NewFrame() { std::abort(); }
 void ImGui_ImplVulkan_RenderDrawData(ImDrawData*, VkCommandBuffer, VkPipeline) { std::abort(); }
+#endif
 bool ImGui_ImplOpenGL3_Init(const char*) { std::abort(); }
 void ImGui_ImplOpenGL3_NewFrame() { std::abort(); }
 void ImGui_ImplOpenGL3_RenderDrawData(ImDrawData*) { std::abort(); }
@@ -118,6 +120,7 @@ extern "C" int trophy_runtime_take_notice(TrophyRuntimeNotice* out) {
 
 extern "C" {
 void sos_startup_milestone(const char*, ...) {}
+void sos_startup_event(const char*, ...) {}
 SosPitOnlineState sos_pit_online_state() { return pit_state; }
 int sos_pad_kind_current() { return pad_kind; }
 int runtime_online_can_invite() { return pit_state == SOS_PIT_SELECTING && !seat_occupied; }
@@ -1099,4 +1102,6 @@ int RunOnlineOverlayTests() {
 }
 } // namespace DcpOverlay
 
+#ifndef SOS_ONLINE_OVERLAY_NO_MAIN
 int main() { return DcpOverlay::RunOnlineOverlayTests(); }
+#endif

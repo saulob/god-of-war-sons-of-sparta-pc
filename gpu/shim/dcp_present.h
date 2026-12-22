@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -845,6 +846,12 @@ inline constexpr bool SuboptimalNeedsRecreate(std::uint32_t current_w, std::uint
     const bool transform_changed =
         IsPlainRotation(current_transform) && current_transform != active_transform;
     return extent_changed || transform_changed;
+}
+
+// An overlay that moves or takes input while the guest hands over no flip is drawn again, at most about 60 times a second.
+inline constexpr std::chrono::milliseconds kLiveOverlayPeriod{16};
+constexpr bool RedrawsLiveOverlay(bool port_open, bool overlay_live, std::chrono::steady_clock::duration since_last) {
+    return port_open && overlay_live && since_last >= kLiveOverlayPeriod;
 }
 
 } // namespace DcpPresent

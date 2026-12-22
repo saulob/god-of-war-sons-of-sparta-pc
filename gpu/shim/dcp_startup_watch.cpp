@@ -7,6 +7,7 @@
 #include "dcp_first_ops.h"
 #include "dcp_present.h"
 #include "dcp_rendering_trace.h"
+#include "startup_overlay.h"
 
 #include <array>
 #include <atomic>
@@ -193,6 +194,7 @@ extern "C" void dcpgpu_startup_video_frame(const void* source) {
         sos_startup_milestone("first video frame");
     }
     if (playing_video.load(std::memory_order_relaxed) != source && playing_video.exchange(source) != source) {
+        sos_startup_overlay_video();
         const unsigned number = videos.fetch_add(1) + 1;
         if (number <= kNumberedVideos) {
             sos_startup_milestone("video %u started", number);
@@ -204,6 +206,7 @@ extern "C" void dcpgpu_startup_video_ended(const void* source) {
     using namespace DcpStartupWatch;
     const void* playing = source;
     if (playing_video.compare_exchange_strong(playing, nullptr)) {
+        sos_startup_overlay_video_ended();
         const unsigned number = videos.load();
         if (number <= kNumberedVideos) {
             sos_startup_milestone("video %u ended", number);
