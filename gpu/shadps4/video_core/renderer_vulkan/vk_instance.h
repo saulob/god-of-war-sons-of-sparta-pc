@@ -326,6 +326,11 @@ public:
                                                  queue_sparse_binding);
     }
 
+    /// A Gen9/Gen9.5 GPU on Intel's 101.x Windows driver, or SOS_EMULATE_GPU=intel-gen9.
+    bool IsLegacyIntelWindows() const {
+        return legacy_intel_windows;
+    }
+
     /// dcp: what IsSparseBufferBindingSupported() misses, "" when nothing.
     std::string MissingSparseBufferRequirements() const {
         return GpuCompat::MissingSparseRequirements(features.sparseBinding,
@@ -668,6 +673,7 @@ private:
     mutable std::map<GpuCompat::ClassicPass, vk::UniqueRenderPass> classic_render_passes;
     bool classic_render_pass{};
     bool emulated_intel_gen9{};
+    bool legacy_intel_windows{};
     /// dcp: declared after `device`, so the fallback objects go before the device does.
     std::unique_ptr<Compat::Runtime> compat_runtime;
     Compat::Request request;

@@ -1226,8 +1226,8 @@ void TestVertexInputWiring() {
     // The route is chosen before the cache namespace and the device, and the fixed route keeps its own caches.
     CHECK(Before(instance, "vertex_input_choice = VertexInputRoute::Choose(", "Storage::DataBase::SetNamespace("));
     CHECK(Has(instance, "DriverCacheSuffix() +\n                                    VertexInputRoute::CacheSuffix(vertex_input_choice)"));
-    CHECK(Has(instance, "const bool legacy_intel =\n        emulated_intel_gen9 ||\n        GpuCompat::NeedsClassicRenderPass("));
-    CHECK(Has(instance, ".legacy_intel_windows = legacy_intel}"));
+    CHECK(Has(instance, "legacy_intel_windows =\n        emulated_intel_gen9 ||\n        GpuCompat::NeedsClassicRenderPass("));
+    CHECK(Has(instance, ".legacy_intel_windows = legacy_intel_windows}"));
     CHECK(Has(instance, "!vertex_input_choice.fixed && reported.vertex_input_dynamic.vertexInputDynamicState"));
     CHECK(Before(instance, "if (!CreateDevice()) {", "LogVertexInput();"));
 

@@ -411,7 +411,7 @@ void TestSourceContracts() {
 
     const std::string buffer_cache = Source("gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp");
     // Missing sparse support selects fully resident arenas (tests/buffer_arena_tests.cpp) instead of stopping.
-    Check(Before(buffer_cache, "ArenaLayout::SelectArenaModeFromEnvironment(instance.IsSparseBufferBindingSupported())",
+    Check(Before(buffer_cache, "ArenaLayout::SelectArenaModeFromEnvironment(\n        instance.IsSparseBufferBindingSupported(), instance.IsLegacyIntelWindows())",
                  "getBufferMemoryRequirements(req_info)"),
           "the buffer cache picks its arena mode from the device's sparse support before probing an arena");
     Check(!Contains(buffer_cache, "cannot run the game: sparse buffers"), "missing sparse support no longer stops the game");

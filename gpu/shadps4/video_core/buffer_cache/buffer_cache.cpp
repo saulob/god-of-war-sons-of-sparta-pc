@@ -70,10 +70,11 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
       memory_semaphore{instance, Common::DeviceLost::Timeline::SparseBind} {
     // dcp: the arenas are sparse-resident buffers bound on the graphics queue. A device without
-    // sparse binding/residency or a sparse-capable queue (or SOS_FORCE_NON_SPARSE_ARENAS) gets
-    // fully resident arenas instead: same BDA page table, whole pages allocated on first use.
-    const auto arena_mode =
-        ArenaLayout::SelectArenaModeFromEnvironment(instance.IsSparseBufferBindingSupported());
+    // sparse binding/residency or a sparse-capable queue, a legacy Intel Windows driver (or
+    // SOS_FORCE_NON_SPARSE_ARENAS) gets fully resident arenas instead: same BDA page table, whole
+    // pages allocated on first use.
+    const auto arena_mode = ArenaLayout::SelectArenaModeFromEnvironment(
+        instance.IsSparseBufferBindingSupported(), instance.IsLegacyIntelWindows());
     sparse_arenas = !ArenaLayout::IsFullyResident(arena_mode);
     const u64 max_buffer_size = instance.GetMaxBufferSize();
     const u64 max_allocation_size = instance.MaxMemoryAllocationSize();

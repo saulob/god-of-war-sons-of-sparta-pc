@@ -13,39 +13,98 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <windows.h>
 
+#include "dcp_toggles.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/runtime_info.h"
+#include "video_core/amdgpu/pixel_format.h"
+#include "video_core/buffer_cache/arena_layout.h"
+#include "video_core/buffer_cache/buffer.h"
+#include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_gpu_compat.h"
+#include "video_core/amdgpu/liverpool.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 
 #include "video_core/host_shaders/intel_gen9_flat_frag.h"
+#include "video_core/host_shaders/intel_gen9_glyph_frag.h"
+#include "video_core/host_shaders/intel_gen9_glyph_vert.h"
 #include "video_core/host_shaders/intel_gen9_interp_vert.h"
 #include "video_core/host_shaders/intel_gen9_quad_vert.h"
+#include "video_core/host_shaders/intel_gen9_sample_frag.h"
 #include "video_core/host_shaders/intel_gen9_solid_frag.h"
 #include "video_core/host_shaders/intel_gen9_text_frag.h"
 
-extern "C" FILE* sos_stderr_stream(void) {
-    return stdout;
+// Guest memory around the border of both arena page sizes; these replace src/runtime_memory.c.
+extern "C" {
+std::uint64_t runtime_disabled_optimizations = 0;
+__thread sigjmp_buf* runtime_fault_recover;
+std::uintptr_t runtime_memory_resolve(const char*) { return 0; }
+void runtime_memory_report(void) {}
+void runtime_memory_usage(std::uint64_t* direct, std::uint64_t* flexible) { *direct = *flexible = 0; }
+}
+constexpr std::uint64_t kGuestBoundary = 0x21'0000'0000ull;
+constexpr std::uint64_t kGuestBegin = kGuestBoundary - (1u << 20);
+constexpr std::uint64_t kGuestEnd = kGuestBoundary + (1u << 20);
+std::array<bool, (kGuestEnd - kGuestBegin) / 4096> g_writable;
+using GuestRange = void (*)(std::uintptr_t, std::uint64_t);
+GuestRange g_guest_map;
+GuestRange g_guest_invalidate;
+
+extern "C" void runtime_memory_set_gpu_hooks(GuestRange map, GuestRange, GuestRange invalidate) {
+    g_guest_map = map;
+    g_guest_invalidate = invalidate;
 }
 
-extern "C" std::uint64_t runtime_disabled_optimizations = 0;
-extern "C" void runtime_history_note(const char*, const char*, std::uintptr_t) {}
-extern "C" void sos_startup_profile_end(void) {}
-extern "C" std::uint64_t runtime_tsc_frequency(void) { return 1'000'000'000; }
+extern "C" int runtime_memory_is_mapped(std::uintptr_t address, std::uint64_t size) {
+    return address >= kGuestBegin && size <= kGuestEnd - kGuestBegin && address <= kGuestEnd - size;
+}
+
+extern "C" std::uint64_t runtime_memory_clamp(std::uintptr_t address, std::uint64_t size) {
+    return address >= kGuestBegin && address < kGuestEnd ? std::min<std::uint64_t>(size, kGuestEnd - address)
+                                                         : 0;
+}
+
+extern "C" int runtime_memory_region(std::uintptr_t address, std::uintptr_t* start,
+                                     std::uintptr_t* end, int* mapped) {
+    if (address >= kGuestEnd) {
+        return 0;
+    }
+    *mapped = address >= kGuestBegin;
+    *start = *mapped ? kGuestBegin : 0;
+    *end = *mapped ? kGuestEnd : kGuestBegin;
+    return 1;
+}
+
+extern "C" void runtime_memory_gpu_protect(std::uintptr_t address, std::uint64_t size, int, int write) {
+    for (std::uint64_t at = std::max<std::uint64_t>(address, kGuestBegin);
+         at < std::min<std::uint64_t>(address + size, kGuestEnd); at += 4096) {
+        g_writable[(at - kGuestBegin) / 4096] = write != 0;
+    }
+}
+
+extern "C" int runtime_memory_write_backing(std::uintptr_t address, const void* data,
+                                            std::uint64_t size) {
+    std::memcpy(reinterpret_cast<void*>(address), data, size);
+    return 1;
+}
 
 namespace {
 
 using Vulkan::RenderState;
 namespace GpuCompat = Vulkan::GpuCompat;
+namespace LiverpoolToVK = Vulkan::LiverpoolToVK;
 
 int g_checks = 0;
 int g_failures = 0;
@@ -102,6 +161,11 @@ struct Draw {
     vk::StencilOp pass_op{vk::StencilOp::eKeep};
     u32 reference{};
     vk::ImageView texture;
+    vk::Buffer vertices;
+    vk::DeviceSize vertex_offset{};
+    vk::Buffer indices;
+    vk::DeviceSize index_offset{};
+    u32 index_count{};
 };
 
 class Gpu {
@@ -116,6 +180,9 @@ public:
         modules[2] = Module(INTEL_GEN9_TEXT_FRAG);
         modules[3] = Module(INTEL_GEN9_INTERP_VERT);
         modules[4] = Module(INTEL_GEN9_FLAT_FRAG);
+        modules[5] = Module(INTEL_GEN9_GLYPH_VERT);
+        modules[6] = Module(INTEL_GEN9_GLYPH_FRAG);
+        modules[7] = Module(INTEL_GEN9_SAMPLE_FRAG);
         const vk::DescriptorSetLayoutBinding binding{
             .binding = 0,
             .descriptorType = vk::DescriptorType::eCombinedImageSampler,
@@ -195,6 +262,9 @@ public:
     vk::ShaderModule Text() const { return modules[2]; }
 
     vk::ShaderModule Flat() const { return modules[4]; }
+    vk::ShaderModule GlyphVertexShader() const { return modules[5]; }
+    vk::ShaderModule GlyphFragment() const { return modules[6]; }
+    vk::ShaderModule Sample() const { return modules[7]; }
 
     vk::Buffer VertexBuffer(const void* data, vk::DeviceSize size) {
         const auto dev = instance.GetDevice();
@@ -241,7 +311,8 @@ public:
         return recompiled.back();
     }
 
-    Image& MakeImage(vk::Format format, u32 width, u32 height) {
+    Image& MakeImage(vk::Format format, u32 width, u32 height, bool sampled_only = false,
+                     vk::ComponentMapping mapping = {}) {
         const bool depth = format == kDepth;
         const auto dev = instance.GetDevice();
         auto image = std::make_unique<Image>();
@@ -258,8 +329,9 @@ public:
                 .samples = vk::SampleCountFlagBits::e1,
                 .tiling = vk::ImageTiling::eOptimal,
                 .usage = (depth ? vk::ImageUsageFlagBits::eDepthStencilAttachment
-                                : vk::ImageUsageFlagBits::eColorAttachment |
-                                      vk::ImageUsageFlagBits::eSampled) |
+                          : sampled_only ? vk::ImageUsageFlagBits::eSampled
+                                         : vk::ImageUsageFlagBits::eColorAttachment |
+                                               vk::ImageUsageFlagBits::eSampled) |
                          vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst,
             }),
             "image");
@@ -270,6 +342,7 @@ public:
                                  .image = image->image,
                                  .viewType = vk::ImageViewType::e2D,
                                  .format = format,
+                                 .components = mapping,
                                  .subresourceRange = {image->aspect, 0, 1, 0, 1},
                              }),
                              "image view");
@@ -388,8 +461,8 @@ public:
         };
         const vk::PipelineVertexInputStateCreateInfo vertex_input{};
         const vk::PipelineInputAssemblyStateCreateInfo assembly{
-            .topology = recompiled_fragment ? vk::PrimitiveTopology::eTriangleList
-                                            : vk::PrimitiveTopology::eTriangleStrip};
+            .topology = recompiled_fragment || vertex_fetch ? vk::PrimitiveTopology::eTriangleList
+                                                            : vk::PrimitiveTopology::eTriangleStrip};
         const vk::PipelineViewportStateCreateInfo viewport{};
         const vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT provoking{
             .provokingVertexMode = provoking_last ? vk::ProvokingVertexModeEXT::eLastVertex
@@ -480,6 +553,12 @@ public:
             cmdbuf.pushConstants(layout,
                                  vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment,
                                  0, sizeof(Push), &draw.push);
+            if (draw.vertices) {
+                cmdbuf.bindVertexBuffers(0, draw.vertices, draw.vertex_offset);
+                cmdbuf.bindIndexBuffer(draw.indices, draw.index_offset, vk::IndexType::eUint16);
+                cmdbuf.drawIndexed(draw.index_count, 1, 0, 0, 0);
+                return;
+            }
             cmdbuf.draw(4, 1, 0, 0);
         });
     }
@@ -542,7 +621,7 @@ private:
 
     void* mapped() const { return mapped_memory; }
 
-    std::array<vk::ShaderModule, 5> modules{};
+    std::array<vk::ShaderModule, 8> modules{};
     std::vector<std::pair<vk::Buffer, vk::DeviceMemory>> vertex_buffers;
     std::vector<vk::ShaderModule> recompiled;
     vk::DescriptorSetLayout set_layout;
@@ -1100,6 +1179,414 @@ void Run(Gpu& gpu, const char* mode, Results& out) {
     }
 }
 
+namespace ArenaLayout = VideoCore::ArenaLayout;
+
+struct GlyphVertex {
+    std::array<float, 2> position;
+    std::array<float, 2> texcoord;
+    std::array<float, 12> other;
+};
+static_assert(sizeof(GlyphVertex) == 64);
+
+// Accented letters come from a fallback font: a separate small mesh with its own atlas.
+constexpr u32 kGlyphs = 128;
+constexpr u32 kAccents = 8;
+constexpr u32 kFirstAccentCell = 160;
+constexpr u32 kCellsPerRow = kSize / 2;
+constexpr u8 kFirstGlyphInk = 64;
+constexpr u8 kFirstAccentInk = 200;
+constexpr u64 kQuadBytes = 4 * sizeof(GlyphVertex);
+constexpr u32 kStreamQuads = VideoCore::BufferCache::STREAM_THRESHOLD / kQuadBytes;
+constexpr u32 kIndexQuads = kGlyphs;
+
+constexpr VAddr kGlyphAddress = kGuestBoundary - 0xc0000;
+constexpr VAddr kAccentAddress = kGuestBoundary - 0xb0000;
+constexpr VAddr kIndexAddress = kGuestBoundary - 0xa0000;
+constexpr VAddr kThresholdAddress = kGuestBoundary - 0x90000;
+constexpr VAddr kWrittenAddress = kGuestBoundary - 0x50000;
+constexpr VAddr kBelowAddress = kGuestBoundary - 0x40000;
+constexpr VAddr kAboveAddress = kGuestBoundary + 0x40000;
+constexpr VAddr kAcrossAddress = kGuestBoundary - kGlyphs * kQuadBytes / 2;
+
+std::vector<GlyphVertex> GlyphMesh(u32 count, u32 first_cell, u32 first_texel, u32 atlas_width,
+                                   u32 atlas_height, u32 quads) {
+    std::vector<GlyphVertex> mesh;
+    for (u32 i = 0; i < count; ++i) {
+        const u32 cell = first_cell + i;
+        const u32 texel = first_texel + i;
+        for (u32 corner = 0; corner < 4; ++corner) {
+            const float cx = float(corner & 1), cy = float(corner >> 1);
+            mesh.push_back({
+                .position = {(float(cell % kCellsPerRow) + cx) * 4.f / kSize - 1.f,
+                             (float(cell / kCellsPerRow) + cy) * 4.f / kSize - 1.f},
+                .texcoord = {(float(texel % atlas_width) + cx) / float(atlas_width),
+                             (float(texel / atlas_width) + cy) / float(atlas_height)},
+                .other = {},
+            });
+        }
+    }
+    // Degenerate quads: they only make the mesh larger.
+    mesh.resize(quads * 4);
+    return mesh;
+}
+
+ArenaLayout::ArenaMode ArenaModeOf(const Vulkan::Instance& instance) {
+    return ArenaLayout::SelectArenaModeFromEnvironment(instance.IsSparseBufferBindingSupported(),
+                                                       instance.IsLegacyIntelWindows());
+}
+
+bool Writable(VAddr address, u64 size) {
+    for (u64 page = (address - kGuestBegin) >> 12; page <= (address + size - 1 - kGuestBegin) >> 12;
+         ++page) {
+        if (!g_writable[page]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+u8* GuestPointer(VAddr address) {
+    return reinterpret_cast<u8*>(address);
+}
+
+// A write to a protected page reaches the renderer's fault path first, as in the game.
+void CpuWrite(VAddr address, const void* data, u64 size) {
+    if (!Writable(address, size)) {
+        g_guest_invalidate(address, size);
+    }
+    std::memcpy(GuestPointer(address), data, size);
+}
+
+// The production rasterizer and its BufferCache over guest memory mapped as the runtime maps it.
+class World {
+public:
+    explicit World(Gpu& gpu_)
+        : gpu{gpu_}, runtime{gpu_.instance, gpu_.scheduler},
+          rasterizer{gpu_.instance, gpu_.scheduler, runtime, &liverpool} {
+        g_writable.fill(true);
+        std::memset(GuestPointer(kGuestBegin), 0, kGuestEnd - kGuestBegin);
+        g_guest_map(kGuestBegin, kGuestEnd - kGuestBegin);
+    }
+
+    ~World() {
+        gpu.scheduler.Finish();
+        gpu.scheduler.SetSubmitCallback([](Vulkan::SubmitInfo&) {});
+        liverpool.BindRasterizer(nullptr);
+    }
+
+    VideoCore::BufferCache& Cache() { return rasterizer.GetBufferCache(); }
+
+    std::pair<const VideoCore::Buffer*, u64> Obtain(VAddr address, u64 size, bool written = false) {
+        return Cache().ObtainBuffer(address, u32(size), written);
+    }
+
+    bool Streamed(const VideoCore::Buffer* buffer) {
+        return buffer == static_cast<const VideoCore::Buffer*>(&Cache().GetStreamBuffer());
+    }
+
+    std::vector<u8> Contents(std::pair<const VideoCore::Buffer*, u64> binding, u64 size) {
+        const auto download = runtime.GetStagingPool().Request(size, VideoCore::MemoryType::HostCached);
+        const vk::BufferCopy copy{binding.second, download.offset, size};
+        runtime.CopyBuffer(binding.first, download.buffer, {&copy, 1});
+        gpu.scheduler.Finish();
+        download.buffer->Invalidate(download.offset, download.size);
+        return {download.mapped, download.mapped + size};
+    }
+
+    bool Holds(VAddr address, const std::vector<u8>& bytes) {
+        return Contents(Obtain(address, bytes.size()), bytes.size()) == bytes;
+    }
+
+    Gpu& gpu;
+    Vulkan::Runtime runtime;
+    AmdGpu::Liverpool liverpool;
+    Vulkan::Rasterizer rasterizer;
+};
+
+std::vector<u8> Bytes(const std::vector<GlyphVertex>& mesh) {
+    const auto* data = reinterpret_cast<const u8*>(mesh.data());
+    return {data, data + mesh.size() * sizeof(GlyphVertex)};
+}
+
+struct TextMesh {
+    VAddr address;
+    u32 quads;
+    const Image* atlas;
+};
+
+// Vertex and index buffers as the rasterizer resolves them: obtained, refreshed, then made visible.
+std::vector<u8> DrawMeshes(World& world, std::initializer_list<TextMesh> meshes) {
+    auto& gpu = world.gpu;
+    auto& cache = world.Cache();
+    std::vector<std::pair<const VideoCore::Buffer*, u64>> vertices;
+    for (const auto& mesh : meshes) {
+        vertices.push_back(world.Obtain(mesh.address, mesh.quads * kQuadBytes));
+    }
+    auto indices = world.Obtain(kIndexAddress, kIndexQuads * 6 * sizeof(u16));
+    u32 slot = 0;
+    for (const auto& mesh : meshes) {
+        auto& [buffer, offset] = vertices[slot++];
+        cache.RefreshBinding(buffer, offset);
+        world.runtime.AccessBuffer(buffer, offset, mesh.quads * kQuadBytes,
+                                   vk::PipelineStageFlagBits2::eVertexAttributeInput,
+                                   vk::AccessFlagBits2::eVertexAttributeRead);
+    }
+    cache.RefreshBinding(indices.first, indices.second);
+    world.runtime.AccessBuffer(indices.first, indices.second, kIndexQuads * 6 * sizeof(u16),
+                               vk::PipelineStageFlagBits2::eIndexInput,
+                               vk::AccessFlagBits2::eIndexRead);
+    world.runtime.FlushBarriers();
+
+    auto& target = gpu.MakeImage(kColor, kSize, kSize);
+    gpu.Transition(target, vk::ImageLayout::eColorAttachmentOptimal);
+    auto state = State(1);
+    state.color_attachments[0] = ColorTarget(target, {}, true);
+    gpu.scheduler.BeginRendering(state);
+    const vk::VertexInputBindingDescription binding{.stride = sizeof(GlyphVertex)};
+    const std::array attributes{
+        vk::VertexInputAttributeDescription{0, 0, vk::Format::eR32G32Sfloat, 0},
+        vk::VertexInputAttributeDescription{1, 0, vk::Format::eR32G32Sfloat, 8},
+    };
+    const vk::PipelineVertexInputStateCreateInfo fetch{
+        .vertexBindingDescriptionCount = 1,
+        .pVertexBindingDescriptions = &binding,
+        .vertexAttributeDescriptionCount = u32(attributes.size()),
+        .pVertexAttributeDescriptions = attributes.data(),
+    };
+    const auto pipeline = gpu.PipelineFor(state, gpu.GlyphFragment(), false, false, false,
+                                          gpu.GlyphVertexShader(), &fetch);
+    slot = 0;
+    for (const auto& mesh : meshes) {
+        const auto& [buffer, offset] = vertices[slot++];
+        gpu.Record({.pipeline = pipeline,
+                    .push = {kFull, {1.f, 1.f, 1.f, 1.f}, 0.f},
+                    .texture = mesh.atlas->view,
+                    .vertices = buffer->Handle(),
+                    .vertex_offset = offset,
+                    .indices = indices.first->Handle(),
+                    .index_offset = indices.second,
+                    .index_count = mesh.quads * 6});
+    }
+    gpu.scheduler.EndRendering();
+    return gpu.Read(target, vk::ImageAspectFlagBits::eColor, 4);
+}
+
+bool TextIs(const std::vector<u8>& pixels, u32 visible_glyphs, bool accents) {
+    for (u32 y = 0; y < kSize; ++y) {
+        for (u32 x = 0; x < kSize; ++x) {
+            const u32 cell = (y / 2) * kCellsPerRow + x / 2;
+            u32 ink = 0;
+            if (cell < visible_glyphs) {
+                ink = kFirstGlyphInk + cell;
+            } else if (accents && cell >= kFirstAccentCell && cell < kFirstAccentCell + kAccents) {
+                ink = kFirstAccentInk + cell - kFirstAccentCell;
+            }
+            if (Rgba(pixels, x, y) != (ink ? Pack(255, 255, 255, ink) : 0u)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Text of the SOS-CAKPCQ shape, the stream threshold, reuse, a merge across an arena page border and
+// readback, all through the production BufferCache. Returns the pixels drawn.
+std::vector<u8> RunBufferCache(Gpu& gpu, const std::string& mode, bool sparse) {
+    const auto check = [&](bool ok, const char* what) { Check(ok, mode + ": " + what); };
+    const auto alpha8 = gpu.instance.GetSupportedFormat(
+        LiverpoolToVK::SurfaceFormat(AmdGpu::DataFormat::Format8, AmdGpu::NumberFormat::Unorm),
+        vk::FormatFeatureFlagBits2::eSampledImage);
+    const auto alpha_only = LiverpoolToVK::ComponentMapping(AmdGpu::RemapSwizzle(
+        AmdGpu::DataFormat::Format8, {AmdGpu::CompSwizzle::Zero, AmdGpu::CompSwizzle::Zero,
+                                      AmdGpu::CompSwizzle::Zero, AmdGpu::CompSwizzle::Alpha}));
+    const auto make_atlas = [&](u32 width, u32 height, u8 first) -> Image& {
+        auto& atlas = gpu.MakeImage(alpha8, width, height, true, alpha_only);
+        std::vector<u8> ink(width * height);
+        for (u32 i = 0; i < ink.size(); ++i) {
+            ink[i] = u8(first + i);
+        }
+        gpu.Upload(atlas, ink, width, height);
+        gpu.Transition(atlas, vk::ImageLayout::eShaderReadOnlyOptimal);
+        return atlas;
+    };
+    const auto& glyph_atlas = make_atlas(16, 8, kFirstGlyphInk);
+    const auto& accent_atlas = make_atlas(8, 1, kFirstAccentInk);
+
+    // The rasterizer is too large for the stack.
+    const auto owner = std::make_unique<World>(gpu);
+    World& world = *owner;
+    auto& cache = world.Cache();
+    check(cache.SparseArenas() == sparse, "the buffer cache takes the expected arena mode");
+    std::vector<u16> quads;
+    for (u32 i = 0; i < kIndexQuads; ++i) {
+        for (const u32 corner : {0, 1, 2, 2, 1, 3}) {
+            quads.push_back(u16(i * 4 + corner));
+        }
+    }
+    CpuWrite(kIndexAddress, quads.data(), quads.size() * sizeof(u16));
+
+    const auto glyphs = Bytes(GlyphMesh(kGlyphs, 0, 0, 16, 8, kGlyphs));
+    const auto accents = Bytes(GlyphMesh(kAccents, kFirstAccentCell, 0, 8, 1, kAccents));
+    CpuWrite(kGlyphAddress, glyphs.data(), glyphs.size());
+    CpuWrite(kAccentAddress, accents.data(), accents.size());
+    const auto drawn = DrawMeshes(world, {{kGlyphAddress, kGlyphs, &glyph_atlas},
+                                          {kAccentAddress, kAccents, &accent_atlas}});
+    check(TextIs(drawn, kGlyphs, true), "normal and accented letters are drawn");
+    const auto in_arena = world.Obtain(kGlyphAddress, glyphs.size());
+    check(!world.Streamed(in_arena.first) &&
+              world.Streamed(world.Obtain(kAccentAddress, accents.size()).first),
+          "normal letters go through an arena, the accented ones through the stream buffer");
+    check(world.Holds(kGlyphAddress, glyphs) && world.Holds(kAccentAddress, accents),
+          "the uploaded vertex data reads back");
+
+    // A write the renderer is not told about must not upload again.
+    auto changed = glyphs;
+    for (auto& byte : changed) {
+        byte ^= 0x5a;
+    }
+    check(!Writable(kGlyphAddress, glyphs.size()), "the uploaded pages are watched for CPU writes");
+    std::memcpy(GuestPointer(kGlyphAddress), changed.data(), changed.size());
+    check(world.Obtain(kGlyphAddress, glyphs.size()) == in_arena && world.Holds(kGlyphAddress, glyphs),
+          "an unmodified range is reused without a second upload");
+    CpuWrite(kGlyphAddress, changed.data(), changed.size());
+    check(world.Holds(kGlyphAddress, changed), "a CPU write uploads the new vertex data");
+
+    for (const u32 count : {kStreamQuads - 1, kStreamQuads, kStreamQuads + 1}) {
+        const VAddr address = kThresholdAddress + (count - kStreamQuads + 1) * 0x10000;
+        const auto mesh = Bytes(GlyphMesh(count, 0, 0, 16, 8, count));
+        CpuWrite(address, mesh.data(), mesh.size());
+        const auto pixels = DrawMeshes(world, {{address, count, &glyph_atlas}});
+        const bool stream = world.Streamed(world.Obtain(address, mesh.size()).first);
+        Check(stream == (mesh.size() <= VideoCore::BufferCache::STREAM_THRESHOLD) &&
+                  TextIs(pixels, count, false) && world.Holds(address, mesh),
+              fmt::format("{}: a {} byte mesh takes the right buffer and keeps its bytes and pixels",
+                          mode, mesh.size()));
+    }
+
+    // Two arenas on either side of a page border, then a mesh across it.
+    constexpr u32 kPart = kGlyphs / 3;
+    const auto below = Bytes(GlyphMesh(kPart, 0, 0, 16, 8, kGlyphs));
+    const auto above = Bytes(GlyphMesh(kPart, kPart, kPart, 16, 8, kGlyphs));
+    const auto across = Bytes(GlyphMesh(kGlyphs - 2 * kPart, 2 * kPart, 2 * kPart, 16, 8, kGlyphs));
+    CpuWrite(kBelowAddress, below.data(), below.size());
+    CpuWrite(kAboveAddress, above.data(), above.size());
+    const auto old_below = world.Obtain(kBelowAddress, below.size());
+    const auto old_above = world.Obtain(kAboveAddress, above.size());
+    check(old_below.first != old_above.first, "both sides of a page border have their own arena");
+    // Uploads read guest memory on the copy threads until submission.
+    gpu.scheduler.Finish();
+    std::memset(GuestPointer(kBelowAddress), 0, below.size());
+    std::memset(GuestPointer(kAboveAddress), 0, above.size());
+    const u64 generation = cache.ArenaGeneration();
+    CpuWrite(kAcrossAddress, across.data(), across.size());
+    const auto merged = world.Obtain(kAcrossAddress, across.size());
+    check((cache.ArenaGeneration() == generation) == sparse,
+          "only fully resident arenas migrate on a merge");
+    auto stale = old_below;
+    cache.RefreshBinding(stale.first, stale.second);
+    check(stale.first == (sparse ? old_below.first : merged.first),
+          "a binding resolved before the merge follows it");
+    cache.RetireMigratedArenas();
+    gpu.scheduler.Finish();
+    const auto new_below = world.Obtain(kBelowAddress, below.size());
+    const auto new_above = world.Obtain(kAboveAddress, above.size());
+    check(new_below.first == merged.first && new_above.first == merged.first,
+          "one arena serves both sides of the border");
+    check(world.Contents(new_below, below.size()) == below &&
+              world.Contents(new_above, above.size()) == above &&
+              world.Holds(kAcrossAddress, across),
+          "the merged arena keeps the bytes uploaded before and across the border");
+    const auto merged_pixels = DrawMeshes(world, {{kBelowAddress, kGlyphs, &glyph_atlas},
+                                                  {kAboveAddress, kGlyphs, &glyph_atlas},
+                                                  {kAcrossAddress, kGlyphs, &glyph_atlas}});
+    check(TextIs(merged_pixels, kGlyphs, false), "the meshes are drawn from the merged arena");
+
+    // GPU writes reach guest memory through the download path.
+    constexpr u64 kWritten = 4096;
+    const std::vector<u8> cpu(kWritten, 0x11);
+    CpuWrite(kWrittenAddress, cpu.data(), cpu.size());
+    const auto target = world.Obtain(kWrittenAddress, kWritten, true);
+    world.runtime.FillBuffer(target.first, target.second, kWritten, 0xa5a5a5a5u);
+    cache.ReadMemory(kWrittenAddress, kWritten, false);
+    const std::vector<u8> gpu_bytes(kWritten, 0xa5);
+    check(std::memcmp(GuestPointer(kWrittenAddress), gpu_bytes.data(), kWritten) == 0,
+          "GPU writes are downloaded to guest memory");
+    CpuWrite(kWrittenAddress, cpu.data(), kWritten / 2);
+    auto mixed = gpu_bytes;
+    std::copy_n(cpu.begin(), kWritten / 2, mixed.begin());
+    check(world.Holds(kWrittenAddress, mixed), "a CPU write after a download keeps both halves");
+    return drawn;
+}
+
+// Known texels through the format the device really samples.
+std::vector<u8> RunSampledFormat(Gpu& gpu, const std::string& mode, AmdGpu::DataFormat data,
+                                 AmdGpu::NumberFormat number) {
+    const auto guest = LiverpoolToVK::SurfaceFormat(data, number);
+    const auto host = gpu.instance.GetSupportedFormat(guest, vk::FormatFeatureFlagBits2::eSampledImage |
+                                                                 vk::FormatFeatureFlagBits2::eTransferDst);
+    const u32 channels = data == AmdGpu::DataFormat::Format8_8 ? 2 : 1;
+    const bool decodes = host == vk::Format::eR8Srgb || host == vk::Format::eR8G8Srgb;
+    std::vector<u8> bytes;
+    for (u32 i = 0; i < 64; ++i) {
+        bytes.push_back(u8(i * 4));
+        if (channels == 2) {
+            bytes.push_back(u8(255 - i * 3));
+        }
+    }
+    auto& texture = gpu.MakeImage(host, 8, 8, true);
+    gpu.Upload(texture, bytes, 8, 8);
+    gpu.Transition(texture, vk::ImageLayout::eShaderReadOnlyOptimal);
+    auto& target = gpu.MakeImage(kColor, kSize, kSize);
+    gpu.Transition(target, vk::ImageLayout::eColorAttachmentOptimal);
+    auto state = State(1);
+    state.color_attachments[0] = ColorTarget(target, {}, true);
+    gpu.scheduler.BeginRendering(state);
+    gpu.Record({.pipeline = gpu.PipelineFor(state, gpu.Sample(), false),
+                .push = {kFull, {}, 0.f},
+                .texture = texture.view});
+    gpu.scheduler.EndRendering();
+    const auto pixels = gpu.Read(target, vk::ImageAspectFlagBits::eColor, 4);
+    const auto expected = [&](u8 value) {
+        const float encoded = float(value) / 255.f;
+        const float linear = encoded <= 0.04045f ? encoded / 12.92f
+                                                 : std::pow((encoded + 0.055f) / 1.055f, 2.4f);
+        return int(std::lround((decodes ? linear : encoded) * 255.f));
+    };
+    bool ok = true;
+    for (u32 y = 0; y < kSize && ok; ++y) {
+        for (u32 x = 0; x < kSize && ok; ++x) {
+            const u32 texel = (y / 4) * 8 + x / 4;
+            const u8* pixel = pixels.data() + (y * kSize + x) * 4;
+            ok = std::abs(pixel[0] - expected(bytes[texel * channels])) <= 1 && pixel[2] == 0 &&
+                 pixel[3] == 255 &&
+                 (channels == 1 ? pixel[1] == 0
+                                : std::abs(pixel[1] - expected(bytes[texel * 2 + 1])) <= 1);
+        }
+    }
+    std::printf("  %s: %s sampled as %s\n", mode.c_str(), vk::to_string(guest).c_str(),
+                vk::to_string(host).c_str());
+    Check(ok, fmt::format("{}: {} sampled as {} keeps its channels, values and alpha", mode,
+                          vk::to_string(guest), vk::to_string(host)));
+    return pixels;
+}
+
+void RunFormats(Gpu& gpu, const std::string& mode, Results& exact, Results& srgb) {
+    using AmdGpu::DataFormat;
+    using AmdGpu::NumberFormat;
+    exact.pixels["R8 texels"] = RunSampledFormat(gpu, mode, DataFormat::Format8, NumberFormat::Unorm);
+    exact.pixels["R8G8 texels"] = RunSampledFormat(gpu, mode, DataFormat::Format8_8, NumberFormat::Unorm);
+    srgb.pixels["R8 sRGB"] = RunSampledFormat(gpu, mode, DataFormat::Format8, NumberFormat::Srgb);
+    srgb.pixels["R8G8 sRGB"] = RunSampledFormat(gpu, mode, DataFormat::Format8_8, NumberFormat::Srgb);
+}
+
+void SetArenaVariable(const char* value) {
+#ifdef _WIN32
+    _putenv_s(ArenaLayout::FORCE_NON_SPARSE_ENV, value);
+#else
+    setenv(ArenaLayout::FORCE_NON_SPARSE_ENV, value, 1);
+#endif
+}
+
 void SetEmulation(bool on) {
 #ifdef _WIN32
     _putenv_s("SOS_EMULATE_GPU", on ? "intel-gen9" : "");
@@ -1127,6 +1614,14 @@ int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     Results dynamic_results;
     Results classic_results;
+    Results native_srgb;
+    Results fallback_srgb;
+    SetArenaVariable("");
+    if (VirtualAlloc(reinterpret_cast<void*>(kGuestBegin), kGuestEnd - kGuestBegin,
+                     MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != reinterpret_cast<void*>(kGuestBegin)) {
+        std::printf("  [fail] guest memory at %#llx\n", static_cast<unsigned long long>(kGuestBegin));
+        return 1;
+    }
     {
         SetEmulation(false);
         Gpu gpu;
@@ -1147,6 +1642,21 @@ int main() {
             dynamic_results.pixels["interpolation " + scene] = pixels;
         }
         dynamic_results.pixels["packed vertex"] = RunPackedVertex(gpu, "native device");
+        RunFormats(gpu, "native device", dynamic_results, native_srgb);
+
+        const bool sparse = gpu.instance.IsSparseBufferBindingSupported();
+        Check(!gpu.instance.IsLegacyIntelWindows() &&
+                  ArenaModeOf(gpu.instance) == (sparse ? ArenaLayout::ArenaMode::Sparse
+                                                       : ArenaLayout::ArenaMode::FullyResidentUnsupported),
+              "a device outside the legacy Intel profile keeps its own arena mode");
+        const auto drawn = RunBufferCache(gpu, "native device", sparse);
+        dynamic_results.pixels["text meshes"] = drawn;
+        if (sparse) {
+            SetArenaVariable("1");
+            Check(RunBufferCache(gpu, "native device, forced resident", false) == drawn,
+                  "resident and sparse arenas draw the same letters on the native device");
+            SetArenaVariable("");
+        }
     }
     {
         SetEmulation(true);
@@ -1184,6 +1694,29 @@ int main() {
             classic_results.pixels["interpolation " + scene] = pixels;
         }
         classic_results.pixels["packed vertex"] = RunPackedVertex(gpu, "Intel Gen9 profile");
+        RunFormats(gpu, "Intel Gen9 profile", classic_results, fallback_srgb);
+        for (const auto& [format, pixels] : fallback_srgb.pixels) {
+            const auto& native = native_srgb.pixels[format];
+            bool visible = true;
+            for (size_t i = 0; i < pixels.size(); ++i) {
+                visible &= pixels[i] + 1 >= native[i];
+            }
+            Check(visible, "the UNORM fallback never makes a texel darker or more transparent: " + format);
+        }
+
+        const auto mode = ArenaModeOf(instance);
+        Check(instance.IsLegacyIntelWindows() && ArenaLayout::IsFullyResident(mode),
+              "the Intel Gen9 profile draws from fully resident arenas");
+        const auto drawn = RunBufferCache(gpu, "Intel Gen9 profile", false);
+        classic_results.pixels["text meshes"] = drawn;
+        if (instance.IsSparseBufferBindingSupported()) {
+            SetArenaVariable("0");
+            Check(ArenaModeOf(instance) == ArenaLayout::ArenaMode::Sparse,
+                  "SOS_FORCE_NON_SPARSE_ARENAS=0 keeps sparse arenas in the Intel Gen9 profile");
+            Check(RunBufferCache(gpu, "Intel Gen9 profile, sparse requested", true) == drawn,
+                  "sparse and resident arenas draw the same letters in the Intel Gen9 profile");
+            SetArenaVariable("");
+        }
         SetEmulation(false);
     }
     for (const auto& [scene, pixels] : dynamic_results.pixels) {

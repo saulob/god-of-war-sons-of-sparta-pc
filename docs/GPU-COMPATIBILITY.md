@@ -85,18 +85,37 @@ Fast Forward is needed for the problem.
 
 v0.3.0 leaves `VK_EXT_vertex_input_dynamic_state` off on these GPUs and drivers and keeps vertex
 formats and strides in each pipeline, because yuzu refuses the extension on the same Intel Windows
-drivers as broken. Whether that restores the missing graphics is not confirmed on the hardware. If
-it does not, `SOS_FORCE_NON_SPARSE_ARENAS=1` replaces the sparse vertex and index buffers with
-ordinary ones, to tell whether sparse binding is involved. The headless offscreen tests
-(`intel-gen9-render` group) and a manual run of the game under the emulated profile below passed;
-they exercise the capability path, not the Intel driver.
+drivers as broken.
+
+SOS-CAKPCQ (UHD Graphics, Comet Lake, driver 101.2145, v0.2.0) narrows the symptom: only accented
+letters are drawn. The game's main Latin font holds unaccented characters only, so accented letters
+come from a fallback font with its own atlas and its own small mesh. Both atlases have the same
+format (`R8Unorm`), so the format does not separate them. Mesh size can: the renderer copies vertex
+data up to 16 KiB into an ordinary stream buffer and draws anything larger from a sparse buffer
+arena. Text and scenery that lose their arena memory disappear while small meshes stay.
+
+v0.3.0 therefore also uses fully resident arenas instead of sparse ones on these GPUs and drivers,
+the same arenas Android and devices without sparse binding already use. Memory is allocated in
+16 MiB pages on first use, so graphics memory use can be somewhat higher. The log then says
+`GPU: buffer cache: legacy Intel Windows driver, using 16 MiB fully resident arenas`.
+`SOS_FORCE_NON_SPARSE_ARENAS=0` brings sparse arenas back for a comparison, and `1` forces fully
+resident arenas on any GPU.
+
+Neither v0.3.0 change is confirmed on the hardware. The headless offscreen tests
+(`intel-gen9-render` group) and an earlier manual run of the game under the emulated profile below
+passed; they exercise the capability path, not the Intel driver.
+
+The `R8Srgb` and `R8G8Srgb` warnings in these logs are not the cause of the missing text. These
+drivers cannot sample either format, so the renderer uses `R8Unorm` and `R8G8Unorm`. Channels and
+alpha are kept but the sRGB curve is not applied, which can only make a texel brighter. The atlases
+of the game's menu and dialogue fonts are linear and never take that fallback.
 
 ## Emulating the legacy Intel profile
 
 `SOS_EMULATE_GPU=intel-gen9` makes any Vulkan 1.3 GPU report only the device extensions and format
 features that the HD 530 (101.2115) and UHD 630 (101.2135) drivers report, and selects Classic
-Render Pass. Interpolation then takes the driver fallback route with the integer fix, without
-barycentrics, extended dynamic state 3, attachment feedback loops or pipeline binaries. It
+Render Pass, fixed vertex input and fully resident buffer arenas. Interpolation then takes the
+driver fallback route with the integer fix, without barycentrics, extended dynamic state 3, attachment feedback loops or pipeline binaries. It
 reproduces the capability path, not the Intel driver itself: a problem that appears only on the
 real hardware points to the driver, and its absence on another GPU does not prove the opposite.
 
@@ -177,8 +196,8 @@ None of these changes has been checked on a GPU yet.
 ## Known limitations
 
 - Missing text and scenery on HD Graphics 530 and UHD 630 (issues #2 and #9) was still reported with
-  v0.2.0, and the v0.3.0 vertex input change has not been checked on that hardware. A Bug
-  Report or a manual run from an affected system is still needed.
+  v0.2.0 (also SOS-CAKPCQ), and the v0.3.0 vertex input and buffer arena changes have not been
+  checked on that hardware. A Bug Report or a manual run from an affected system is still needed.
 - The driver branch match is intentionally limited to Gen9/Gen9.5 Windows Intel devices. A newer
   driver for those devices is still covered by the branch match; a different Intel architecture is
   not.

@@ -515,7 +515,7 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
     }
     CollectDeviceParameters();
     LogCompatibility();
-    const bool legacy_intel =
+    legacy_intel_windows =
         emulated_intel_gen9 ||
         GpuCompat::NeedsClassicRenderPass(properties.vendorID, properties.deviceID,
                                           driver_id == vk::DriverId::eIntelProprietaryWindows,
@@ -524,7 +524,7 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
                                                     .vendor_id = properties.vendorID,
                                                     .driver_id = u32(driver_id),
                                                     .name = properties.deviceName.data(),
-                                                    .legacy_intel_windows = legacy_intel},
+                                                    .legacy_intel_windows = legacy_intel_windows},
                                                    VertexInputRoute::Requested());
     Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat) + DriverCacheSuffix() +
                                     VertexInputRoute::CacheSuffix(vertex_input_choice));

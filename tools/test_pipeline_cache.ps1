@@ -73,7 +73,7 @@ $mutations = @(
     @{ Name = 'the Adreno X2-45 driver keeps dynamic vertex input'; File = $route; Old = 'return {true, "Qualcomm Adreno X2-45 Windows driver"};'; New = 'return {};' },
     @{ Name = 'the legacy Intel driver keeps dynamic vertex input'; File = $route; Old = 'return {true, "legacy Intel Windows driver"};'; New = 'return {};' },
     @{ Name = 'every GPU loses dynamic vertex input'; File = $route; Old = 'if (device.legacy_intel_windows) {'; New = 'if (true) {' },
-    @{ Name = 'the instance does not name the legacy Intel driver'; File = $instance; Old = '.legacy_intel_windows = legacy_intel}'; New = '.legacy_intel_windows = false}' },
+    @{ Name = 'the instance does not name the legacy Intel driver'; File = $instance; Old = '.legacy_intel_windows = legacy_intel_windows}'; New = '.legacy_intel_windows = false}' },
     @{ Name = 'every Qualcomm GPU loses dynamic vertex input'; File = $route; Old = 'device.driver_id != kQualcommProprietaryDriverId || at == std::string_view::npos) {'; New = 'at == std::string_view::npos) {' },
     @{ Name = 'fixed vertex input shares the dynamic caches'; File = $route; Old = 'return choice.fixed ? kCacheSuffix : "";'; New = 'return "";' },
     @{ Name = 'a request stands in for the missing extension'; File = $route; Old = "    if (extension_enabled) {`n        return Mode::Dynamic;"; New = "    if (true) {`n        return Mode::Dynamic;" },

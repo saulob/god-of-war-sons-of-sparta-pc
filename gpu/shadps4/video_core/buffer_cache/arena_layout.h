@@ -34,6 +34,7 @@ inline constexpr const char* FORCE_NON_SPARSE_ENV = "SOS_FORCE_NON_SPARSE_ARENAS
 enum class ArenaMode {
     Sparse,
     FullyResidentUnsupported,
+    FullyResidentLegacyIntel,
     FullyResidentForced,
 };
 
@@ -47,21 +48,30 @@ inline bool NonSparseArenasForced(const char* env_value) {
 }
 
 /// `sparse_supported`: Instance::IsSparseBufferBindingSupported() (features and the queue).
-inline ArenaMode SelectArenaMode(bool sparse_supported, const char* force_env_value) {
+/// `legacy_intel`: Instance::IsLegacyIntelWindows(); only "0" keeps sparse arenas there.
+inline ArenaMode SelectArenaMode(bool sparse_supported, bool legacy_intel,
+                                 const char* force_env_value) {
     if (NonSparseArenasForced(force_env_value)) {
         return ArenaMode::FullyResidentForced;
     }
-    return sparse_supported ? ArenaMode::Sparse : ArenaMode::FullyResidentUnsupported;
+    if (!sparse_supported) {
+        return ArenaMode::FullyResidentUnsupported;
+    }
+    const bool sparse_requested = force_env_value && *force_env_value;
+    return legacy_intel && !sparse_requested ? ArenaMode::FullyResidentLegacyIntel
+                                             : ArenaMode::Sparse;
 }
 
-inline ArenaMode SelectArenaModeFromEnvironment(bool sparse_supported) {
-    return SelectArenaMode(sparse_supported, std::getenv(FORCE_NON_SPARSE_ENV));
+inline ArenaMode SelectArenaModeFromEnvironment(bool sparse_supported, bool legacy_intel) {
+    return SelectArenaMode(sparse_supported, legacy_intel, std::getenv(FORCE_NON_SPARSE_ENV));
 }
 
 /// The one startup line of the fully resident mode; `missing` names what the device lacks.
 inline std::string FullyResidentStartupLine(ArenaMode mode, u64 arena_mib, const std::string& missing) {
     const std::string reason = mode == ArenaMode::FullyResidentForced
                                    ? std::string{FORCE_NON_SPARSE_ENV} + " set"
+                               : mode == ArenaMode::FullyResidentLegacyIntel
+                                   ? std::string{"legacy Intel Windows driver"}
                                    : "sparse buffers unavailable (missing " + missing + ")";
     return "GPU: buffer cache: " + reason + ", using " + std::to_string(arena_mib) +
            " MiB fully resident arenas, allocated on first use";

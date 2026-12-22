@@ -169,6 +169,7 @@ void TestModeSelection() {
         bool supported;
         const char* env;
         ArenaMode expected;
+        bool legacy_intel = false;
     } cases[] = {
         {true, nullptr, ArenaMode::Sparse},
         {true, "", ArenaMode::Sparse},
@@ -182,11 +183,18 @@ void TestModeSelection() {
         {false, "", ArenaMode::FullyResidentUnsupported},
         {false, "0", ArenaMode::FullyResidentUnsupported},
         {false, "1", ArenaMode::FullyResidentForced},
+        {true, nullptr, ArenaMode::FullyResidentLegacyIntel, true},
+        {true, "", ArenaMode::FullyResidentLegacyIntel, true},
+        {true, "0", ArenaMode::Sparse, true},
+        {true, "1", ArenaMode::FullyResidentForced, true},
+        {false, nullptr, ArenaMode::FullyResidentUnsupported, true},
+        {false, "0", ArenaMode::FullyResidentUnsupported, true},
     };
     for (const auto& c : cases) {
-        const std::string label = std::string(c.supported ? "supported" : "unsupported") + ", variable " +
+        const std::string label = std::string(c.supported ? "supported" : "unsupported") +
+                                  (c.legacy_intel ? ", legacy Intel" : "") + ", variable " +
                                   (c.env ? "\"" + std::string(c.env) + "\"" : std::string("unset"));
-        Check(Layout::SelectArenaMode(c.supported, c.env) == c.expected, "mode: " + label);
+        Check(Layout::SelectArenaMode(c.supported, c.legacy_intel, c.env) == c.expected, "mode: " + label);
         Check(Layout::IsFullyResident(c.expected) == (c.expected != ArenaMode::Sparse), "fully resident: " + label);
     }
 
@@ -196,26 +204,27 @@ void TestModeSelection() {
     for (const auto& c : cases) {
         SetForceEnvironment(c.env);
         const char* seen = std::getenv(Layout::FORCE_NON_SPARSE_ENV);
-        Check(Layout::SelectArenaModeFromEnvironment(c.supported) == Layout::SelectArenaMode(c.supported, seen),
+        Check(Layout::SelectArenaModeFromEnvironment(c.supported, c.legacy_intel) ==
+                  Layout::SelectArenaMode(c.supported, c.legacy_intel, seen),
               "the environment helper agrees with the pure selection");
         if (c.env && *c.env) {
-            Check(Layout::SelectArenaModeFromEnvironment(c.supported) == c.expected,
+            Check(Layout::SelectArenaModeFromEnvironment(c.supported, c.legacy_intel) == c.expected,
                   std::string("the environment value \"") + c.env + "\" selects its mode");
         }
     }
     SetForceEnvironment(nullptr);
-    Check(Layout::SelectArenaModeFromEnvironment(true) == ArenaMode::Sparse, "unset: sparse on a sparse device");
+    Check(Layout::SelectArenaModeFromEnvironment(true, false) == ArenaMode::Sparse, "unset: sparse on a sparse device");
     SetForceEnvironment("1");
-    Check(Layout::SelectArenaModeFromEnvironment(true) == ArenaMode::FullyResidentForced, "1 forces fully resident arenas");
+    Check(Layout::SelectArenaModeFromEnvironment(true, false) == ArenaMode::FullyResidentForced, "1 forces fully resident arenas");
     SetForceEnvironment("0");
-    Check(Layout::SelectArenaModeFromEnvironment(true) == ArenaMode::Sparse, "0 keeps sparse arenas");
+    Check(Layout::SelectArenaModeFromEnvironment(true, false) == ArenaMode::Sparse, "0 keeps sparse arenas");
     SetForceEnvironment(saved ? saved_copy.c_str() : nullptr);
 
     // The production capability check (Instance::IsSparseBufferBindingSupported): the device features and its
     // graphics queue all have to offer sparse binding.
     using Vulkan::GpuCompat::SparseBuffersSupported;
     const auto mode = [](bool binding, bool residency, bool queue) {
-        return Layout::SelectArenaMode(SparseBuffersSupported(binding, residency, queue), nullptr);
+        return Layout::SelectArenaMode(SparseBuffersSupported(binding, residency, queue), false, nullptr);
     };
     Check(mode(true, true, true) == ArenaMode::Sparse, "a sparse device and queue keep sparse arenas");
     Check(mode(false, true, true) == ArenaMode::FullyResidentUnsupported, "no sparseBinding: fully resident");
@@ -233,6 +242,10 @@ void TestModeSelection() {
     Check(Has(forced, "SOS_FORCE_NON_SPARSE_ARENAS set") && Has(forced, "using 4 MiB fully resident arenas") &&
               !Has(forced, "missing"),
           "the forced line names the variable and the arena size: " + forced);
+    const std::string intel = Layout::FullyResidentStartupLine(ArenaMode::FullyResidentLegacyIntel, 16, "");
+    Check(Has(intel, "GPU: buffer cache: legacy Intel Windows driver, using 16 MiB fully resident arenas") &&
+              !Has(intel, "missing"),
+          "the legacy Intel line names the driver and the arena size: " + intel);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -769,9 +782,10 @@ void TestBufferCacheSources() {
               Has(instance_h, "GpuCompat::SparseBuffersSupported(features.sparseBinding,"),
           "the instance's sparse check is the tested GpuCompat one");
     const std::string ctor = Body(cache, "BufferCache::BufferCache(");
-    Check(Has(ctor, "ArenaLayout::SelectArenaModeFromEnvironment(instance.IsSparseBufferBindingSupported())") &&
+    Check(Has(ctor, "ArenaLayout::SelectArenaModeFromEnvironment(\n"
+                    "        instance.IsSparseBufferBindingSupported(), instance.IsLegacyIntelWindows());") &&
               Has(ctor, "sparse_arenas = !ArenaLayout::IsFullyResident(arena_mode);"),
-          "the constructor selects the arena mode from the device, its queue and the variable");
+          "the constructor selects the arena mode from the device, its queue, its driver and the variable");
     Check(Count(cache, "std::getenv(") == 0 && Count(layout, "std::getenv(FORCE_NON_SPARSE_ENV)") == 1,
           "the variable is read only through the tested helper");
     Check(Count(cache, "ArenaMode::FullyResidentForced") == 0 && Count(cache, "ArenaMode::FullyResidentUnsupported") == 0 &&

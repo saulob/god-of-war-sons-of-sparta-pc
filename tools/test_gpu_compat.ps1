@@ -55,7 +55,7 @@ $mutations = @(
     @{ Name = 'the nudge scale is lost'; File = $nudge; Old = 'constexpr float InterpolatedIntegerScale = 1.0f + 1.0f / 65536.0f;'; New = 'constexpr float InterpolatedIntegerScale = 1.0f;' },
     @{ Name = 'ShaderBinaryVersion omits the flat P0 change'; File = $serialization; Old = 'static constexpr u32 ShaderBinaryVersion = 13u;'; New = 'static constexpr u32 ShaderBinaryVersion = 10u;' },
     @{ Name = 'the sparse check ignores the queue'; File = $compat; Old = 'return sparse_binding && sparse_residency_buffer && queue_sparse_binding;'; New = 'return sparse_binding && sparse_residency_buffer;' },
-    @{ Name = 'the buffer cache ignores missing sparse support'; File = $bufferCache; Old = 'ArenaLayout::SelectArenaModeFromEnvironment(instance.IsSparseBufferBindingSupported())'; New = 'ArenaLayout::SelectArenaModeFromEnvironment(true)' },
+    @{ Name = 'the buffer cache ignores missing sparse support'; File = $bufferCache; Old = '        instance.IsSparseBufferBindingSupported(), instance.IsLegacyIntelWindows());'; New = '        true, instance.IsLegacyIntelWindows());' },
     @{ Name = 'the queue sparse flag is not recorded'; File = $instance; Old = "queue_sparse_binding = static_cast<bool>(family_properties[queue_family_index].queueFlags &`n                                             vk::QueueFlagBits::eSparseBinding);"; New = 'queue_sparse_binding = true;' },
     @{ Name = 'every budget crossing warns'; File = $compat; Old = 'return now_over && !reported[heap].exchange(true, std::memory_order_relaxed);'; New = 'return now_over;' },
     @{ Name = 'the budget hysteresis is lost'; File = $compat; Old = 'const bool now_over = was_over ? used > budget - budget / 10 : used > budget;'; New = 'const bool now_over = used > budget;' },
