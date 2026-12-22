@@ -600,8 +600,10 @@ void WindowSDL::FollowDisplayRefresh() {
             }
         }
     }
+    const bool display_paced = DcpFramePacing::DisplayPacesPresents(DcpSettings::Get().vsync.load(std::memory_order_relaxed),
+                                                                    DcpPresent::GamescopeSession());
     if (const u64 live = refresh_follower.Observe(DcpSettings::Get().display_refresh_hz.load(std::memory_order_relaxed),
-                                                  now)) {
+                                                  now, display_paced)) {
         DcpFramePacing::g_live_vblank.target.store(live, std::memory_order_relaxed);
     }
 }

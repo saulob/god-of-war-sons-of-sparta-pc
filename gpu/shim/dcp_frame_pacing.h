@@ -107,12 +107,13 @@ inline std::string ModeName(int setting) {
 }
 
 // ---- The display refresh changing at runtime (a Steam Deck switched between 60 and 90 Hz, the window moved to
-// another monitor). The Frame rate is read once at startup and VSync and Gamescope are fixed for the session, so only
-// the display refresh can move the guest vblank. The window thread debounces the refresh it sees; a value that stays
-// kRefreshSettleMs is published with the vblank it gives, and the present thread reads that with one relaxed load per
-// vblank and retimes its period from the next vblank on. The game's clock (sceKernelGetProcessTimeCounter, the host's
-// monotonic clock) and its fixed 1/60 s physics step do not depend on the vblank, so the game's speed never changes;
-// only the number of new frames a second does, exactly as when the same rate is chosen at startup.
+// another monitor) or VSync switched in the menu. The Frame rate is read once at startup and Gamescope is fixed for the
+// session, so only these two move the guest vblank. The window thread debounces the refresh it sees; a value that stays
+// kRefreshSettleMs, or a VSync change at once, is published with the vblank it gives, and the present thread reads that
+// with one relaxed load per vblank and retimes its period from the next vblank on. The game's clock
+// (sceKernelGetProcessTimeCounter, the host's monotonic clock) and its fixed 1/60 s physics step do not depend on the
+// vblank, so the game's speed never changes; only the number of new frames a second does, exactly as when the same rate
+// is chosen at startup.
 
 inline constexpr std::uint64_t kRefreshSettleMs = 500;
 // Lines the present thread logs for refresh changes; a display that keeps flapping is not logged forever.
@@ -142,6 +143,7 @@ inline LiveVblank g_live_vblank;
 
 // Window thread only: follows the display refresh and returns a PackLive value once a different nominal rate has held
 // for kRefreshSettleMs, else 0. A rate that goes back before it settles, or an unknown (0) refresh, changes nothing.
+// VSync switched live is published at once: a vblank left above a FIFO display queues frames that are shown late.
 class RefreshFollower {
 public:
     bool Started() const {
@@ -156,9 +158,17 @@ public:
         started_ = true;
     }
 
-    std::uint64_t Observe(double display_hz, std::uint64_t now_ms) {
+    std::uint64_t Observe(double display_hz, std::uint64_t now_ms, bool display_paced) {
         if (!started_) {
             return 0;
+        }
+        if (display_paced != display_paced_) {
+            const unsigned before = GuestVblankHz(setting_, display_paced_, applied_);
+            display_paced_ = display_paced;
+            const unsigned after = GuestVblankHz(setting_, display_paced_, applied_);
+            if (after != before) {
+                return PackLive(static_cast<unsigned>(applied_), after);
+            }
         }
         const int nominal = display_hz > 0.0 ? NominalHz(display_hz) : 0;
         if (nominal <= 0 || nominal == applied_) {
@@ -201,6 +211,10 @@ inline bool RefreshChangeLine(unsigned& lines, unsigned display_from, unsigned d
     }
     if (lines++ == kRefreshLogLines) {
         std::snprintf(line, size, "VideoOut: further display refresh changes are not logged");
+        return true;
+    }
+    if (display_from == display_to) {
+        std::snprintf(line, size, "VideoOut: VSync changed, guest vblank %u -> %u Hz", vblank_from, vblank_to);
         return true;
     }
     std::snprintf(line, size, "VideoOut: display refresh changed %u -> %u Hz, guest vblank %u -> %u Hz", display_from,

@@ -2,7 +2,8 @@
 # slots, no drift over 10 minutes, a stall reanchors without a burst, every rate against every display refresh, original
 # 30 and 60, the guest-driven high rate and its wiring, the Gamescope display-paced rule, the swap queue (a redraw is
 # never flip backlog and never runs ahead of a flip), display refresh changes at runtime (debounced, retimed without a
-# burst or drift, the guest clock unaffected, the reported refresh fixed), plus mutated copies the same test must reject.
+# burst or drift, the guest clock unaffected, the reported refresh fixed), VSync switched live (the vblank a start with it
+# gives, no flips queued behind FIFO), plus mutated copies the same test must reject.
 [CmdletBinding()]
 param()
 
@@ -45,7 +46,11 @@ $mutations = @(
     @{ Name = 'refresh change lines are unbounded'; File = $policy; Old = "    if (lines > kRefreshLogLines) {`n        return false;"; New = "    if (false) {`n        return false;" },
     @{ Name = 'the reported refresh rate flips with the vblank'; File = $driver; Old = "        EmulatorSettings.SetVblankFrequency(to);`n    }"; New = "        EmulatorSettings.SetVblankFrequency(to);`n        (void)SCE_VIDEO_OUT_REFRESH_RATE_119_88HZ; // main_port.resolution.refresh_rate`n    }" },
     @{ Name = 'Gamescope does not let the vblank follow the panel'; File = $policy; Old = '        display_paced_ = ((policy >> 62) & 1u) != 0;'; New = '        display_paced_ = false;' },
-    @{ Name = 'the display mode is never read again without an event'; File = 'gpu/shim/window.cpp'; Old = '    if (now - refresh_polled_at >= 2000) {'; New = '    if (false) {' }
+    @{ Name = 'the display mode is never read again without an event'; File = 'gpu/shim/window.cpp'; Old = '    if (now - refresh_polled_at >= 2000) {'; New = '    if (false) {' },
+    @{ Name = 'VSync switched live leaves the guest vblank as it was'; File = $policy; Old = 'if (display_paced != display_paced_) {'; New = 'if (false) {' },
+    @{ Name = 'every VSync switch is published, also one that changes no vblank'; File = $policy; Old = 'if (after != before) {'; New = 'if (true) {' },
+    @{ Name = 'the window thread ignores the VSync setting'; File = 'gpu/shim/window.cpp'; Old = 'DcpFramePacing::DisplayPacesPresents(DcpSettings::Get().vsync.load(std::memory_order_relaxed),'; New = 'DcpFramePacing::DisplayPacesPresents(true,' },
+    @{ Name = 'a VSync switch is logged as a display change'; File = $policy; Old = '    if (display_from == display_to) {'; New = '    if (false) {' }
 )
 $window = 'gpu/shim/window.cpp'
 $code = Invoke-HostMutationTest -Name 'frame_pacing' -Root $root -Test 'tests/frame_pacing_tests.cpp' `

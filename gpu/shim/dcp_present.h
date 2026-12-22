@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -275,6 +277,11 @@ public:
         return recreate;
     }
 
+    /// The pending recreation was asked for by a suboptimal result alone.
+    bool OnlySuboptimal() const {
+        return recreate && suboptimal_only;
+    }
+
     void RequestRecreation() {
         RequestRequired();
     }
@@ -471,6 +478,85 @@ struct Size {
     std::uint32_t width;
     std::uint32_t height;
     bool operator==(const Size&) const = default;
+};
+
+/// What one swapchain was created with.
+struct ChainState {
+    Size extent{};
+    Mode mode = Mode::Fifo;
+    bool vsync = true;
+    bool hdr = false;
+    std::uint32_t surface = 0; ///< counts the surfaces made so far
+};
+
+enum class RecreateReason : unsigned { Surface, VSync, Hdr, Size, Suboptimal, OutOfDate, Count };
+
+inline RecreateReason WhyRecreated(const ChainState& before, const ChainState& now, bool suboptimal) {
+    if (now.surface != before.surface) {
+        return RecreateReason::Surface;
+    }
+    if (now.vsync != before.vsync || now.mode != before.mode) {
+        return RecreateReason::VSync;
+    }
+    if (now.hdr != before.hdr) {
+        return RecreateReason::Hdr;
+    }
+    if (now.extent != before.extent) {
+        return RecreateReason::Size;
+    }
+    return suboptimal ? RecreateReason::Suboptimal : RecreateReason::OutOfDate;
+}
+
+inline const char* RecreateReasonName(RecreateReason reason) {
+    switch (reason) {
+    case RecreateReason::Surface:
+        return "new surface";
+    case RecreateReason::VSync:
+        return "VSync changed";
+    case RecreateReason::Hdr:
+        return "HDR changed";
+    case RecreateReason::Size:
+        return "size changed";
+    case RecreateReason::Suboptimal:
+        return "suboptimal";
+    default:
+        return "out of date or window restored";
+    }
+}
+
+inline const char* ModeName(Mode mode) {
+    switch (mode) {
+    case Mode::Immediate:
+        return "Immediate";
+    case Mode::Mailbox:
+        return "Mailbox";
+    default:
+        return "Fifo";
+    }
+}
+
+/// One line per recreation, bounded for each reason: dragging the window's edge leaves the other reasons their lines.
+class RecreationLog {
+public:
+    static constexpr unsigned kLinesPerReason = 8;
+
+    bool Line(const ChainState& before, const ChainState& now, bool suboptimal, char* line, std::size_t size) {
+        const RecreateReason reason = WhyRecreated(before, now, suboptimal);
+        unsigned& written = lines[static_cast<unsigned>(reason)];
+        if (written > kLinesPerReason) {
+            return false;
+        }
+        if (written++ == kLinesPerReason) {
+            std::snprintf(line, size, "Swapchain: further recreations are not logged (%s)", RecreateReasonName(reason));
+            return true;
+        }
+        std::snprintf(line, size, "Swapchain: recreated (%s), %ux%u, VSync %s, %s", RecreateReasonName(reason),
+                      now.extent.width, now.extent.height, now.vsync ? "on" : "off", ModeName(now.mode));
+        return true;
+    }
+
+private:
+    unsigned lines[static_cast<unsigned>(RecreateReason::Count)] = {};
 };
 
 struct Region {

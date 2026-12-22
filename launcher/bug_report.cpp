@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <system_error>
+#include <utility>
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
 #endif
@@ -48,6 +49,7 @@ constexpr std::string_view kDesktopFactPrefixes[] = {
     "Build: ", "Eboot SHA-256: ", "Settings: God of War", "CPU: ", "Renderer: ", "Display: ", "GPU: selected ",
     "GPU: Vulkan device ", "GPU: driver ", "GPU: Vulkan compatibility: ", "GPU: compatibility vendor=", "GPU: vertex input ",
     "Issue84 diag: active ", "Issue84 summary f=300 ", "Pipeline creation: failure ", "Swapchain: images requested ",
+    "Swapchain: surface present modes ", "Window: display ", "VideoOut: vblank ",
 };
 constexpr std::string_view kDesktopFactExclusion = "GPU: Vulkan device extensions: ";
 constexpr size_t kMostSessionFactsBytes = 8 * 1024;
@@ -59,6 +61,12 @@ struct PerformanceMark {
 };
 constexpr PerformanceMark kPerformanceMarks[] = {{"AvPlayer stats: ", 1}, {"game boot heartbeat: video: ", 1},
                                                  {"android_performance_hints: ", 1}, {"Performance timeline: ", 1}, {"Performance: ", 6}};
+// The newest of these go with a clipped log in the order they were written, wherever in the session they are.
+constexpr PerformanceMark kDisplayMarks[] = {
+    {"Swapchain: VSync ", 1}, {"Swapchain: recreated ", 4}, {"GPU: game image ", 1}, {"VideoOut: VSync changed", 1},
+    {"VideoOut: display refresh changed ", 1}, {"Window: surface ", 1}, {"Window: Windowed", 1}, {"Window: Borderless Fullscreen", 1}};
+constexpr uintmax_t kDisplayScanBytes = 8 * 1024 * 1024;
+constexpr size_t kMostDisplayLineChars = 300;
 constexpr std::string_view kLogSuffix = ".log";
 constexpr std::string_view kDumpSuffix = ".dmp";
 constexpr char kMinidumpSignature[] = {'M', 'D', 'M', 'P'};
@@ -573,6 +581,33 @@ std::string SessionFacts(std::string_view head) {
     return facts;
 }
 
+static std::string LatestDisplayLines(const fs::path& file) {
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(file, ec);
+    std::ifstream in(file, std::ios::binary);
+    if (ec || !in) return {};
+    std::string line;
+    if (size > kDisplayScanBytes) {
+        in.seekg(std::streamoff(size - kDisplayScanBytes));
+        std::getline(in, line);
+    }
+    std::vector<std::pair<size_t, std::string>> found[std::size(kDisplayMarks)];
+    for (size_t number = 0; std::getline(in, line); ++number) {
+        for (size_t i = 0; i < std::size(kDisplayMarks); ++i) {
+            if (line.find(kDisplayMarks[i].mark) == std::string::npos) continue;
+            if (found[i].size() == kDisplayMarks[i].lines) found[i].erase(found[i].begin());
+            found[i].emplace_back(number, BoundedSingleLine(line, kMostDisplayLineChars));
+            break;
+        }
+    }
+    std::vector<std::pair<size_t, std::string>> latest;
+    for (const auto& lines : found) latest.insert(latest.end(), lines.begin(), lines.end());
+    std::sort(latest.begin(), latest.end());
+    std::string text;
+    for (const auto& [number, kept] : latest) text += kept + "\n";
+    return text;
+}
+
 std::string DumpNameOf(std::string_view log_name) {
     if (!IsDesktopLogName(log_name)) return {};
     return std::string(log_name.substr(0, log_name.size() - kLogSuffix.size())) + std::string(kDumpSuffix);
@@ -790,6 +825,8 @@ std::optional<BugReportPackage> BuildBugReportPackage(std::string_view descripti
         std::string prefix;
         const std::string session_facts = ScrubText(SessionFacts(SessionHead(log.path)), private_facts);
         if (!session_facts.empty()) prefix = "== session facts from the start of the log ==\n" + session_facts;
+        const std::string display = ScrubText(LatestDisplayLines(log.path), private_facts);
+        if (!display.empty()) prefix += "== latest display lines ==\n" + display;
         std::string performance;
         for (const auto& [mark, lines] : kPerformanceMarks) {
             std::string newest;

@@ -95,6 +95,10 @@ try {
     $result = $run.Code
 
     $mutations = @(
+        @{ Name = 'a clipped log loses its latest display lines'; File = 'launcher/bug_report.cpp'; Old = 'if (!display.empty()) prefix +='; New = 'if (false) prefix +=' },
+        @{ Name = 'only the end of the log is searched for display lines'; File = 'launcher/bug_report.cpp'; Old = 'kDisplayScanBytes = 8 * 1024 * 1024;'; New = 'kDisplayScanBytes = 256 * 1024;' },
+        @{ Name = 'the display lines lose their order'; File = 'launcher/bug_report.cpp'; Old = '    std::sort(latest.begin(), latest.end());'; New = '' },
+        @{ Name = 'the session facts lose the vblank'; File = 'launcher/bug_report.cpp'; Old = ', "VideoOut: vblank ",'; New = ',' },
         @{ Name = 'a clipped log keeps one performance window'; File = 'launcher/bug_report.cpp'; Old = '{"Performance: ", 6}'; New = '{"Performance: ", 1}' },
         @{ Name = 'a clipped log loses the startup times'; File = 'launcher/bug_report.cpp'; Old = '{"Performance timeline: ", 1}, '; New = '' },
         @{ Name = 'unrelated dump name accepted as same execution'; File = 'launcher/bug_report.cpp'; Old = 'if (expected.empty() || Utf8(dump.filename()) != expected) return DumpProblem::kNotThisLog;'; New = 'if (expected.empty()) return DumpProblem::kNotThisLog;' },

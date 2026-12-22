@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include "dcp_present.h"
 
@@ -338,6 +339,12 @@ struct LifecycleModel {
     bool surface_zero = false;
     bool surface_lost = false; ///< Swapchain::surface_lost
     bool vsync_changed = false;
+    bool vsync = true;
+    std::vector<int> surface_modes{0, 1, 2};
+    DcpPresent::Mode mode = DcpPresent::Mode::Fifo;
+    DcpPresent::ChainState created{{1920, 1080}};
+    DcpPresent::RecreationLog log;
+    std::vector<std::string> lines;
     bool fatal = false;
     std::uint32_t swapchain_width = 1920;
     std::uint32_t swapchain_height = 1080;
@@ -358,6 +365,17 @@ struct LifecycleModel {
         return (!gamescope && !visibility.Visible()) || surface_zero || window_width == 0 || window_height == 0;
     }
 
+    // The menu's VSync switch; Swapchain::UpdateVsync takes it on the next frame.
+    void SetVsync(bool on) {
+        vsync_changed = on != vsync;
+        vsync = on;
+    }
+
+    void Resize(std::uint32_t w, std::uint32_t h) {
+        window_width = w;
+        window_height = h;
+    }
+
     // Swapchain::Create: a lost surface is replaced first, an empty one keeps the recreation pending.
     bool Create() {
         if (surface_lost) {
@@ -367,15 +385,24 @@ struct LifecycleModel {
             }
             surface_lost = false;
             ++surfaces_replaced;
+            mode = DcpPresent::ChooseFromSurface(vsync, surface_modes);
         }
         if (surface_zero) {
             health.RequestRecreation();
             return false;
         }
+        const bool suboptimal = health.OnlySuboptimal();
         health.Recreated();
         swapchain_width = window_width;
         swapchain_height = window_height;
         ++recreations;
+        const DcpPresent::ChainState now{{swapchain_width, swapchain_height}, mode, vsync, false,
+                                         std::uint32_t(surfaces_replaced)};
+        char line[160];
+        if (log.Line(created, now, suboptimal, line, sizeof(line))) {
+            lines.push_back(line);
+        }
+        created = now;
         return true;
     }
 
@@ -410,6 +437,7 @@ struct LifecycleModel {
         }
         if (vsync_changed) {
             vsync_changed = false;
+            mode = DcpPresent::ChooseFromSurface(vsync, surface_modes);
             Create();
         }
         if (window_width != swapchain_width || window_height != swapchain_height || health.NeedsRecreation()) {
@@ -825,6 +853,153 @@ void TestWindowVisibilityWiring() {
           "the presenter reads the visibility with one atomic load");
 }
 
+// SOS-LFGPUV: whatever recreates the swapchain, VSync on stays FIFO and VSync off stays what the surface offers.
+void TestPresentModeSurvivesRecreations() {
+    using DcpPresent::Mode;
+    struct Surface {
+        std::vector<int> modes;
+        Mode off;
+    };
+    const Surface surfaces[] = {{{0, 1, 2, 3}, Mode::Mailbox}, {{0, 2, 3}, Mode::Immediate}, {{2}, Mode::Fifo}, {{}, Mode::Fifo}};
+    for (const Surface& surface : surfaces) {
+        for (const bool vsync : {true, false}) {
+            LifecycleModel m;
+            m.surface_modes = surface.modes;
+            m.SetVsync(vsync);
+            m.Frame();
+            const Mode want = vsync ? Mode::Fifo : surface.off;
+            const auto holds = [&](const char* after) {
+                m.Frames(3);
+                Check(m.mode == want && m.created.mode == want && m.created.vsync == vsync,
+                      std::string("VSync ") + (vsync ? "on" : "off") + " keeps its present mode after " + after);
+            };
+            holds("the start");
+            m.Resize(1920, 1017);
+            holds("a windowed resize");
+            m.Resize(1920, 1080);
+            holds("Borderless Fullscreen");
+            m.Resize(1280, 720);
+            holds("a smaller window");
+            m.Frame(SwapResult::OutOfDate);
+            holds("an out-of-date acquire");
+            m.Frame(SwapResult::Success, SwapResult::OutOfDate);
+            holds("an out-of-date present");
+            m.Frame(SwapResult::Suboptimal, SwapResult::Suboptimal);
+            holds("a suboptimal surface");
+            m.Apply(WindowEvent::Minimized);
+            m.surface_zero = true;
+            m.Frames(5);
+            m.Apply(WindowEvent::Restored);
+            m.surface_zero = false;
+            holds("minimize and restore");
+            m.Frame(SwapResult::Success, SwapResult::Success, true);
+            holds("a lost surface");
+            Check(m.surfaces_replaced == 1 && !m.fatal, "the lost surface was replaced once");
+            m.SetVsync(!vsync);
+            m.Frame();
+            Check(m.mode == (vsync ? surface.off : Mode::Fifo), "a switch in the menu applies on the next frame");
+            m.SetVsync(vsync);
+            holds("switching VSync there and back");
+        }
+    }
+
+    const std::string swapchain = Source("gpu/shadps4/video_core/renderer_vulkan/vk_swapchain.cpp");
+    size_t assigned = 0;
+    for (size_t at = 0; (at = swapchain.find(" present_mode = ", at)) != std::string::npos; ++at) {
+        ++assigned;
+    }
+    const std::string find_mode = Body(swapchain, "void Swapchain::FindPresentMode() {", "\n}\n");
+    Check(assigned == 2 && Contains(find_mode, "vsync = DcpSettings::Get().vsync;") &&
+              Contains(find_mode, "        present_mode = vk::PresentModeKHR::eFifo;\n") &&
+              Contains(find_mode, "present_mode = vk::PresentModeKHR(DcpPresent::ChooseFromSurface(vsync, available));"),
+          "only FindPresentMode picks the present mode, always from the setting");
+    Check(Contains(Body(swapchain, "bool Swapchain::Create(u32 width_, u32 height_) {", "\n}\n"),
+                   "        .presentMode = present_mode,\n"),
+          "every creation uses that mode");
+}
+
+// The report's window: 1280x720 in 1920x1017, then in 1920x1080. The render resolution only decides what is sampled;
+// the presented frame, and so its queue, fence and present, are those of a 1920x1080 game.
+void TestRenderResolutionNeverReachesThePresent() {
+    using DcpPresent::GameFrameSize;
+    using DcpPresent::Size;
+    const auto frame = [](Size game, Size surface) {
+        return GameFrameSize(surface, static_cast<float>(game.width) / static_cast<float>(game.height));
+    };
+    const Size low{1280, 720}, native{1920, 1080};
+    Check(frame(low, {1920, 1017}) == Size{1808, 1017} && frame(native, {1920, 1017}) == Size{1808, 1017},
+          "the windowed frame of the report is 1808x1017 at both render resolutions");
+    for (const Size surface : {Size{1920, 1080}, Size{1920, 1017}, Size{2560, 1440}, Size{3440, 1440}, Size{1280, 800}}) {
+        Check(frame(low, surface) == frame(native, surface) &&
+                  DcpPresent::DestinationRegion(frame(low, surface), surface, false) ==
+                      DcpPresent::DestinationRegion(frame(native, surface), surface, false),
+              "720p and 1080p give the same frame and the same region of " + std::to_string(surface.width) + "x" +
+                  std::to_string(surface.height));
+    }
+
+    const std::string presenter = Source("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp");
+    const std::string prepare = Body(presenter, "Frame* Presenter::PrepareFrame(", "\n}\n");
+    Check(InOrder(prepare, "runtime.Transit(&image, vk::ImageLayout::eShaderReadOnlyOptimal,", "smaa_pass.Render(") &&
+              InOrder(prepare, "image_view = fsr_pass.Render(", "pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);") &&
+              InOrder(prepare, "pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);",
+                      "frame->ready_tick = draw_scheduler.CurrentTick();") &&
+              InOrder(prepare, "frame->ready_tick = draw_scheduler.CurrentTick();", "draw_scheduler.Flush(info);"),
+          "the game image is made readable before the scaling, and the scaled frame signals after it");
+    Check(Contains(presenter, "device.waitForFences(frame->present_done, false,") &&
+              InOrder(presenter, "info.AddWait(frame->ready_semaphore, frame->ready_tick);", "info.AddSignal(frame->present_done);"),
+          "the present waits for the scaled frame, and the frame is reused only after its present");
+}
+
+void TestRecreationLog() {
+    using DcpPresent::ChainState;
+    using DcpPresent::Mode;
+    using DcpPresent::RecreationLog;
+    LifecycleModel m;
+    m.Frames(5);
+    Check(m.lines.empty(), "frames alone log nothing");
+    m.Resize(1920, 1017);
+    m.Frames(5);
+    m.SetVsync(false);
+    m.Frames(5);
+    m.Frame(SwapResult::OutOfDate);
+    m.Frame(SwapResult::Success, SwapResult::Success, true);
+    m.Frames(5);
+    const std::vector<std::string> want = {
+        "Swapchain: recreated (size changed), 1920x1017, VSync on, Fifo",
+        "Swapchain: recreated (VSync changed), 1920x1017, VSync off, Mailbox",
+        "Swapchain: recreated (out of date or window restored), 1920x1017, VSync off, Mailbox",
+        "Swapchain: recreated (new surface), 1920x1017, VSync off, Mailbox"};
+    Check(m.lines == want, "each recreation says why, at what size and with which VSync and present mode");
+    LifecycleModel kept;
+    kept.Frame(SwapResult::Suboptimal, SwapResult::Suboptimal);
+    kept.Frames(5);
+    Check(kept.lines.size() == 1 && Contains(kept.lines[0], "recreated (suboptimal)"), "an optional recreation says so");
+
+    RecreationLog log;
+    ChainState state{{1280, 720}};
+    char line[160];
+    int written = 0;
+    for (std::uint32_t i = 0; i < 1000; ++i) {
+        ChainState next = state;
+        ++next.extent.width;
+        written += log.Line(state, next, false, line, sizeof(line)) ? 1 : 0;
+        state = next;
+    }
+    Check(written == int(RecreationLog::kLinesPerReason) + 1 && Contains(line, "further recreations are not logged (size changed)"),
+          "dragging the window's edge is logged a bounded number of times");
+    ChainState off = state;
+    off.vsync = false;
+    off.mode = Mode::Immediate;
+    Check(log.Line(state, off, false, line, sizeof(line)) && Contains(line, "(VSync changed), 2280x720, VSync off, Immediate"),
+          "and a later VSync change still gets its line");
+
+    const std::string swapchain = Source("gpu/shadps4/video_core/renderer_vulkan/vk_swapchain.cpp");
+    const std::string create = Body(swapchain, "bool Swapchain::Create(u32 width_, u32 height_) {", "\n}\n");
+    Check(InOrder(create, "const bool suboptimal = health.OnlySuboptimal();", "health.Recreated();") &&
+              InOrder(create, "SetupImages();", "LogRecreation(suboptimal);"),
+          "the swapchain logs a recreation once it succeeded");
+}
+
 // SOS-BXG9UT (KDE Wayland, Gamescope off): the window was reported 1755x987 (the Windowed size setting) while the
 // swapchain was 2194x1234. A Wayland surface has no currentExtent: the swapchain takes the window's pixel size, clamped
 // to the surface limits, never the logical size; a surface with a fixed size keeps it.
@@ -902,6 +1077,9 @@ int main() {
     TestPresenterGateWiring();
     TestSurfaceLostWiring();
     TestWindowVisibilityWiring();
+    TestPresentModeSurvivesRecreations();
+    TestRenderResolutionNeverReachesThePresent();
+    TestRecreationLog();
     std::printf("presentation swapchain: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

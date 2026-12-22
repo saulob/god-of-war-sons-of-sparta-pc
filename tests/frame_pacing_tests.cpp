@@ -410,12 +410,21 @@ struct Published {
     std::uint64_t live;
 };
 
-std::vector<Published> Follow(std::uint64_t policy, const RefreshTimeline& timeline, std::uint64_t until_ms) {
+// `toggled_at`: when the menu switches VSync; it starts as the policy has it.
+std::vector<Published> Follow(std::uint64_t policy, const RefreshTimeline& timeline, std::uint64_t until_ms,
+                              const std::vector<std::uint64_t>& toggled_at = {}, bool compositor_paced = false) {
     Pacing::RefreshFollower follower;
     follower.Start(policy);
+    bool vsync = ((policy >> 62) & 1u) != 0 && !compositor_paced;
+    size_t toggles = 0;
     std::vector<Published> published;
     for (std::uint64_t ms = 0; ms <= until_ms; ms += 2) {
-        if (const std::uint64_t live = follower.Observe(timeline.At(ms), ms)) {
+        if (toggles < toggled_at.size() && ms >= toggled_at[toggles]) {
+            ++toggles;
+            vsync = !vsync;
+        }
+        const bool paced = Pacing::DisplayPacesPresents(vsync, compositor_paced);
+        if (const std::uint64_t live = follower.Observe(timeline.At(ms), ms, paced)) {
             published.push_back({ms, live});
         }
     }
@@ -457,6 +466,74 @@ void TestRefreshFollower() {
     const auto desktop = Follow(Pacing::PackPolicy(120, false, 60), deck, 30000);
     Check(desktop.size() == 2 && Pacing::LiveVblankHz(desktop[0].live) == 120 && Pacing::LiveVblankHz(desktop[1].live) == 120,
           "VSync off outside Gamescope keeps 120 whatever the display");
+}
+
+// SOS-LFGPUV: VSync switched in the menu changes the present mode at once; the guest vblank must follow it as if the
+// game had been started that way.
+void TestVsyncSwitchedLive() {
+    const RefreshTimeline at60{{{0, 60.0}}};
+    for (const int setting : Pacing::kFrameRateModes) {
+        for (const int display : {60, 90, 144, 240}) {
+            const RefreshTimeline steady{{{0, double(display)}}};
+            for (const bool vsync : {false, true}) {
+                const unsigned start = Pacing::GuestVblankHz(setting, vsync, display);
+                const unsigned switched = Pacing::GuestVblankHz(setting, !vsync, display);
+                const auto changes = Follow(Pacing::PackPolicy(setting, vsync, unsigned(display)), steady, 6000, {2000, 4000});
+                const std::string name = Pacing::ModeName(setting) + " FPS at " + std::to_string(display) + " Hz, VSync " +
+                                         (vsync ? "on -> off -> on" : "off -> on -> off");
+                if (start == switched) {
+                    Check(changes.empty(), name + ": the vblank is the same and nothing is published");
+                    continue;
+                }
+                Check(changes.size() == 2 && changes[0].at_ms == 2000 && Pacing::RetimeHz(start, changes[0].live) == switched &&
+                          changes[1].at_ms == 4000 && Pacing::RetimeHz(switched, changes[1].live) == start,
+                      name + ": each switch gives at once the vblank a start with that setting has");
+            }
+        }
+    }
+    Check(Follow(Pacing::PackPolicy(0, false, 0), RefreshTimeline{{{0, 0.0}}}, 4000, {1000}).empty(),
+          "a display of unknown refresh (Android) bounds nothing: the switch changes no vblank");
+    Check(Follow(Pacing::PackPolicy(0, true, 60), at60, 4000, {1000, 2000}, true).empty(),
+          "under Gamescope the panel paces presents whatever VSync says");
+
+    const auto pending = Follow(Pacing::PackPolicy(0, false, 60), RefreshTimeline{{{0, 60.0}, {1000, 90.0}}}, 4000, {1200});
+    Check(pending.size() == 2 && pending[0].at_ms == 1200 && Pacing::LiveVblankHz(pending[0].live) == 60 &&
+              pending[1].at_ms >= 1000 + Pacing::kRefreshSettleMs && pending[1].at_ms <= 1004 + Pacing::kRefreshSettleMs &&
+              Pacing::LiveVblankHz(pending[1].live) == 90,
+          "VSync switched while a new refresh settles neither loses that refresh nor restarts its wait");
+}
+
+// Flips waiting behind a 60 Hz FIFO after two seconds of play; outside Gamescope nothing but the frame pool holds them.
+size_t FlipsBehindFifo(unsigned vblank_hz, double frame_ms) {
+    DcpPresent::SwapQueue<unsigned> queue;
+    const double period = 1000.0 / vblank_hz;
+    double frame_ready = 0.0, next_refresh = 0.0;
+    for (unsigned tick = 0; tick < 2 * vblank_hz; ++tick) {
+        const double now = tick * period;
+        if (now >= frame_ready) {
+            queue.PushFlip(tick);
+            frame_ready = now + frame_ms;
+        }
+        for (; next_refresh <= now; next_refresh += 1000.0 / 60.0) {
+            if (!queue.Empty()) {
+                queue.Take();
+                queue.Finished();
+            }
+        }
+    }
+    return queue.Size();
+}
+
+void TestVsyncSwitchedLiveBacklog() {
+    constexpr double k720p = 3.0, k1080p = 15.0; // ms the GPU needs for one frame
+    const unsigned started = Pacing::GuestVblankHz(0, false, 60.0);
+    const auto changes = Follow(Pacing::PackPolicy(0, false, 60), RefreshTimeline{{{0, 60.0}}}, 1000, {500});
+    const unsigned followed = changes.empty() ? 0u : Pacing::RetimeHz(started, changes.back().live);
+    Check(FlipsBehindFifo(started, k720p) > 100 && FlipsBehindFifo(started, k1080p) <= 2,
+          "a vblank left at the VSync off rate queues frames behind FIFO only when the GPU outruns the display");
+    Check(followed == 60 && FlipsBehindFifo(followed ? followed : started, k720p) <= 2 &&
+              FlipsBehindFifo(followed ? followed : started, k1080p) <= 2,
+          "the vblank that followed VSync leaves no frame waiting at either resolution");
 }
 
 void TestRefreshDebounceFlapping() {
@@ -610,8 +687,12 @@ void TestRefreshRetimes() {
 }
 
 void TestRefreshLogAndWiring() {
-    unsigned lines = 0;
+    unsigned vsync_lines = 0;
     char line[128];
+    Check(Pacing::RefreshChangeLine(vsync_lines, 60, 60, 480, 60, line, sizeof(line)) &&
+              std::string(line) == "VideoOut: VSync changed, guest vblank 480 -> 60 Hz",
+          "a VSync switch is not reported as a display change");
+    unsigned lines = 0;
     Check(Pacing::RefreshChangeLine(lines, 60, 90, 60, 90, line, sizeof(line)) &&
               std::string(line) == "VideoOut: display refresh changed 60 -> 90 Hz, guest vblank 60 -> 90 Hz",
           "one line per change names both rates");
@@ -644,10 +725,12 @@ void TestRefreshLogAndWiring() {
           "the refresh rate reported to the guest is decided once at startup and never flips mid-run");
     const std::string window = Source("gpu/shim/window.cpp");
     Check(Contains(window, "refresh_follower.Observe(DcpSettings::Get().display_refresh_hz.load(std::memory_order_relaxed),") &&
+              InOrder(window, "DcpFramePacing::DisplayPacesPresents(DcpSettings::Get().vsync.load(std::memory_order_relaxed),",
+                      "now, display_paced)) {") &&
               Contains(window, "DcpFramePacing::g_live_vblank.target.store(live, std::memory_order_relaxed);") &&
               Contains(window, "    FollowDisplayRefresh();\n    UpdateMouseCapture();") &&
               Contains(window, "case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:"),
-          "the window thread feeds every poll's display refresh to the follower");
+          "the window thread feeds every poll's display refresh and VSync setting to the follower");
     Check(Contains(window, "if (now - refresh_polled_at >= 2000) {") &&
               Contains(window, "DcpSettings::Get().display_refresh_hz = mode->refresh_rate;\n            }\n        }\n    }"),
           "the current display mode is read again every 2 s, for changes reported without a display event");
@@ -666,6 +749,8 @@ int main() {
     TestSwapQueueBacklog();
     TestFlipGateCountsOnlyFlips();
     TestRefreshFollower();
+    TestVsyncSwitchedLive();
+    TestVsyncSwitchedLiveBacklog();
     TestRefreshDebounceFlapping();
     TestRefreshRetimes();
     TestRefreshLogAndWiring();

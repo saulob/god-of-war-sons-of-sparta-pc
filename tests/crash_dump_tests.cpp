@@ -627,7 +627,20 @@ void TestDesktopSessionFacts(const fs::path& dir) {
         "Pipeline creation: failure 1 (game, retried with the warm-up paused): pipeline 0x1: ErrorUnknown\n"
         "GPU [Render.Vulkan] <Warning> vk_instance.cpp:480 operator(): Extension VK_AMD_gcn_shader unavailable.\n"
         "GPU: Vulkan device extensions: VK_KHR_swapchain, VK_KHR_push_descriptor\n"
-        "Swapchain: images requested 3, got 3 (surface min 2, max 8), Fifo, default count, extent 1920x1080\n";
+        "Window: display 1 of 1 (Example), size 1920x1017, VSync on, frame rate in title off, resolution in title off\n"
+        "Swapchain: surface present modes Immediate, Mailbox, Fifo\nSwapchain: VSync on (Fifo)\n"
+        "Swapchain: images requested 3, got 3 (surface min 2, max 8), Fifo, default count, extent 1920x1080\n"
+        "VideoOut: vblank 60 Hz, frame rate 60, new frames up to 60 a second, VSync on\n";
+    // Written mid-session: far from the head the facts are read from and from the tail the log text is.
+    const std::string changes =
+        "GPU: game image 1280x720, window 1808x1017, SMAA pass off, FSR 1 pass off, RCAS off\nWindow: Windowed\n"
+        "Swapchain: recreated (size changed), 1x1, VSync on, Fifo\nSwapchain: recreated (size changed), 2x2, VSync on, Fifo\n"
+        "Swapchain: recreated (size changed), 3x3, VSync on, Fifo\nSwapchain: VSync off (Mailbox)\n"
+        "Swapchain: recreated (VSync changed), 1920x1017, VSync off, Mailbox\nWindow: Borderless Fullscreen\n"
+        "Window: surface changed, pixels 1920x1080, logical 1920x1080, density 1.00\n"
+        "Swapchain: recreated (size changed), 1920x1080, VSync off, Mailbox\n"
+        "GPU: game image 1280x720, window 1920x1080, SMAA pass off, FSR 1 pass off, RCAS off\n"
+        "Swapchain: VSync on (Fifo)\nVideoOut: VSync changed, guest vblank 480 -> 60 Hz\n";
     const std::string end = "GPU device lost: first submission\nSTOP: GPU library assertion failed (see GPU log above)\n";
 
     const std::string facts = SessionFacts(run);
@@ -636,6 +649,9 @@ void TestDesktopSessionFacts(const fs::path& dir) {
               Has(facts, "GPU: Vulkan device Example GPU 8GB (Example 1.2.3") && Has(facts, "profile=vulkan13") &&
               Has(facts, "Swapchain: images requested 3"),
           "a desktop session's facts name its build, hardware, driver and display");
+    Check(Has(facts, "size 1920x1017, VSync on") && Has(facts, "present modes Immediate, Mailbox, Fifo") &&
+              Has(facts, "VideoOut: vblank 60 Hz"),
+          "the configured VSync, the surface's present modes and the vblank are facts");
     Check(Has(facts, "GPU: vertex input static (Qualcomm") && Has(facts, "Issue84 diag: active vendor=0x5143") &&
               Has(facts, "fixed_vertex_input_draws=8990") && Has(facts, "Pipeline creation: failure 1 "),
           "the vertex input route, its first counters and a pipeline failure are facts");
@@ -644,7 +660,10 @@ void TestDesktopSessionFacts(const fs::path& dir) {
           "events, extension lists and the online name are not");
 
     std::string text = build + run;
-    for (int i = 0; text.size() < 300 * 1024; ++i) text += "Runtime: filler line " + std::to_string(i) + "\n";
+    for (int i = 0; text.size() < 600 * 1024; ++i) {
+        if (text.size() > 200 * 1024 && !Has(text, changes)) text += changes;
+        text += "Runtime: filler line " + std::to_string(i) + " " + std::string(200, '.') + "\n";
+    }
     WriteFile(logs / "sons_of_sparta_078.log", text + end);
     WriteFile(logs / "sons_of_sparta_079.log", build + run + end);
     const std::vector<GameLog> found = FindGameLogs(logs, {}, 10, now);
@@ -659,8 +678,21 @@ void TestDesktopSessionFacts(const fs::path& dir) {
                       Has(sent, "GPU: Vulkan device Example GPU 8GB") && Has(sent, "== end of the log ==\n") &&
                       Has(sent, "STOP: GPU library assertion failed"),
                   "a clipped desktop log keeps its session facts and its end");
+            Check(Has(sent, "== latest display lines ==\n"
+                            "Window: Windowed\n"
+                            "Swapchain: recreated (size changed), 2x2, VSync on, Fifo\n"
+                            "Swapchain: recreated (size changed), 3x3, VSync on, Fifo\n") &&
+                      !Has(sent, "1x1"),
+                  "the display section starts with the oldest line it keeps");
+            const size_t vsync_off = sent.find("Swapchain: recreated (VSync changed), 1920x1017, VSync off, Mailbox\n");
+            const size_t borderless = sent.find("Window: Borderless Fullscreen\nWindow: surface changed, pixels 1920x1080");
+            const size_t image = sent.find("GPU: game image 1280x720, window 1920x1080,");
+            const size_t vsync_on = sent.find("Swapchain: VSync on (Fifo)\nVideoOut: VSync changed, guest vblank 480 -> 60 Hz\n");
+            Check(vsync_off < borderless && borderless < image && image < vsync_on && vsync_on != std::string::npos,
+                  "a VSync, window mode and size change in the middle of the session is kept, in order");
+            Check(!Has(sent, "1808x1017") && !Has(sent, "Swapchain: VSync off (Mailbox)"), "only the newest of each kind is");
         } else {
-            Check(!Has(sent, "== session facts") && Has(sent, "GPU: Vulkan device extensions: "),
+            Check(!Has(sent, "== session facts") && !Has(sent, "== latest display lines") && Has(sent, "GPU: Vulkan device extensions: "),
                   "a log that fits is sent whole, without a facts block");
         }
     }

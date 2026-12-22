@@ -159,6 +159,7 @@ private:
     DcpPresent::SwapResult FilterSuboptimal(DcpPresent::SwapResult kind) const;
     void LogImages();
     void LogCreation();
+    void LogRecreation(bool suboptimal);
 
     void DescribeSurface(const vk::SurfaceCapabilitiesKHR& capabilities);
     void ReportResult(bool presenting, vk::Result result);
@@ -201,6 +202,10 @@ private:
     bool logged_kept_suboptimal = false;
     std::string surface_summary;
     unsigned logged_creations = 0;
+    u32 surfaces_made = 0;
+    bool created_once = false;
+    DcpPresent::ChainState created_state;
+    DcpPresent::RecreationLog recreation_log;
     DcpPresent::ResultReporter acquire_reporter;
     DcpPresent::ResultReporter present_reporter;
     bool needs_hdr = false;    // The game requested HDR swapchain

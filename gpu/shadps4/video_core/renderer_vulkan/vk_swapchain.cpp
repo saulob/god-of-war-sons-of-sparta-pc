@@ -118,6 +118,7 @@ bool Swapchain::BindSurface() {
         return false;
     }
     surface = CreateSurface(instance.GetInstance(), window);
+    ++surfaces_made;
     return bool(surface);
 }
 #endif
@@ -150,6 +151,7 @@ void Swapchain::ReplaceSurface() {
     Destroy();
     instance.GetInstance().destroySurfaceKHR(surface);
     surface = CreateSurface(instance.GetInstance(), window);
+    ++surfaces_made;
     surface_lost = false;
     const auto [support_result, supported] =
         instance.GetPhysicalDevice().getSurfaceSupportKHR(instance.GetPresentQueueFamilyIndex(), surface);
@@ -184,6 +186,7 @@ bool Swapchain::Create(u32 width_, u32 height_) {
     }
     width = width_;
     height = height_;
+    const bool suboptimal = health.OnlySuboptimal();
     health.Recreated();
 
     Destroy();
@@ -248,7 +251,19 @@ bool Swapchain::Create(u32 width_, u32 height_) {
     frame_index = 0; // the semaphores are new and sized for the returned image count
     LogImages();
     LogCreation();
+    LogRecreation(suboptimal);
     return true;
+}
+
+void Swapchain::LogRecreation(bool suboptimal) {
+    const DcpPresent::ChainState now{{display_extent.width, display_extent.height},
+                                     DcpPresent::Mode(present_mode), vsync, needs_hdr, surfaces_made};
+    char line[160];
+    if (created_once && recreation_log.Line(created_state, now, suboptimal, line, sizeof(line))) {
+        std::printf("%s\n", line);
+    }
+    created_once = true;
+    created_state = now;
 }
 
 // Once per change of the image counts or the present mode: a window resize alone is not logged again.

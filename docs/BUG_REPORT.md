@@ -42,7 +42,7 @@ or sent, and nothing is sent without the player. The launcher sends:
 | `log_file` | The selected `sons_of_sparta_NNN.log` |
 | `log_clipped` | Whether only the end of a long log was sent |
 | `crash_detected`, `crash_kind`, `last_startup_stage`, `device_lost`, `device_lost_reason`, `device_fault_available`, `device_fault_summary`, `dump_available`, `dump_included` | Bounded crash and GPU diagnostics read from the log |
-| `log_text` | At most 64 KiB of the selected log, after privacy filtering; a clipped log begins with its session facts (build, device, GPU, driver, display) |
+| `log_text` | At most 64 KiB of the selected log, after privacy filtering; a clipped log begins with its session facts (build, device, GPU, driver, display, VSync, present modes) and the latest display lines (VSync, swapchain recreations, image and window size, window mode) |
 
 The **session outcome** is not a field: the launcher preview and the dashboard both derive it from `log_text`
 (`launcher/session_outcome.h`, `server/lobby/src/session_outcome.js`, the same cases in

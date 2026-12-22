@@ -59,7 +59,16 @@ $mutations = @(
     @{ Name = 'Sync keeps a stale minimize'; File = $present; Old = "        minimized = minimized_now;`n        hidden = hidden_now;"; New = "        minimized = minimized || minimized_now;`n        hidden = hidden_now;" },
     @{ Name = 'a Wayland swapchain ignores the surface limits'; File = $present; Old = 'return {std::max(min_width, std::min(max_width, pixel_width)), std::max(min_height, std::min(max_height, pixel_height))};'; New = 'return {pixel_width, pixel_height};' },
     @{ Name = 'a fixed surface extent is overridden by the window size'; File = $present; Old = "    if (current_width != UINT32_MAX) {`n        return {current_width, current_height};`n    }"; New = '' },
-    @{ Name = 'a resize stores the logical size'; File = $window; Old = "            SDL_GetWindowSizeInPixels(window, &w, &h);`n            width = w;`n            height = h;`n            LogGamescopeWindow();"; New = "            SDL_GetWindowSize(window, &w, &h);`n            width = w;`n            height = h;`n            LogGamescopeWindow();" }
+    @{ Name = 'a resize stores the logical size'; File = $window; Old = "            SDL_GetWindowSizeInPixels(window, &w, &h);`n            width = w;`n            height = h;`n            LogGamescopeWindow();"; New = "            SDL_GetWindowSize(window, &w, &h);`n            width = w;`n            height = h;`n            LogGamescopeWindow();" },
+    @{ Name = 'VSync on is not FIFO'; File = $present; Old = "    if (vsync) {`n        return Mode::Fifo;"; New = "    if (vsync) {`n        return has_mailbox ? Mode::Mailbox : Mode::Fifo;" },
+    @{ Name = 'VSync off is forced to FIFO'; File = $present; Old = 'return has_immediate ? Mode::Immediate : Mode::Fifo;'; New = 'return Mode::Fifo;' },
+    @{ Name = 'the VSync setting is never read'; File = $swapchain; Old = 'vsync = DcpSettings::Get().vsync;'; New = 'vsync = false;' },
+    @{ Name = 'a creation ignores the chosen present mode'; File = $swapchain; Old = '.presentMode = present_mode,'; New = '.presentMode = vk::PresentModeKHR::eImmediate,' },
+    @{ Name = 'a recreation is not logged'; File = $swapchain; Old = "    LogRecreation(suboptimal);`n    return true;"; New = '    return true;' },
+    @{ Name = 'recreation lines are unbounded'; File = $present; Old = 'if (written > kLinesPerReason) {'; New = 'if (false) {' },
+    @{ Name = 'a dragged window uses up the lines of a VSync change'; File = $present; Old = 'unsigned& written = lines[static_cast<unsigned>(reason)];'; New = 'unsigned& written = lines[0];' },
+    @{ Name = 'a VSync change is logged as out of date'; File = $present; Old = 'if (now.vsync != before.vsync || now.mode != before.mode) {'; New = 'if (false) {' },
+    @{ Name = 'the present does not wait for the scaled frame'; File = $presenter; Old = '        info.AddWait(frame->ready_semaphore, frame->ready_tick);'; New = '' }
 )
 $code = Invoke-HostMutationTest -Name 'presentation_swapchain' -Root $root -Test 'tests/presentation_swapchain_tests.cpp' `
     -Copy @($present, $swapchain, $presenter, $window, $windowHeader, $watch) -Mutations $mutations
