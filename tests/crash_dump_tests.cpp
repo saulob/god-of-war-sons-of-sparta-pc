@@ -621,6 +621,13 @@ void TestDesktopSessionFacts(const fs::path& dir) {
         "GPU: Vulkan device Example GPU 8GB (Example 1.2.3, Vulkan 1.3.280)\n"
         "GPU: Vulkan compatibility: profile=vulkan13 requested=auto\n"
         "GPU: vertex input static (Qualcomm Adreno X2-45 Windows driver), device 0x5143:0x1, driver id 8 version 0x1\n"
+        "GPU compatibility: Classic Render Pass enabled (legacy Intel Vulkan driver, driver family 101)\n"
+        "GPU: rendering=classic_render_pass device=0x191b driver=101.2115 sparseBuffers=true\n"
+        "GPU: buffer arenas of 2048 MiB, sparse block 64 KiB\n"
+        "GPU: packed vertex input B10G11R11UfloatPack32 uses R32Uint and shader decode\n"
+        "GPU: formats without full support: R8Srgb, B10G11R11UfloatPack32\n"
+        "Skip Dialogue: enabled (CUSA57767-1.01, 16 hooks)\nCutscene Fast Forward: enabled (6 hooks)\n"
+        "Skip Dialogue: spoken line skipped (waitForContinue=1)\nCutscene Fast Forward: queued continue (pending=2)\n"
         "Issue84 diag: active vendor=0x5143 device=0x1 vertex_input=static\n"
         "Issue84 diag [tess-rect-quad] f=200 d=3 topo=QuadList\n"
         "Issue84 summary f=300 draws=9000 fixed_vertex_input_draws=8990\nIssue84 summary f=1200 draws=36000\n"
@@ -640,7 +647,11 @@ void TestDesktopSessionFacts(const fs::path& dir) {
         "Window: surface changed, pixels 1920x1080, logical 1920x1080, density 1.00\n"
         "Swapchain: recreated (size changed), 1920x1080, VSync off, Mailbox\n"
         "GPU: game image 1280x720, window 1920x1080, SMAA pass off, FSR 1 pass off, RCAS off\n"
-        "Swapchain: VSync on (Fifo)\nVideoOut: VSync changed, guest vblank 480 -> 60 Hz\n";
+        "Swapchain: VSync on (Fifo)\nVideoOut: VSync changed, guest vblank 480 -> 60 Hz\n"
+        "Exit Game: language English\nExit Game: language German\n"
+        "Shader: interpolated integer fix, 1 truncations in 51c3d9afe0330ce0 (shader 1)\n"
+        "Shader: interpolated integer fix, 1 truncations in dc35fc645817d45b (shader 2)\n"
+        "Cutscene Fast Forward: started speed=10x (original=1x)\nCutscene Fast Forward: started speed=10x (original=0.5x)\n";
     const std::string end = "GPU device lost: first submission\nSTOP: GPU library assertion failed (see GPU log above)\n";
 
     const std::string facts = SessionFacts(run);
@@ -655,6 +666,13 @@ void TestDesktopSessionFacts(const fs::path& dir) {
     Check(Has(facts, "GPU: vertex input static (Qualcomm") && Has(facts, "Issue84 diag: active vendor=0x5143") &&
               Has(facts, "fixed_vertex_input_draws=8990") && Has(facts, "Pipeline creation: failure 1 "),
           "the vertex input route, its first counters and a pipeline failure are facts");
+    Check(Has(facts, "Classic Render Pass enabled") && Has(facts, "GPU: rendering=classic_render_pass") &&
+              Has(facts, "GPU: buffer arenas of 2048 MiB, sparse") && Has(facts, "GPU: packed vertex input B10G11R11") &&
+              Has(facts, "GPU: formats without full support: R8Srgb"),
+          "the compatibility routes and the formats the GPU lacks are facts");
+    Check(Has(facts, "Skip Dialogue: enabled") && Has(facts, "Cutscene Fast Forward: enabled") &&
+              !Has(facts, "spoken line skipped") && !Has(facts, "queued continue"),
+          "the dialogue options are facts, their events are not");
     Check(!Has(facts, "device extensions") && !Has(facts, "<Warning>") && !Has(facts, "[tess-rect-quad]") &&
               !Has(facts, "f=1200") && !Has(facts, "SomePlayer") && !Has(facts, "Stage: "),
           "events, extension lists and the online name are not");
@@ -690,6 +708,10 @@ void TestDesktopSessionFacts(const fs::path& dir) {
             const size_t vsync_on = sent.find("Swapchain: VSync on (Fifo)\nVideoOut: VSync changed, guest vblank 480 -> 60 Hz\n");
             Check(vsync_off < borderless && borderless < image && image < vsync_on && vsync_on != std::string::npos,
                   "a VSync, window mode and size change in the middle of the session is kept, in order");
+            Check(Has(sent, "Exit Game: language German\n") && !Has(sent, "language English") &&
+                      Has(sent, "in 51c3d9afe0330ce0 (shader 1)") && Has(sent, "in dc35fc645817d45b (shader 2)") &&
+                      Has(sent, "speed=10x (original=0.5x)") && !Has(sent, "speed=10x (original=1x)"),
+                  "the current language, the shaders with the integer fix and the last fast forward are kept");
             Check(!Has(sent, "1808x1017") && !Has(sent, "Swapchain: VSync off (Mailbox)"), "only the newest of each kind is");
         } else {
             Check(!Has(sent, "== session facts") && !Has(sent, "== latest display lines") && Has(sent, "GPU: Vulkan device extensions: "),

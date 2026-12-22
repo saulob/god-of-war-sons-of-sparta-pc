@@ -414,9 +414,9 @@ from the `logs` folder.
   cards, choose the discrete one on the launcher's **Display** page.
 - **Legacy Intel graphics on Windows**: Skylake and Gen9.5 integrated GPUs using an Intel 101.x Windows driver switch
   every guest graphics pass to classic render passes, avoiding a known `igvk64.dll` crash inside
-  `vkCmdBeginRendering`. NVIDIA, AMD, Intel Arc, Iris Xe and Mesa ANV keep dynamic rendering. This release also changes
-  depth/stencil handling, vertex formats and shader interpolation for these GPUs after reports of missing text and
-  scenery. None of it is confirmed on real HD Graphics 530 or UHD 630 hardware yet; see
+  `vkCmdBeginRendering`. NVIDIA, AMD, Intel Arc, Iris Xe and Mesa ANV keep dynamic rendering. Text and scenery can
+  still go missing on these GPUs: it was reported with v0.2.0 on HD Graphics 530 and UHD 630. This release changes how
+  vertex data reaches their driver, which is not confirmed on that hardware yet; see
   [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md).
 - **Overlays**: third-party Vulkan overlays (RivaTuner, Bandicam, OBS hooks) can interfere with graphics start-up. Keep
   **Allow overlay programs** off unless you need it.

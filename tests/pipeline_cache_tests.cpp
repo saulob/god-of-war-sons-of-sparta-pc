@@ -32,6 +32,7 @@
 #include "video_core/cache_files.h"
 #include "video_core/cache_request_queue.h"
 #include "video_core/pipeline_cache_policy.h"
+#include "video_core/renderer_vulkan/vk_gpu_compat.h"
 #include "video_core/renderer_vulkan/vk_vertex_input_route.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
 
@@ -1183,6 +1184,22 @@ void TestVertexInputRouteChoice() {
         CHECK(std::string(Route::CacheSuffix(Route::Choose(device, ""))).empty());
     }
     CHECK(std::string(Route::CacheSuffix(Route::Choose(x2, ""))) == Route::kCacheSuffix);
+
+    // SOS-T4JUYZ (HD 530) and issue #2 (UHD 630): both 101.x drivers take the fixed route, newer Intel GPUs do not.
+    const auto intel = [](u32 device, u32 driver, bool windows_driver) {
+        return Route::Device{.windows = windows_driver, .vendor_id = 0x8086, .driver_id = windows_driver ? 5u : 6u,
+                             .name = "Intel", .legacy_intel_windows = Vulkan::GpuCompat::NeedsClassicRenderPass(
+                                                  0x8086, device, windows_driver, driver)};
+    };
+    for (const Route::Device& device : {intel(0x191b, (101u << 14) | 2115u, true), intel(0x9bc8, (101u << 14) | 2145u, true)}) {
+        const auto choice = Route::Choose(device, "");
+        CHECK(choice.fixed && std::string(Route::CacheSuffix(choice)) == Route::kCacheSuffix);
+        CHECK(Route::Resolve(choice, true, true) == Route::Mode::Fixed);
+        CHECK(!Route::Choose(device, "dynamic").fixed);
+        CHECK(Has(Route::Describe(choice, Route::Mode::Fixed, "", {}), "GPU: vertex input static (legacy Intel Windows driver)"));
+    }
+    CHECK(!Route::Choose(intel(0x56a0, (101u << 14) | 5000u, true), "").fixed);
+    CHECK(!Route::Choose(intel(0x191b, (24u << 22), false), "").fixed);
     CHECK(Route::Choose(x2, "nonsense").fixed && !Route::IsKnownRequest("nonsense") && Route::IsKnownRequest(""));
 
     // A request never stands in for a missing extension; without extended dynamic state the strides are fixed too.
@@ -1209,6 +1226,8 @@ void TestVertexInputWiring() {
     // The route is chosen before the cache namespace and the device, and the fixed route keeps its own caches.
     CHECK(Before(instance, "vertex_input_choice = VertexInputRoute::Choose(", "Storage::DataBase::SetNamespace("));
     CHECK(Has(instance, "DriverCacheSuffix() +\n                                    VertexInputRoute::CacheSuffix(vertex_input_choice)"));
+    CHECK(Has(instance, "const bool legacy_intel =\n        emulated_intel_gen9 ||\n        GpuCompat::NeedsClassicRenderPass("));
+    CHECK(Has(instance, ".legacy_intel_windows = legacy_intel}"));
     CHECK(Has(instance, "!vertex_input_choice.fixed && reported.vertex_input_dynamic.vertexInputDynamicState"));
     CHECK(Before(instance, "if (!CreateDevice()) {", "LogVertexInput();"));
 

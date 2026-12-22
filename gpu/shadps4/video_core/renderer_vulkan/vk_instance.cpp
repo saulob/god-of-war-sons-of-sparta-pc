@@ -515,10 +515,16 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
     }
     CollectDeviceParameters();
     LogCompatibility();
+    const bool legacy_intel =
+        emulated_intel_gen9 ||
+        GpuCompat::NeedsClassicRenderPass(properties.vendorID, properties.deviceID,
+                                          driver_id == vk::DriverId::eIntelProprietaryWindows,
+                                          properties.driverVersion);
     vertex_input_choice = VertexInputRoute::Choose({.windows = VertexInputRoute::kWindowsHost,
                                                     .vendor_id = properties.vendorID,
                                                     .driver_id = u32(driver_id),
-                                                    .name = properties.deviceName.data()},
+                                                    .name = properties.deviceName.data(),
+                                                    .legacy_intel_windows = legacy_intel},
                                                    VertexInputRoute::Requested());
     Storage::DataBase::SetNamespace(VulkanCompat::CacheNamespace(compat) + DriverCacheSuffix() +
                                     VertexInputRoute::CacheSuffix(vertex_input_choice));
@@ -1806,6 +1812,13 @@ void Instance::CollectImageFormatInfo() {
              supports_block_texel_view ? "Yes" : "No");
 
     // Check and log format support details.
+    std::vector<std::string> limited;
+    const auto note_limited = [&limited](vk::Format format) {
+        std::string name = vk::to_string(format);
+        if (std::ranges::find(limited, name) == limited.end()) {
+            limited.push_back(std::move(name));
+        }
+    };
     for (const auto& format : LiverpoolToVK::SurfaceFormats()) {
         if (!IsFormatSupported(format.vk_format, format.flags)) {
             LOG_WARNING(Render_Vulkan,
@@ -1814,6 +1827,7 @@ void Instance::CollectImageFormatInfo() {
                         static_cast<u32>(format.data_format),
                         static_cast<u32>(format.number_format), vk::to_string(format.vk_format),
                         vk::to_string(format.flags & ~GetFormatFeatureFlags(format.vk_format)));
+            note_limited(format.vk_format);
         }
     }
     for (const auto& format : LiverpoolToVK::DepthFormats()) {
@@ -1824,7 +1838,11 @@ void Instance::CollectImageFormatInfo() {
                         static_cast<u32>(format.z_format), static_cast<u32>(format.stencil_format),
                         vk::to_string(format.vk_format),
                         vk::to_string(format.flags & ~GetFormatFeatureFlags(format.vk_format)));
+            note_limited(format.vk_format);
         }
+    }
+    if (!limited.empty()) {
+        fmt::print("GPU: formats without full support: {}\n", fmt::join(limited, ", "));
     }
 }
 

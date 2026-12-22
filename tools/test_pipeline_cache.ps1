@@ -71,6 +71,9 @@ $mutations = @(
     @{ Name = 'a stored pipeline keeps the previous fetch shader'; File = $serialization; Old = '    sel.fetch_shader.reset();'; New = '' },
     # Vertex input route
     @{ Name = 'the Adreno X2-45 driver keeps dynamic vertex input'; File = $route; Old = 'return {true, "Qualcomm Adreno X2-45 Windows driver"};'; New = 'return {};' },
+    @{ Name = 'the legacy Intel driver keeps dynamic vertex input'; File = $route; Old = 'return {true, "legacy Intel Windows driver"};'; New = 'return {};' },
+    @{ Name = 'every GPU loses dynamic vertex input'; File = $route; Old = 'if (device.legacy_intel_windows) {'; New = 'if (true) {' },
+    @{ Name = 'the instance does not name the legacy Intel driver'; File = $instance; Old = '.legacy_intel_windows = legacy_intel}'; New = '.legacy_intel_windows = false}' },
     @{ Name = 'every Qualcomm GPU loses dynamic vertex input'; File = $route; Old = 'device.driver_id != kQualcommProprietaryDriverId || at == std::string_view::npos) {'; New = 'at == std::string_view::npos) {' },
     @{ Name = 'fixed vertex input shares the dynamic caches'; File = $route; Old = 'return choice.fixed ? kCacheSuffix : "";'; New = 'return "";' },
     @{ Name = 'a request stands in for the missing extension'; File = $route; Old = "    if (extension_enabled) {`n        return Mode::Dynamic;"; New = "    if (true) {`n        return Mode::Dynamic;" },
@@ -86,6 +89,6 @@ $mutations = @(
 )
 $code = Invoke-HostMutationTest -Name 'pipeline_cache' -Root $root -Test 'tests/pipeline_cache_tests.cpp' `
     -Copy @($policy, $files, $queue, $storage, $serdes, 'gpu/shadps4/common/types.h', 'gpu/shadps4/common/polyfill_thread.h', $inbox,
-        $cache, $serialization, $compute, $graphics, $graphicsH, $configH, $shim, $loader, $route, $vertexState, $instance,
+        $cache, $serialization, $compute, $graphics, $graphicsH, $configH, $shim, $loader, $route, "$vk/vk_gpu_compat.h", $vertexState, $instance,
         $rasterizer, $fetch) -Mutations $mutations
 exit $code

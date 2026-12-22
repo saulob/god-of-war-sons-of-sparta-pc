@@ -40,6 +40,7 @@ extern "C" FILE* sos_stderr_stream(void) {
 extern "C" std::uint64_t runtime_disabled_optimizations = 0;
 extern "C" void runtime_history_note(const char*, const char*, std::uintptr_t) {}
 extern "C" void sos_startup_profile_end(void) {}
+extern "C" std::uint64_t runtime_tsc_frequency(void) { return 1'000'000'000; }
 
 namespace {
 
@@ -1152,6 +1153,9 @@ int main() {
         Gpu gpu;
         const auto& instance = gpu.instance;
         Check(instance.UsesClassicRenderPass(), "the Intel Gen9 profile selects Classic Render Pass");
+        Check(!instance.IsVertexInputDynamicState() &&
+                  instance.GetVertexInputMode() == Vulkan::VertexInputRoute::Mode::Fixed,
+              "the Intel Gen9 profile keeps vertex formats and strides in the pipeline");
         Check(!HasExtension(instance, "VK_KHR_fragment_shader_barycentric") &&
                   !HasExtension(instance, "VK_AMD_shader_explicit_vertex_parameter"),
               "the Intel Gen9 profile has no barycentric extension (fallback interpolation)");

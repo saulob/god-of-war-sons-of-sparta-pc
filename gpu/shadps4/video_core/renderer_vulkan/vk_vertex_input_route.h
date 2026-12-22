@@ -29,6 +29,7 @@ struct Device {
     std::uint32_t vendor_id{};
     std::uint32_t driver_id{};
     std::string_view name;
+    bool legacy_intel_windows{};
 };
 
 struct Choice {
@@ -58,6 +59,10 @@ constexpr Choice Choose(const Device& device, std::string_view requested) {
     }
     if (AvoidsDynamicVertexInput(device)) {
         return {true, "Qualcomm Adreno X2-45 Windows driver"};
+    }
+    // yuzu also refuses the extension on these drivers (vulkan_device.cpp).
+    if (device.legacy_intel_windows) {
+        return {true, "legacy Intel Windows driver"};
     }
     return {};
 }

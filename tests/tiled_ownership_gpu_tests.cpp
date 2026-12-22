@@ -32,6 +32,7 @@ extern "C" std::uint64_t runtime_disabled_optimizations = 0;
 // The scheduler's rendering trace pulls in the startup watch, whose host-runtime hooks are not linked here.
 extern "C" void runtime_history_note(const char*, const char*, std::uintptr_t) {}
 extern "C" void sos_startup_profile_end(void) {}
+extern "C" std::uint64_t runtime_tsc_frequency(void) { return 1'000'000'000; }
 
 using namespace VideoCore;
 using Vulkan::StagingBufferRef;

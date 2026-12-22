@@ -48,6 +48,9 @@ constexpr std::string_view kSessionFactMarks[] = {
 constexpr std::string_view kDesktopFactPrefixes[] = {
     "Build: ", "Eboot SHA-256: ", "Settings: God of War", "CPU: ", "Renderer: ", "Display: ", "GPU: selected ",
     "GPU: Vulkan device ", "GPU: driver ", "GPU: Vulkan compatibility: ", "GPU: compatibility vendor=", "GPU: vertex input ",
+    "GPU compatibility: ", "GPU: rendering=", "GPU: buffer arenas of ", "GPU: buffer cache: ", "GPU: packed vertex input ",
+    "GPU: formats without full support: ", "Skip Dialogue: off", "Skip Dialogue: enabled", "Skip Dialogue: unavailable",
+    "Cutscene Fast Forward: enabled", "Cutscene Fast Forward: unavailable",
     "Issue84 diag: active ", "Issue84 summary f=300 ", "Pipeline creation: failure ", "Swapchain: images requested ",
     "Swapchain: surface present modes ", "Window: display ", "VideoOut: vblank ",
 };
@@ -64,7 +67,8 @@ constexpr PerformanceMark kPerformanceMarks[] = {{"AvPlayer stats: ", 1}, {"game
 // The newest of these go with a clipped log in the order they were written, wherever in the session they are.
 constexpr PerformanceMark kDisplayMarks[] = {
     {"Swapchain: VSync ", 1}, {"Swapchain: recreated ", 4}, {"GPU: game image ", 1}, {"VideoOut: VSync changed", 1},
-    {"VideoOut: display refresh changed ", 1}, {"Window: surface ", 1}, {"Window: Windowed", 1}, {"Window: Borderless Fullscreen", 1}};
+    {"VideoOut: display refresh changed ", 1}, {"Window: surface ", 1}, {"Window: Windowed", 1}, {"Window: Borderless Fullscreen", 1},
+    {"Exit Game: language ", 1}, {"Shader: interpolated integer fix, ", 8}, {"Cutscene Fast Forward: started ", 1}};
 constexpr uintmax_t kDisplayScanBytes = 8 * 1024 * 1024;
 constexpr size_t kMostDisplayLineChars = 300;
 constexpr std::string_view kLogSuffix = ".log";

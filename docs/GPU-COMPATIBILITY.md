@@ -78,8 +78,16 @@ free to discard stencil masks after a depth-only pass and depth after a stencil-
 v0.2.0 renderer stores and loads the inactive aspect. It also decodes `B10G11R11` vertex attributes
 in the shader when the device cannot fetch that format, as these drivers report, and returns the
 provoking vertex for a flat attribute read through `V_INTERP_MOV_F32 P0` on every interpolation
-route. Neither reporter has run v0.2.0 on the affected hardware, so the link between these defects
-and each symptom (text, platforms, scenery, map) is not proven. The headless offscreen tests
+route. Both reporters then ran v0.2.0 (SOS-T4JUYZ on HD Graphics 530, driver 101.2115, and a
+UHD Graphics 630, driver 101.2145) and still lose text and scenery after a while, so these defects
+were not the whole cause. One of the two sessions had Skip Dialogue off, so neither it nor Cutscene
+Fast Forward is needed for the problem.
+
+v0.3.0 leaves `VK_EXT_vertex_input_dynamic_state` off on these GPUs and drivers and keeps vertex
+formats and strides in each pipeline, because yuzu refuses the extension on the same Intel Windows
+drivers as broken. Whether that restores the missing graphics is not confirmed on the hardware. If
+it does not, `SOS_FORCE_NON_SPARSE_ARENAS=1` replaces the sparse vertex and index buffers with
+ordinary ones, to tell whether sparse binding is involved. The headless offscreen tests
 (`intel-gen9-render` group) and a manual run of the game under the emulated profile below passed;
 they exercise the capability path, not the Intel driver.
 
@@ -149,7 +157,8 @@ None of these changes has been checked on a GPU yet.
   shaders. Indirect draws stay on tessellation. Off by default.
 - Vertex input (from Dragon's Crown Pro PC 2.2.0): with Qualcomm's own Windows driver on the Adreno
   X2-45, the renderer leaves `VK_EXT_vertex_input_dynamic_state` off and keeps vertex formats and
-  strides in each pipeline, in its own cache folder (suffix `-svi`). Every other GPU and driver,
+  strides in each pipeline, in its own cache folder (suffix `-svi`). The legacy Intel Windows
+  drivers above and their emulated profile do the same. Every other GPU and driver,
   Android and Turnip included, keeps dynamic vertex input. The log names the choice in
   `GPU: vertex input static|dynamic (...)`. `SOS_VERTEX_INPUT=static` or `dynamic` forces one for a
   comparison; `dynamic` cannot turn on an extension the driver lacks. On every GPU without the
@@ -167,8 +176,8 @@ None of these changes has been checked on a GPU yet.
 
 ## Known limitations
 
-- Neither the Classic Render Pass workaround nor the v0.2.0 depth/stencil, format and interpolation
-  changes have been validated on real HD Graphics 530 or UHD 630 hardware (issues #2 and #9). A Bug
+- Missing text and scenery on HD Graphics 530 and UHD 630 (issues #2 and #9) was still reported with
+  v0.2.0, and the v0.3.0 vertex input change has not been checked on that hardware. A Bug
   Report or a manual run from an affected system is still needed.
 - The driver branch match is intentionally limited to Gen9/Gen9.5 Windows Intel devices. A newer
   driver for those devices is still covered by the branch match; a different Intel architecture is
