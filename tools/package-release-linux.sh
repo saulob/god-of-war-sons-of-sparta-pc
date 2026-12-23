@@ -2,8 +2,15 @@
 # Mirrors a Windows working tree into $SOS_WSL_MIRROR, else $UB_WORK (UbuntuBuild), else ~/.cache/god-of-war-sons-of-sparta-pc-build,
 # runs tools/build.sh --release --test and tools/package-linux.sh, and copies dist/ artifacts back
 # (SonsOfSpartaPC-v<version>-x86_64.AppImage + .sha256; Windows counterpart is SonsOfSpartaPC-v<version>-windows-x64.zip).
+# --package-only skips the headless tests, for sources that already passed them; the build stays incremental.
 set -euo pipefail
 [[ -z ${UB_RUN_ID:-} && -x /opt/ubuntu-build/bin/ub-run ]] && exec /opt/ubuntu-build/bin/ub-run --project gow --config release -- bash "$0" "$@"
+tests=--test
+case ${1:-} in
+    '') ;;
+    --package-only) tests= ;;
+    *) echo "usage: tools/package-release-linux.sh [--package-only]" >&2; exit 2 ;;
+esac
 src_repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
 mirror="${SOS_WSL_MIRROR:-${UB_WORK:-$HOME/.cache/god-of-war-sons-of-sparta-pc-build}}"
 
@@ -24,8 +31,8 @@ rsync -a --checksum --no-times --delete \
 
 chmod +x "$mirror/tools/"*.sh "$mirror/packaging/linux/AppRun"
 
-echo "==> Building Linux Release and running headless tests"
-bash "$mirror/tools/build.sh" --release --test
+echo "==> Building Linux Release${tests:+ and running headless tests}"
+bash "$mirror/tools/build.sh" --release $tests
 
 echo "==> Packaging Linux x86_64 AppImage"
 bash "$mirror/tools/package-linux.sh"

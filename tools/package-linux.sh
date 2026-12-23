@@ -111,6 +111,12 @@ find "$ff_prefix/share/licenses/ffmpeg" -maxdepth 1 -type f ! -name 'dcp-*' -exe
 
 # Bundle non-host shared libraries (transitive ldd closure)
 echo "==> Collecting shared library closure"
+# A bundled copy has no RPATH until patched below, so only it may search the pinned FFmpeg for its siblings.
+resolve_libs() {
+    local search=
+    [[ $1 != "$appdir"/usr/lib/* ]] || search=$ff_prefix/lib
+    env -u LD_LIBRARY_PATH ${search:+"LD_LIBRARY_PATH=$search"} ldd "$1"
+}
 declare -A seen=()
 declare -A lib_owner=()
 queue=("$appdir/usr/bin/sons_of_sparta")
@@ -148,7 +154,7 @@ while (( ${#queue[@]} > 0 )); do
         chmod 0644 "$appdir/usr/lib/$soname"
         echo "  [lib]    $soname <= $real"
         queue+=("$appdir/usr/lib/$soname")
-    done < <(ldd "$cur" 2>/dev/null || true)
+    done < <(resolve_libs "$cur" 2>/dev/null || true)
 done
 
 # VA-API stays the host's, but the bundled FFmpeg is linked against it: stand-ins let the game start where it is missing.
@@ -252,6 +258,41 @@ cp -f "$root/packaging/icons/app-icon-256.png" "$appdir/.DirIcon"
 cp -f "$root/recomplauncher.json" "$appdir/recomplauncher.json"
 cp -f "$root/packaging/icons/app-icon-256.png" "$appdir/usr/share/icons/hicolor/256x256/apps/sons-of-sparta-pc.png"
 
+# Every NEEDED must be carried or be the host's: this machine's /usr/local would hide a missing one.
+check_closure() {
+    local dir elf name dynamic entry want needed line
+    dir=$(cd -- "$1" && pwd -P)
+    entry=$(find "$dir/usr/bin" "$dir/usr/lib" -type l -print -quit)
+    [[ -z $entry ]] || die "Symbolic link in the AppDir: $entry"
+    for elf in "$dir/usr/bin/sons_of_sparta" "$dir"/usr/lib/*.so* "$dir"/usr/lib/compat/*.so*; do
+        [[ -f $elf ]] || continue
+        name=${elf#"$dir"/}
+        dynamic=$(readelf -d -W "$elf") || die "Unreadable ELF: $name"
+        while IFS= read -r entry; do
+            [[ -z $entry || $entry == '$ORIGIN' || $entry == '$ORIGIN/'* ]] || die "$name searches $entry, outside the AppImage"
+        done < <(sed -nE 's/.*\((RPATH|RUNPATH)\).*\[(.*)\].*/\2/p' <<<"$dynamic" | tr ':' '\n')
+        case $name in
+            usr/lib/compat/*) want= ;;
+            usr/lib/*) want='$ORIGIN' ;;
+            *) want='$ORIGIN/../lib' ;;
+        esac
+        if [[ -n $want ]]; then
+            { grep -F '(RPATH)' <<<"$dynamic" | grep -qF "[$want]" && ! grep -qF '(RUNPATH)' <<<"$dynamic"; } ||
+                die "$name lacks DT_RPATH $want"
+        fi
+        if [[ $name == usr/lib/* ]]; then
+            grep -F '(SONAME)' <<<"$dynamic" | grep -qF "[${elf##*/}]" || die "$name has another SONAME"
+        fi
+        while IFS= read -r needed; do
+            [[ -f $dir/usr/lib/$needed || -f $dir/usr/lib/compat/$needed ]] || is_host_lib "$needed" ||
+                die "$name needs $needed, which the AppImage does not carry"
+        done < <(sed -nE 's/.*\(NEEDED\).*\[(.*)\].*/\1/p' <<<"$dynamic")
+        while read -r needed line; do
+            [[ ! -f $dir/usr/lib/$needed || $line == "=> $dir/"* ]] || die "$name does not load $needed from the AppImage"
+        done < <(env -u LD_LIBRARY_PATH -u LD_PRELOAD ldd "$elf")
+    done
+}
+
 check_appdir() {
     local dir=$1
     [[ -f "$dir/recomplauncher.json" && ! -L "$dir/recomplauncher.json" ]] &&
@@ -284,10 +325,7 @@ check_appdir() {
     done
     grep -q 'usr/lib/optional' "$dir/AppRun" || die "AppRun does not offer the optional stand-ins"
 
-    local rpath_out
-    rpath_out=$(readelf -d "$dir/usr/bin/sons_of_sparta")
-    grep -qE '\(RPATH\).*\[\$ORIGIN/\.\./lib\]' <<<"$rpath_out" || die "sons_of_sparta lacks DT_RPATH \$ORIGIN/../lib"
-    ! grep -q '(RUNPATH)' <<<"$rpath_out" || die "sons_of_sparta has DT_RUNPATH instead of DT_RPATH"
+    check_closure "$dir"
 
     local elf
     while IFS= read -r -d '' elf; do

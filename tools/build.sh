@@ -535,6 +535,7 @@ run_suite "pad-input" bash -c "
 
 run_suite "ffmpeg-pin" bash "$root/tests/linux_ffmpeg_tests.sh" "$tmp/ffmpeg_pin"
 run_suite "optional-stubs" bash "$root/tests/linux_optional_stub_tests.sh" "$tmp/optional_stubs"
+run_suite "appimage-libs" bash "$root/tests/linux_appimage_closure_tests.sh" "$tmp/appimage_libs"
 
 # Game stream: protocol and engine, then H.264 on the pinned FFmpeg (x264 must work; VA-API/NVENC only where a GPU
 # engine is reachable, exit 3 otherwise).
