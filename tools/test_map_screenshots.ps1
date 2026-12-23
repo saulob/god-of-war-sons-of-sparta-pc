@@ -119,7 +119,7 @@ try {
             continue
         }
         $mutatedRun = & $runSave $work $mutatedExe
-        if ($mutatedRun.Code -ne 0) { $saveDetected++; Write-Host "  [ok]   mutation detected: $($mutation.Name)" }
+        if ($mutatedRun.Code -ne 0 -and -not (Test-CrashOnly $mutatedRun.Code $mutatedRun.Text)) { $saveDetected++; Write-Host "  [ok]   mutation detected: $($mutation.Name)" }
         else { Write-Host "  [fail] mutation not detected: $($mutation.Name)" }
     }
     Report "screenshot save mutations: $saveDetected of $($saveMutations.Count) detected" ($saveDetected -eq $saveMutations.Count)

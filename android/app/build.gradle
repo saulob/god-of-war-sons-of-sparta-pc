@@ -74,6 +74,7 @@ def licensesTask = tasks.register('sosLicenses', Sync) {
     from(new File(repoRoot, 'LICENSE')) { rename { 'PROJECT-LICENSE.txt' } }
     from(new File(rootDir, 'THIRD_PARTY_NOTICES.md'))
     from(new File(repoRoot, 'third_party/fonts')) { include 'LICENSE-*.txt'; into 'fonts' }
+    from(new File(repoRoot, 'packaging/licenses/components/libc++')) { into 'libcxx' }
     from(new File(repoRoot, 'build/android/notices/freetype')) { into 'freetype' }
     from(new File(repoRoot, 'build/android/notices/openssl')) { into 'openssl' }
     if (prop('sos.gpuHeaders', '')) {

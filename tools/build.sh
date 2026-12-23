@@ -5,8 +5,8 @@
 #   tools/build.sh --host-tests     only the headless tests that need no product build (nor the FFmpeg one); the others are
 #                                   listed as skipped
 #   tools/build.sh --only NAME[,NAME...]
-#                                   only these suites (wildcards such as 'lifecycle-*' are allowed), with no product or FFmpeg build: a suite that needs one uses the
-#                                   existing build and fails when that is missing or older than its sources
+#                                   only these suites (wildcards such as 'lifecycle-*' are allowed), without the whole product
+#                                   build: a suite that links product libraries or FFmpeg builds just those first
 #   tools/build.sh --validate-all   the build and the headless tests as one validation run; the Android packages are built
 #                                   on Windows only (tools\test.ps1 -AndroidAll)
 #
@@ -96,19 +96,23 @@ ff_ver=$(awk '{ gsub(/\r/, "") } $1=="version"{print $2}' "$root/gpu/ffmpeg.txt"
 [[ -n $ff_ver ]] || die "Could not read the FFmpeg version from gpu/ffmpeg.txt"
 ff_prefix="$root/cache/deps/ffmpeg/$ff_ver/linux"
 build_dir="$root/build/cmake/linux-${config,,}"
-if ((!host_tests)) && [[ -z $only ]]; then
-    bash "$root/tools/build-ffmpeg.sh" "$ff_prefix" "$root/cache/deps/ffmpeg/$ff_ver/work"
-
-    if [[ $clean -eq 1 && -d $build_dir ]]; then
-        rm -rf -- "$build_dir"
-    fi
-
+ffmpeg_prepare() { bash "$root/tools/build-ffmpeg.sh" "$ff_prefix" "$root/cache/deps/ffmpeg/$ff_ver/work"; }
+configure_product() {
     echo "==> Configuring Linux $config build in $build_dir"
     cmake -S "$root" -B "$build_dir" -G Ninja \
         -DCMAKE_BUILD_TYPE="$config" \
         -DCMAKE_C_COMPILER="$CC" \
         -DCMAKE_CXX_COMPILER="$CXX" \
         "-DDCP_FFMPEG_PREFIX=$ff_prefix"
+}
+if ((!host_tests)) && [[ -z $only ]]; then
+    ffmpeg_prepare
+
+    if [[ $clean -eq 1 && -d $build_dir ]]; then
+        rm -rf -- "$build_dir"
+    fi
+
+    configure_product
 
     echo "==> Building sons_of_sparta and dcpgpu_link_smoke"
     ninja -C "$build_dir" sons_of_sparta dcpgpu_link_smoke
@@ -184,22 +188,19 @@ run_suite() {
     fi
 }
 
-# product_current <library> <source folder...>: --only builds nothing, so the library must be newer than its sources.
-product_current() {
-    local library="$build_dir/$1" newer
+# product_prepare <target...>: --only skips the product build, so a suite that links it brings those targets up to date.
+product_prepare() {
     [[ -n $only ]] || return 0
-    shift
-    if [[ ! -f $library ]]; then echo "$library is missing: build first (tools/build.sh, or .\\tools\\build.ps1 -Linux on Windows)"; return 1; fi
-    newer=$(cd "$root" && find "$@" -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' \) -newer "$library" -print -quit)
-    [[ -z $newer ]] || { echo "$library is older than $newer: build first (tools/build.sh, or .\\tools\\build.ps1 -Linux on Windows)"; return 1; }
+    [[ -f $build_dir/build.ninja ]] || { ffmpeg_prepare && configure_product; } || return 1
+    ninja -C "$build_dir" "$@"
 }
-launcher_core_run() { product_current launcher/libsos_launcher_core.a launcher src && "$@"; }
+launcher_core_run() { product_prepare sos_launcher_core sos_online sos_keys sos_startup_phase && "$@"; }
 # product_suite <name> <command...>
 product_suite() {
     if ((host_tests)); then skip_suite "$1" needs-build "not run with --host-tests"; else run_suite "$@"; fi
 }
 # ffmpeg_suite <name> <command...>
-ffmpeg_run() { bash "$root/tools/build-ffmpeg.sh" --check "$ff_prefix" && "$@"; }
+ffmpeg_run() { ffmpeg_prepare && "$@"; }
 ffmpeg_suite() {
     if ((host_tests)); then skip_suite "$1" needs-build "the pinned FFmpeg is not built with --host-tests"; else run_suite "$1" ffmpeg_run "${@:2}"; fi
 }
@@ -328,7 +329,7 @@ run_suite "save-mount-diagnostics" bash -c "
 run_suite "save-backup" bash -c "
     mkdir -p '$tmp/save_backup_user' &&
     '$CC' -std=gnu11 -Wall -Wextra -O1 -pthread -I'$root/src' -I'$root/launcher' -I'$root/gpu/shim' \
-        '$root/tests/savedata_backup_tests.c' '$root/src/runtime_savedata.c' -o '$tmp/save_backup_tests' &&
+        -Dfsync=savedata_test_flush '$root/tests/savedata_backup_tests.c' '$root/src/runtime_savedata.c' -o '$tmp/save_backup_tests' &&
     SOS_TEST_SAVE_DIR='$tmp/save_backup_user' '$tmp/save_backup_tests'
 "
 
@@ -743,7 +744,7 @@ run_suite "test-cache" timeout 300 bash "$root/tests/test_cache_sh_tests.sh" "$r
 gpu_harness() {
     bash "$root/tests/vulkan_compat_gpu_tests.sh" "$root" "$build_dir" "$tmp/vulkan_compat_gpu" | tee "$tmp/vulkan_compat_gpu.log"
 }
-gpu_shader_suite() { { ((host_tests)) || product_current gpu/third_party/sirit/src/libsirit.a gpu/third_party/sirit/{src,include}; } && gpu_harness; }
+gpu_shader_suite() { { ((host_tests)) || product_prepare sirit; } && gpu_harness; }
 gpu_skipped() { grep -m1 '^[[:space:]]*\[skip\]' "$tmp/vulkan_compat_gpu.log" 2>/dev/null; }
 if selected "vulkan-compat-gpu"; then
     echo "  [run]  vulkan-compat-gpu"

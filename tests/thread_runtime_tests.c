@@ -349,9 +349,19 @@ static int test_tls_late(void) {
     return 1;
 }
 
+static DWORD WINAPI deadline(LPVOID unused) {
+    (void)unused;
+    Sleep(30000);
+    puts("  [fail] a cancelled thread was not joined within 30 s");
+    fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), 1);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--tls-early")) return test_tls_early();
     if (argc > 1 && !strcmp(argv[1], "--tls-late")) return test_tls_late();
+    CloseHandle(CreateThread(NULL, 0, deadline, NULL, 0, NULL));
     runtime_thread_attach_main();
     create = (CreateFn)resolve("6UgtwV+0zb4#libkernel");
     join = (JoinFn)resolve("onNY9Byn-W8#libkernel");

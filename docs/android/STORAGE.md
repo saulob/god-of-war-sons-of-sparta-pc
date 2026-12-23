@@ -91,8 +91,8 @@ The app's private storage is `/data/data/io.github.sonsofspartapc/files/`. The g
 | `logs/sos_android_NNN.log` | Numbered session logs |
 | driver folders | Extracted bundled drivers and imported drivers |
 
-The save format, the settings file and the integrity and leaderboard records are the desktop ones, unchanged. Saves can
-be copied between Android and a desktop installation's `user` folder.
+The save format, the settings file and the integrity and leaderboard records are the desktop ones, unchanged. The app
+has no save export or import, and its private storage cannot be read without root, so saves stay on the device.
 
 Uninstalling the app deletes everything above, including saves. The development package (`.dev`) has its own separate
 storage.

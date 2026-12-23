@@ -1828,6 +1828,7 @@ private:
         if (ui.ConfirmRow("Reset settings", "Put the launcher and display settings back to their defaults.",
                           "Reset all settings", "Put every setting back to its default?", "Reset")) {
             settings_.ResetToDefaults();
+            ApplyUiLanguage(settings_.Get(kLauncherLanguageKey, kUiLanguageDefault));
             launcher_->SetStatus("Settings reset to defaults. Save or press Play to keep them.", 6.0);
             Log("settings reset to defaults (pending)");
         }

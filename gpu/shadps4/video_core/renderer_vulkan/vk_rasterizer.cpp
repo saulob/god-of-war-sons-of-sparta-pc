@@ -1279,13 +1279,8 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         }
         effective_count = std::min(raw_count, max_count);
     }
-    if (effective_count == 0) {
-        ResetBindings(false);
-        scheduler.KickRecording();
-        return;
-    }
-
-    const u32 args_size = stride * effective_count;
+    // A zero count still begins the pass: BeginRendering has consumed the pending fast clears.
+    const u32 args_size = stride * max_count;
     auto [buffer, base] = buffer_cache.ObtainBuffer(indirect.args, args_size, false);
     needs_barrier |= runtime.IsBufferAccessed(buffer, base, args_size);
     bound_buffers.emplace_back(buffer, base, args_size, vk::AccessFlagBits2::eIndirectCommandRead);

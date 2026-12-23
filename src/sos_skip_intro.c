@@ -190,6 +190,8 @@ static const short kTitleEndCode[] = {0x48, 0x83, 0xc4, 0x08, 0x5b, 0x41, 0x5e, 
 enum { kTitleCheckAt = 8, kTitleCallAt = 3, kTitleJumpAt = 13, kTitleCheckLength = 5 };
 /* MainMenuState.mainMenu, Menu.CurrentState (State.Closed) and MainMenu.IsProcessingLoadButtonVisibility. */
 enum { kStateMainMenu = 0x48, kMenuState = 0x88, kMenuClosed = 2, kMenuProcessingLoad = 0x130 };
+/* The byte QueueSwitchToNextState sets. */
+enum { kStateSwitchQueued = 0x6c };
 
 static int title_check_matches(const uint8_t *image, uint64_t size, const SosSkipIntroSite *site) {
     const uint64_t at = site->title_check;
@@ -358,7 +360,13 @@ static int title_ready(const uint8_t *state) {
 }
 
 SOS_SKIP_INTRO_SYSV int sos_skip_intro_claim(const uint8_t *state) {
-    if (!atomic_load(&armed) || !state || !title_ready(state) || !atomic_exchange(&armed, 0)) return 0;
+    if (!atomic_load(&armed) || !state) return 0;
+    /* The game queued the switch itself and will not tick this state again. */
+    if (state[kStateSwitchQueued]) {
+        if (atomic_exchange(&armed, 0) && ready_callback) ready_callback();
+        return 0;
+    }
+    if (!title_ready(state) || !atomic_exchange(&armed, 0)) return 0;
     puts("Skip Intro: title intro skipped");
     if (ready_callback) ready_callback();
     return 1;

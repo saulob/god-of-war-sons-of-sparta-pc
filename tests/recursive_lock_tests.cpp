@@ -69,6 +69,9 @@ void TestNesting() {
             Check(!OtherThreadCanLock(mutex), "the mutex is held inside a nested lock");
         }
         Check(!OtherThreadCanLock(mutex), "the inner release keeps the outer lock");
+        using Common::Detail::RecursiveLockType;
+        Check(!Common::Detail::IncrementRecursiveLock(&mutex, RecursiveLockType::Exclusive), "the thread still knows it holds the mutex after an inner release");
+        Common::Detail::DecrementRecursiveLock(&mutex, RecursiveLockType::Exclusive);
     }
     Check(OtherThreadCanLock(mutex), "the outermost release unlocks");
 
@@ -121,6 +124,7 @@ void TestNoAllocationAfterFirstLock() {
 } // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     TestNesting();
     TestNoAllocationAfterFirstLock();
     std::printf("recursive lock: %d checks, %d failed\n", g_checks, g_failures);

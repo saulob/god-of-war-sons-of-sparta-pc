@@ -18,18 +18,17 @@
 
 ## What's new in v0.3.0
 
-This release adds an **experimental Android (ARM64) package**. The rest of the list is the feature set whose headline is **Exclusive Online Co-op in The Pit of Agonies**.
+This release brings the **first public Android (ARM64) package**, as a preview, and fixes and compatibility work for Windows and Linux.
 
-- **Android (experimental)**: an ARM64 APK for Android 11 and newer with the same launcher, game, saves, cheats and online client, an on-screen touch controller and a GPU driver selector. It has **run on one phone only**. See [Android (experimental)](#android-experimental)
-- **Exclusive Online Co-op in The Pit of Agonies**: play The Pit as **Kratos and Deimos** with a friend over the internet. The game's original mode offers **local** co-op on one PC; this port adds **online** co-op through an integrated **Remote Play**: the host's PC runs the game and streams its picture and sound directly to the guest, and the guest's controller plays the second character. Online co-op exists only in The Pit; the story campaign stays single-player. See [Online play](#online-play)
-- **Worldwide Leaderboards**: optional Pit boards, statistics and a Community page shared by every player, with Global and Friends scopes. Only runs that meet the integrity rules are ranked, and cheats are never allowed on the boards. See [Leaderboards and statistics](#leaderboards-and-statistics)
-- **Trophy system and notifications**: the game's own trophy unlocks now reach the local trophy engine, and an in-game notification (icon, name, grade, chime) can be tuned on the launcher's Trophies page. Trophy rankings are part of the Leaderboards
-- **Community**: friend codes, friend requests, invitations and an optional lobby listing, all private by default
-- **RecompLauncher**: the port can be installed and updated from [RecompLauncher](https://recomplauncher.com) with a headless setup. See [Installing](#installing)
-- **Launcher and quality of life**: asynchronous graphics card detection and a lighter startup, an animated loading overlay, and configurable keyboard and controller shortcuts for the online menu
-- **Graphics and compatibility**: changes for legacy Intel Gen9 GPUs (depth/stencil handling, vertex formats, interpolation, cache isolation) that are **not yet confirmed on real Intel hardware**, and a new `SOS_EMULATE_GPU=intel-gen9` profile for testing them. See [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md)
-- **Fixes**: Infinite Magic covers the event and per-second mana paths and Cutscene Fast Forward no longer keeps a stale timeline (both candidate fixes, awaiting confirmation), and the runtime's red-zone protection covers bounded jump-table functions (the Temple of Nike crash, awaiting confirmation in its original scenario)
-- **Diagnostics**: frame-stall and GPU queue-wait reports for the map photo and Eikon capture freezes, whose root cause is **not yet proven**
+- **Android (preview)**: an ARM64 APK for Android 11 and newer with the launcher, the game, cheats, the online client, an on-screen touch controller and a GPU driver selector. It has been run on **one phone only**. See [Android (experimental)](#android-experimental)
+- **Language selector**: **Settings > Language** offers English, Português (Brasil) and System language, with a much wider Portuguese translation of the launcher and the port's in-game menus. New installations start in English
+- **Automatic aspect ratio**: **Automatic (Match Display)** picks the listed shape closest to your monitor or phone screen
+- **Loading indicator**: it now also appears with Skip Intro off, stays hidden while the intro video plays and keeps moving while the game loads
+- **Graphics and compatibility**: changes for legacy Intel Gen9 and Gen9.5 graphics on Windows, aimed at missing text, menus and scenery, **not yet confirmed on real Intel hardware**, and a compatibility profile for Vulkan 1.1 and 1.2 drivers. See [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md)
+- **Performance and stability**: switching VSync during play keeps frame pacing in step with the display, Windows updates check free space and recover from an interruption, and the game window no longer waits for a focus report under Gamescope
+- **Gameplay fixes**: with Cutscene Fast Forward, the parts of a cutscene that move characters with physics or scripted walks play at the original speed (reported in the Skolopendra fight, awaiting player confirmation)
+
+The full list is in the [release notes](docs/RELEASE_NOTES_v0.3.0.md).
 
 ## Features
 
@@ -238,7 +237,9 @@ testers, and nothing about performance or compatibility is claimed.
   **Play** page. The APK contains no game files
 - **Game Storage**: the game files can be installed on internal storage, a microSD card or a USB drive, and moved later without the package; saves and settings stay on the phone, and a game already installed is used where it is. Untested on a device; see [Android storage](docs/android/STORAGE.md)
 - **Install**: download `SonsOfSpartaPC-v0.3.0-android-arm64.apk` from the release page, allow installation from that
-  source when Android asks, and open **Sons of Sparta PC**. It installs beside Dragon's Crown Pro PC without conflict
+  source when Android asks, and open **Sons of Sparta PC**
+- **Saves and updates**: saves and settings are kept in the app's private storage and cannot be exported. Install a new
+  version **over** the installed one; **uninstalling the app deletes your saves**
 - **Launcher**: works upright and sideways and follows the phone's rotation and font size. Upright, a bottom bar holds
   Play, Settings, Online and More; sideways, the PC sidebar returns. Back closes the open sheet or dialog first
 - **First start**: the first start of each build prepares the controller button icons once, with a progress bar on the
@@ -308,11 +309,6 @@ and boot images under `game/`, settings at `user/sons_of_sparta.ini`, saves unde
 `user/savedata/`, and logs under `logs/`. RecompLauncher manages program updates. Standalone installs keep their
 own launcher, updater and data folders.
 
-Windows users of any earlier release must install v0.3.0 once by extracting the Windows ZIP over the existing
-installation when they come from the 0.1 series, whose built-in updater cannot install it; the previous release's
-updater can. Keep the existing `game`, `user` and `logs`
-folders. Later updates can use the built-in updater.
-
 ### Standalone
 
 1. Download **SonsOfSpartaPC-v&lt;version&gt;-windows-x64.zip** from the [latest release](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/latest) and extract it into a folder you can write to.
@@ -322,6 +318,13 @@ folders. Later updates can use the built-in updater.
 5. Press **PLAY**. To bring the launcher back after turning **Show this launcher** off, hold **Shift** while starting or start with `--launcher`.
 
 **The game itself is not included**: the release contains no game package or executable, and the port does not download the game.
+
+### Updating
+
+Windows users of any earlier release must install v0.3.0 over the existing installation and keep the `game`, `user` and
+`logs` folders. From the 0.1 series, extract the Windows ZIP over it: the built-in updater of those versions cannot
+install this release. From the previous release, use the built-in updater or the ZIP. On Linux and Steam Deck, replace
+the AppImage with the new one in the same folder. On Android, install the new APK over the installed one.
 
 ## Screenshots
 
@@ -400,6 +403,8 @@ from the `logs` folder.
 
 - **Linux and Steam Deck** are experimental: built and checked automatically, with fixes from real Linux and Steam Deck
   reports, but runtime coverage is still more limited than on Windows.
+- **Android** is a preview run on one phone only. Mali GPUs are unproven, The Pit runs below 30 FPS on that phone, and
+  SD card and USB storage, hosting an online session and leaving and returning to the game are not fully validated.
 - **Online co-op** exists only in The Pit of Agonies and has been played only with two instances on one Windows PC and
   the 1.01 build. Play between two separate computers, the 1.00 build, Linux and Steam Deck is not validated. It needs a
   direct UDP path between the players, an encoder or enough CPU for x264 on the host, and the online service published
@@ -418,7 +423,7 @@ from the `logs` folder.
 - **Legacy Intel graphics on Windows**: Skylake and Gen9.5 integrated GPUs using an Intel 101.x Windows driver switch
   every guest graphics pass to classic render passes, avoiding a known `igvk64.dll` crash inside
   `vkCmdBeginRendering`. NVIDIA, AMD, Intel Arc, Iris Xe and Mesa ANV keep dynamic rendering. Text and scenery can
-  still go missing on these GPUs: it was reported with v0.2.0 on HD Graphics 530, UHD 630 and Comet Lake UHD Graphics.
+  still go missing on these GPUs: it was reported with the previous release on HD Graphics 530, UHD 630 and Comet Lake UHD Graphics.
   This release changes how vertex data is stored for and read by their driver, which is not confirmed on that hardware
   yet; see
   [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md).

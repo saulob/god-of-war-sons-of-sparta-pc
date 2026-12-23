@@ -2,6 +2,7 @@
 # Android steps need from the host. Nothing is compiled, downloaded, installed or started. Dot-sourced after _common.ps1.
 
 . (Join-Path $PSScriptRoot '_harness_audit.ps1')
+. (Join-Path $PSScriptRoot '_wsl_deps.ps1')
 
 function Get-AuditScriptPaths([string]$Root) {
     $paths = New-Object System.Collections.Generic.List[string]
@@ -43,6 +44,11 @@ function Invoke-PreflightChecks([hashtable]$Context, [bool]$IncludeLinux, [bool]
             else {
                 $linuxBlocked = ($linux.Lines | Select-Object -First 2) -join ' '
                 foreach ($line in $linux.Lines) { $errors.Add("[fail] Linux build host ($($distro.Name)): $line") }
+            }
+            foreach ($group in $script:LinuxTestNeeds.Keys) {
+                $missing = @(Get-MissingLinuxNeeds $group)
+                if ($missing.Count) { $errors.Add("[fail] Linux tests of $group ($($distro.Name)) lack: $($missing -join ', ')") }
+                else { $lines.Add("[ok] Linux tests of $group ($($distro.Name)): every dependency is present") }
             }
         }
     }

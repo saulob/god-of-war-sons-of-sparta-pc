@@ -5,6 +5,7 @@
 $script:MaxTestJobs = 4
 $script:DefaultTestJobs = 3
 $script:WorkerRecordPrefix = '@@sos-worker '
+$script:PartialLinePrefix = '@@sos-partial '
 
 # Precedence: -Sequential, then -TestJobs, then SOS_TEST_JOBS, then the default (3, fewer on a small CPU). Never more than
 # 4 groups at once: a machine is shared with other agents.
@@ -67,7 +68,14 @@ function Read-WorkerRecord([string[]]$Lines) {
     return $null
 }
 
-# The lines of a worker's output the run shows: everything but the record.
+# The lines of a worker's output the run shows: everything but the record and the partial lines.
 function Get-WorkerDisplayLines([string[]]$Lines) {
-    return @($Lines | Where-Object { $null -ne $_ -and -not $_.StartsWith($script:WorkerRecordPrefix) })
+    return @($Lines | Where-Object { $null -ne $_ -and -not $_.StartsWith($script:WorkerRecordPrefix) -and -not $_.StartsWith($script:PartialLinePrefix) })
+}
+
+# What a worker's programs printed so far: the log of a worker that ended without a record.
+function Format-PartialLine([string]$Line) { return $script:PartialLinePrefix + $Line }
+
+function Get-WorkerPartialLines([string[]]$Lines) {
+    return @($Lines | Where-Object { $_ -and $_.StartsWith($script:PartialLinePrefix) } | ForEach-Object { $_.Substring($script:PartialLinePrefix.Length) })
 }

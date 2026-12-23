@@ -493,6 +493,23 @@ function Get-GameDataEntries([string[]]$Entries) {
     @($Entries | Where-Object { $_ -match $pattern })
 }
 
+# The needles found in the bytes as ASCII or UTF-16LE (at either byte offset), ignoring case.
+function Get-LocalPathLeaks([byte[]]$Bytes, [string[]]$Needles) {
+    $texts = @([Text.Encoding]::GetEncoding(28591).GetString($Bytes))
+    if ($Bytes.Length -ge 2) { $texts += [Text.Encoding]::Unicode.GetString($Bytes) }
+    if ($Bytes.Length -ge 3) { $texts += [Text.Encoding]::Unicode.GetString($Bytes, 1, $Bytes.Length - 1) }
+    @($Needles | Where-Object { $needle = $_; @($texts | Where-Object { $_.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count })
+}
+
+# The build machine's folders, in both slash spellings; a release APK holds none of them.
+function Get-LocalPathNeedles([string[]]$Folders) {
+    $needles = @('DEBUG_SAULO', 'C:\Users\', 'C:/Users/')
+    foreach ($folder in @($Folders | Where-Object { $_ -and $_.Length -gt 3 })) {
+        $needles += @($folder.Replace('/', '\'), $folder.Replace('\', '/'))
+    }
+    @($needles | Sort-Object -Unique)
+}
+
 # A native tool with stdout and stderr shown and written to the build log of _common.ps1; returns its exit code.
 function Invoke-Logged([string]$Exe, [string[]]$Arguments) {
     $ErrorActionPreference = 'Continue'

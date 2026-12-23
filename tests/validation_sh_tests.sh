@@ -99,7 +99,7 @@ check '[[ -e $work/read_failed ]] && grep -q "^SONS OF SPARTA PC VALIDATION PASS
 check '[[ $(grep -c "line one" "$full") == 1 && $(grep -c "line two" "$full") == 1 ]]' 'the lines of a failed read are copied once'
 
 # The suite filter of tools/build.sh on its own functions.
-eval "$(sed -n -e '/^selected() {/,/^}/p' -e '/^skip_suite() {/,/^}/p' -e '/^run_suite() {/,/^}/p' -e '/^product_current() {/,/^}/p' "$root/tools/build.sh")"
+eval "$(sed -n -e '/^selected() {/,/^}/p' -e '/^skip_suite() {/,/^}/p' -e '/^run_suite() {/,/^}/p' -e '/^product_prepare() {/,/^}/p' -e '/^launcher_core_run() {/p' "$root/tools/build.sh")"
 now_ms() { echo 0; }
 tmp=$work tc_enabled=0 tc_run_note=''
 tc_serve() { return 1; }
@@ -112,17 +112,22 @@ IFS=, read -r -a only_patterns <<<"$only"
 check '[[ $pass == 1 && $fail == 0 && $skipped == 1 ]]' '--only runs and counts the named suites alone'
 check 'grep -qx "third: SKIPPED (missing-dependency: no tool)" "$work/filter" && ! grep -q "LINUX-STEP|third" "$work/filter"' 'a skipped suite is never reported as a result'
 check '! grep -q -e second -e fourth "$work/filter" && [[ -n ${only_ran["p:thi*"]:-} && -z ${only_ran["p:second"]:-} ]]' 'the other suites leave no line'
-mkdir -p "$work/tree/src" "$work/out"
+mkdir -p "$work/out"
 (
-    root=$work/tree build_dir=$work/out
-    touch -d '2020-01-02' "$work/out/lib.a"
-    touch -d '2020-01-01' "$work/tree/src/a.cpp"
-    product_current lib.a src && echo current
-    touch -d '2020-01-03' "$work/tree/src/a.cpp"
-    product_current lib.a src || echo stale
-    product_current absent.a src || echo absent
+    build_dir=$work/out
+    ffmpeg_prepare() { echo ffmpeg; }
+    configure_product() { echo configure; : >"$build_dir/build.ninja"; }
+    ninja() { echo "ninja $*"; }
+    only='' && product_prepare a && echo idle
+    only=launcher-core && launcher_core_run echo ran
+    product_prepare sirit
+    rm -f -- "$build_dir/build.ninja"
+    configure_product() { return 1; }
+    product_prepare b || echo refused
 ) >"$work/product"
-check '[[ $(grep -cx -e current -e stale -e absent "$work/product") == 3 ]]' '--only refuses a product library that is missing or older than its sources'
+printf '%s\n' idle ffmpeg configure "ninja -C $work/out sos_launcher_core sos_online sos_keys sos_startup_phase" ran \
+    "ninja -C $work/out sirit" ffmpeg refused >"$work/product.expected"
+check 'cmp -s "$work/product" "$work/product.expected"' '--only configures once, builds the targets a suite links and runs nothing when that fails'
 
 echo "validation_sh tests: $checks checks, $failures failed"
 ((failures == 0))

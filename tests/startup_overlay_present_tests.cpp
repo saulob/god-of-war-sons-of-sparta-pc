@@ -36,7 +36,6 @@ void dcp_log(const char*, ...) {}
 void runtime_log_exit_request(const char*, int, std::uintptr_t) {}
 void runtime_android_exit(int status) { std::exit(status ? status : 1); }
 void dcp_log_block(const char*) {}
-void dcp_vulkan_driver_fatal_stop(const char*, unsigned long long) {}
 // The trophy chime the overlay links; nothing is played here.
 DcpAudioSink* dcp_aaudio_open_buffered(int, int, int, char*, size_t) { return nullptr; }
 void dcp_aaudio_flush(DcpAudioSink*) {}
@@ -115,6 +114,30 @@ struct Shot {
     }
 };
 
+#ifdef __ANDROID__
+// The APK's bundled Turnip through the launcher's loader; an explicit selection never falls back to the system driver.
+PFN_vkGetInstanceProcAddr LoadTurnip(const char* dir) {
+    dcp_driver_selection selection{};
+    selection.request = "turnip";
+    selection.hook_dir = std::getenv("SOS_TURNIP_HOOKS");
+    selection.bundled.dir = dir;
+    selection.bundled.library = std::getenv("SOS_TURNIP_LIBRARY");
+    selection.bundled.name = "bundled Turnip";
+    selection.bundled.id = std::getenv("SOS_TURNIP_ID");
+    selection.bundled.family = "turnip";
+    selection.bundled.generations = std::getenv("SOS_TURNIP_GENERATIONS");
+    selection.bundled.min_api = std::atoi(std::getenv("SOS_TURNIP_MIN_API"));
+    char message[512] = "";
+    (void)dcp_vulkan_driver_configure(&selection, message, sizeof(message));
+    const auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dcp_vulkan_driver_gipa(message, sizeof(message)));
+    if (!gipa) {
+        std::printf("[fail] Turnip did not load: %s\n", message);
+        std::exit(1);
+    }
+    return gipa;
+}
+#endif
+
 struct Gpu {
     vk::detail::DynamicLoader loader;
     Vulkan::Instance info;
@@ -130,7 +153,11 @@ struct Gpu {
     bool surfaces = false;
 
     const char* Create(bool render_passes) {
-        const auto gipa = loader.getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");
+        auto gipa = loader.getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr");
+#ifdef __ANDROID__
+        const char* const turnip = std::getenv("SOS_TURNIP_DIR");
+        if (turnip) gipa = LoadTurnip(turnip);
+#endif
         if (!gipa) return "no Vulkan loader";
         VULKAN_HPP_DEFAULT_DISPATCHER.init(gipa);
         const u32 loader_version = Vulkan::Compat::LoaderVersion();
@@ -157,6 +184,17 @@ struct Gpu {
             if (!info.physical || physical.getProperties().deviceType != vk::PhysicalDeviceType::eCpu) info.physical = physical;
         }
         if (!info.physical) return "no Vulkan device";
+#ifdef __ANDROID__
+        if (turnip) {
+            const auto chain = info.physical.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDriverProperties>();
+            const auto& driver = chain.get<vk::PhysicalDeviceDriverProperties>();
+            std::printf("driver %s %s\n", driver.driverName.data(), driver.driverInfo.data());
+            if (driver.driverID != vk::DriverId::eMesaTurnip) {
+                std::printf("[fail] the loaded driver is not Turnip\n");
+                std::exit(1);
+            }
+        }
+#endif
         Vulkan::Compat::Request request{};
         if (render_passes) {
             request.profile = VulkanCompat::Profile::Vulkan11;
@@ -628,6 +666,7 @@ int Run(bool skip_intro, bool render_passes) {
 } // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     const bool skip = argc > 1 && !std::strcmp(argv[1], "skip");
     const int code = Run(skip, argc > 2 && !std::strcmp(argv[2], "passes"));
     if (code) return code;

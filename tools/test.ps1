@@ -143,6 +143,10 @@ $showVerbose = [bool]($PSBoundParameters.ContainsKey('Verbose') -and $PSBoundPar
 $VerbosePreference = 'SilentlyContinue'
 if ($Serial) { $env:ANDROID_SERIAL = $Serial }
 $null = Initialize-TestSession
+if (-not $GroupWorker -and ($shortTemp = Select-SosTestTempRoot)) {
+    Write-Host "Test temp folder: $shortTemp (TEMP is too long or has spaces or non-ASCII characters for the test programs)"
+    $env:TEMP = $env:TMP = $shortTemp
+}
 if ($Fresh) { $env:SOS_TEST_CACHE_MODE = 'rerun' }
 if ($ValidationReport) {
     if (@($PSBoundParameters.Keys | Where-Object { $_ -notin 'ValidationReport', 'SkipLinux', 'Verbose' }).Count) { Stop-Tool '-ValidationReport runs alone (with -SkipLinux or -Verbose)' }
@@ -165,6 +169,7 @@ if ($Linux) {
     if ($TestJobs -lt 0 -or $TestJobs -gt 4) { Stop-Tool '-TestJobs is 1 to 4' }
     if ($Sequential -and $TestJobs -gt 0) { Stop-Tool '-Sequential and -TestJobs do not combine' }
     . (Join-Path $PSScriptRoot '_validation_project.ps1')
+    Sync-GpuDependencies
     $context = New-ProjectValidationContext $script:RepoRoot $false
     $context.FailFast = [bool]$FailFast
     $context.TestArguments = @(if ($Sequential) { '-Sequential' } elseif ($TestJobs -gt 0) { '-TestJobs'; "$TestJobs" }) + @(if ($FailFast) { '-FailFast' })
@@ -283,6 +288,7 @@ function Invoke-Native([string]$File, [string[]]$Arguments = @(), [string]$Worki
                     if ($child) { $null = Set-ProgressChecks $script:Progress $script:Clock.Elapsed.TotalSeconds $child.Checks $child.Expected $child.Estimate }
                     else {
                         $lines.Add($line)
+                        if ($GroupWorker) { Write-Host (Format-PartialLine $line) }
                         $found = Get-LineCheckCount $line
                         if ($found -gt 0) {
                             $script:GroupChecks += $found
@@ -437,9 +443,19 @@ function Invoke-GitWhitespace {
             elseif ($line -match '^(<<<<<<<|>>>>>>>) ') { $problems.Add("${relative}:${number}: conflict marker (new file)") }
         }
     }
+    # A submodule entry without .gitmodules breaks a fresh clone: fetched sources belong in .gitignore.
+    $index = Invoke-Native 'git' @('-C', $root, 'ls-files', '--stage')
+    foreach ($line in @($index.Lines | Where-Object { $_ -match '^160000 ' })) {
+        $path = ($line -split "`t", 2)[1]
+        $declared = Invoke-Native 'git' @('-C', $root, 'config', '--file', (Join-Path $root '.gitmodules'), '--get-regexp', '\.path$')
+        if (@($declared.Lines | Where-Object { ($_ -split ' ', 2)[1] -eq $path }).Count -eq 0) {
+            $problems.Add("$path is tracked as a submodule without .gitmodules: git rm --cached $path")
+        }
+    }
+    foreach ($path in @(Get-UnignoredDependencies $root)) { $problems.Add("$path is fetched by a deps manifest but not listed in .gitignore") }
     if ($problems.Count) {
         $problems | Select-Object -First 40 | ForEach-Object { Write-Host "    $_" }
-        return Result 'FAIL' 'whitespace errors or conflict markers'
+        return Result 'FAIL' 'whitespace errors, conflict markers or undeclared submodules'
     }
     Write-Host "    clean, plus $new new text files" -ForegroundColor DarkGray
     return Result 'PASS'
@@ -501,7 +517,7 @@ $steps = @(
     @{ Name = 'skip-intro'; Scope = 'build'; Title = 'Skip Intro (patch flow, title stub, player), the AvPlayer API tests and the decoded NV12 frame copy (rows at the guest pitch for any decoder row size, padded height, mutated copies)'; Block = { Invoke-Helper 'test_skip_intro.ps1' 'build' } },
     @{ Name = 'startup-overlay'; Scope = 'host'; Title = 'Loading indicator: shown with Skip Intro on or off, never over an intro video or during gameplay, moving without new frames, translated, placed and scaled at every resolution and rotation (the production overlay rasterized on the CPU), mutations'; Block = { Invoke-Helper 'test_startup_overlay.ps1' 'host' } },
     @{ Name = 'startup-overlay-present'; Scope = 'host'; Title = 'Loading indicator on a Vulkan device of this computer (tools\test_startup_overlay.ps1 -Present): the production overlay, video watch, compatibility layer and, where the driver has a headless surface, the production swapchain, pixels read back, both Skip Intro modes, pre-rotation, long load, sizes, language, menu and gameplay, with mutations'; Block = { Invoke-Helper 'test_startup_overlay.ps1' 'host' @('-Present') } },
-    @{ Name = 'android-startup-overlay-present'; Scope = 'host'; Title = 'Loading indicator presented on a connected device (tools\test_startup_overlay.ps1 -Android -Present): the production swapchain on a real ANativeWindow and the system Vulkan driver, the surface destroyed, recreated and resized, pause and resume, pixels read from the buffers the display receives, no Activity, with mutations'; Block = { Invoke-Helper 'test_startup_overlay.ps1' 'host' @('-Android', '-Present') } },
+    @{ Name = 'android-startup-overlay-present'; Scope = 'host'; Title = 'Loading indicator presented on a connected device (tools\test_startup_overlay.ps1 -Android -Present): the production swapchain on a real ANativeWindow, on the system Vulkan driver and on the APK''s bundled Turnip where the device runs it, the surface destroyed, recreated and resized, pause and resume, pixels read from the buffers the display receives, no Activity, with mutations'; Block = { Invoke-Helper 'test_startup_overlay.ps1' 'host' @('-Android', '-Present') } },
     @{ Name = 'android-startup-overlay'; Scope = 'host'; Title = 'Loading indicator on ARM64 (tools\test_startup_overlay.ps1 -Android): the same state and drawing tests run through adb shell on a connected device, no Activity, install or launch, its pictures compared with this computer''s, Android-only mutations'; Block = { Invoke-Helper 'test_startup_overlay.ps1' 'host' @('-Android') } },
     @{ Name = 'image-reuse'; Scope = 'host'; Title = 'Texture cache address reuse (linear/tiled layouts, depth never aliases color), write-back before fences, boundary pages, repeated 1280x720 and 256x144 captures over the memory of the previous one'; Block = { Invoke-Helper 'test_image_reuse.ps1' 'host' } },
     @{ Name = 'redzone'; Scope = 'host'; Title = 'Red-zone analysis: hand-made functions and malformed tables, jump-table functions run under a handled fault (synthetic, and the game''s Transform writer in 1.00 and 1.01) with the shapes that must stay unresolved, parallel analysis against a sequential decode at several worker counts, install digest, cache rejections and cached startup reuse'; Block = { Invoke-Helper 'test_redzone.ps1' 'host' } },
@@ -511,11 +527,11 @@ $steps = @(
     @{ Name = 'first-gpu-ops'; Scope = 'host'; Title = 'First guest GPU operations (SOS-BXG9UT): the first shader translation, SPIR-V module, graphics and compute pipeline (with VkResult), draw, dispatch and swapchain acquire are each logged started/finished once, concurrent first callers elect one owner, the crash reports name the operation in flight with its shaders; mutations'; Block = { Invoke-Helper 'test_first_ops.ps1' 'host' } },
     @{ Name = 'intel-uhd630'; Scope = 'host'; Title = 'Legacy Intel Vulkan (SOS-FMMSGD): Gen9/Gen9.5 device selection, classic render pass compatibility, MRT holes and framebuffer/clear indices, preservation of inactive depth or stencil, and mutations'; Block = { Invoke-Helper 'test_intel_uhd630.ps1' 'host' } },
     @{ Name = 'intel-gen9-render'; Scope = 'host'; Title = 'Legacy Intel Gen9 rendering (issues #2 and #9): the production Instance under the SOS_EMULATE_GPU=intel-gen9 capability profile, Scheduler, Rasterizer and BufferCache render normal and accented font-atlas letters from sparse and resident arenas (SOS-CAKPCQ) with reuse, merge, the 16 KiB stream threshold and readback, R8/R8G8 linear and sRGB texels, an MRT hole, stencil after a depth-only pass, depth after a stencil-only pass, content across passes and a B10G11R11 target through Classic Render Pass, pixel-compared with Dynamic Rendering; recompiled GCN V_INTERP shaders (perspective, linear, centroid, flat P0 with provoking first and last, integer, alpha) checked per pixel against a CPU reference on the fallback and native routes, and a B10G11R11 vertex attribute decoded with real values (headless Vulkan, no window), and mutations'; Block = { Invoke-Helper 'test_intel_gen9_render.ps1' 'host' } },
-    @{ Name = 'interpolation-spirv'; Scope = 'host'; Title = 'Production SPIR-V for packed and native vertex attributes (SOS-FMMSGD), plus driver interpolation routes, flat inputs and the integer fix under WSL (SOS-BXG9UT)'; Block = { Invoke-Helper 'test_interpolation_spirv.ps1' 'host' } },
+    @{ Name = 'interpolation-spirv'; Scope = 'host'; Title = 'Production SPIR-V for packed and native vertex attributes (SOS-FMMSGD), plus driver interpolation routes, flat inputs and the integer fix under WSL (SOS-BXG9UT); fails when UbuntuBuild lacks a dependency'; Block = { Invoke-Helper 'test_interpolation_spirv.ps1' 'host' } },
     @{ Name = 'gpu-crash-trace'; Scope = 'host'; Title = 'GPU crash trace: lock-free, allocation-free ring of the newest 512 GPU events (no torn events under concurrent writers), pipelines of unfinished draw ticks and the newest 32 dispatches, bounded prefixed dump printed once by the device-lost monitor (SOS_SIMULATE_DEVICE_LOST, exit 25) and by a GPU assertion (exit 23), summary read by the Bug Report and the dashboard; mutations'; Block = { Invoke-Helper 'test_gpu_crash_trace.ps1' 'host' } },
     @{ Name = 'thread-runtime'; Scope = 'host'; Title = 'Guest thread cancellation on the real runtime thread layer: scePthreadCancel is deferred (invalid and fake handles, finished, running without and with cancellation points, disabled cancel state, detached, raced with completion, many threads finishing while cancelled, concurrent join), never blocks, never ends the process and keeps join, result and reaping valid; the startup reserves both guest TLS indices once before the launcher, later calls reuse them after inline TLS exhaustion, a simulated late index 78 stops safely, and mutated copies, among them the old fatal cancel of an active thread, must fail'; Block = { Invoke-Helper 'test_thread_runtime.ps1' 'host' } },
     @{ Name = 'guest-entry'; Scope = 'host'; Title = 'Guest entry boundary: the main entry and every guest thread are called through a SysV trampoline that clears the frame pointer (so the guest C++ unwinder stops at the host/guest boundary instead of reading host stack data), passes both arguments, uses a supplied guest stack, returns the entry result, restores the host RSP/RBP, the loader and thread layer use it, and removing the zero frame pointer must fail; the guest call marshalling of FEX hosts (void, scalar, pointer, Vector2 and Bounds results, Vector2 and bool? arguments, the cheat thunks), the ARM64 guest CPUID bits and the GuestThread prefix the guest reads (+0xc8..+0xdc) on Windows x86-64, Android ARM64 and Android x86-64, a host field inserted before it refused'; Block = { Invoke-Helper 'test_guest_entry.ps1' 'host' } },
-    @{ Name = 'intel-arc-linux'; Scope = 'host'; Title = 'Intel Arc 140T / Graphics ARL on Linux (issue #6): the reporter''s v0.1.0 log read with the production rules (its extension list gives the driver-interpolation route with the integer fix, no AMD or barycentric path, no mixed samples; it ends silently after semaphore id=2 exactly as the issue #5 Steam Deck log; never a normal session, a startup crash once the current report is there), the Linux fatal paths that must reach the log file (fault handler, GPU assertion, device loss, runtime_exit) and the issue #5 main stack fix as source contracts, a SIGSEGV after semaphore id=2 through the real log pipe (WSL), and the ARL vertex/fragment/compute shaders on the real recompiler through spirv-val (WSL); mutations'; Block = { Invoke-Helper 'test_intel_arc_linux.ps1' 'host' } },
+    @{ Name = 'intel-arc-linux'; Scope = 'host'; Title = 'Intel Arc 140T / Graphics ARL on Linux (issue #6): the reporter''s v0.1.0 log read with the production rules (its extension list gives the driver-interpolation route with the integer fix, no AMD or barycentric path, no mixed samples; it ends silently after semaphore id=2 exactly as the issue #5 Steam Deck log; never a normal session, a startup crash once the current report is there), the Linux fatal paths that must reach the log file (fault handler, GPU assertion, device loss, runtime_exit) and the issue #5 main stack fix as source contracts, a SIGSEGV after semaphore id=2 through the real log pipe (WSL), and the ARL vertex/fragment/compute shaders on the real recompiler passes spirv-val (WSL); mutations; fails when UbuntuBuild lacks a dependency'; Block = { Invoke-Helper 'test_intel_arc_linux.ps1' 'host' } },
     @{ Name = 'linux-main-stack'; Scope = 'host'; Title = 'Guest main stack bounds (issue #5): on POSIX the guest main thread runs on its own 8 MiB low stack and scePthreadAttrGet/Getstackaddr/Getstacksize report exactly that mapping (low = first byte, high = exclusive top, rsp inside, the IL2CPP-style scan from rsp to high stays inside) while the guest entry runs, the host stack before and after it; the v0.1.0 bounds reproduced; guest threads keep their own stacks; under a translated backend (Android FEX) guest threads report their guest stack and host threads the private guest stack, as the IL2CPP mark loop needs; Windows keeps its TEB stack; loader wiring after the module initializers; host threads that run game callbacks release their guest record, TLS and translated CPU state exactly once when they end and the released records are reused (sequential and parallel workers, a second detach is a no-op); WSL; mutations'; Block = { Invoke-Helper 'test_linux_main_stack.ps1' 'host' } },
     @{ Name = 'sos-plteys'; Scope = 'host'; Title = 'SOS-PLTEYS (SteamOS, Steam Deck RADV VANGOGH, v0.1.0, build 1.00): the reporter''s log on the production session rules (the game started, never launcher-only or a clean exit, a silent end while starting; its last 24 lines equal the issue #5 Steam Deck log and its guest startup equals the 1.01 issue #6 log), the IL2CPP stack bound imports of 1.00 and 1.01, a SIGSEGV after semaphore id=2 reaching the log (WSL), and the linux-main-stack fix test; mutations'; Block = { Invoke-Helper 'test_sos_plteys.ps1' 'host' } },
     @{ Name = 'sos-4eccug'; Scope = 'host'; Title = 'SOS-4ECCUG (SteamOS, Steam Deck RADV VANGOGH, v0.1.0, build 1.01): the reporter''s log on the production session rules (the game started, never launcher-only or a clean exit, a silent end while starting; its last 24 lines equal the issue #5 log and its guest startup equals SOS-PLTEYS and issue #6; the xkbcommon locale error precedes the guest start), the real 1.01 image is the reporter''s eboot and imports the IL2CPP stack bound exports, then the sos-plteys group (SIGSEGV to CRASH under WSL, linux-main-stack fix); mutations'; Block = { Invoke-Helper 'test_sos_4eccug.ps1' 'host' } },
@@ -532,7 +548,7 @@ $steps = @(
     @{ Name = 'pass-merge'; Scope = 'host'; Title = 'Draws that share a render pass (tests\pass_merge_tests.cpp): which draw may record into the open pass (targets, clears, layouts, samples, images used in another way), the layout of a depth target that is only tested, why barriers end a pass, the image collector''s reading of memory held by freed images and of images needed again, the sleeping wait for the draw recording thread (live threads), GPU frame times from timestamps, SMAA''s output format and the desktop defaults; mutated copies must fail'; Block = { Invoke-Helper 'test_pass_merge.ps1' 'host' } },
     @{ Name = 'map-screenshots'; Scope = 'host'; Title = 'SOS-8RNBA6 map photo freeze and SOS-76NZYH Eikon Reflection freeze (DEBUG_SAULO): the WAIT_REG_MEM or flip label a graphics or compute queue spins on, in the frame stall report (live threads); the photo save sequence on the production save implementation (cleanup, id reuse, repeated captures on new threads, a save deferred while the bundle is open, captures cut short); write faults served by signals on the faulting thread on Windows and Linux (the userfaultfd thread stays unused), the GPU command and draw recording threads serve their own faults inline, only other threads wait for a GPU command and hold no tracker lock meanwhile; the GPU command watch flags waiters only when the GPU thread took no command during the wait (live threads); synchronous photo readback through the backing view (Windows, and Linux under WSL g++); mutations'; Block = { Invoke-Helper 'test_map_screenshots.ps1' 'host' } },
     @{ Name = 'isa'; Scope = 'host'; Title = 'ISA compatibility: SSE4a emulation, INSERTQ rewrite, feature selection against a software reference, and for CUSA57767 1.00 and 1.01 the instruction boundaries and instruction-set inventory of the real executables (no AVX2, FMA, BMI2 or non-VEX SSE4 in the code the game runs; AES only behind its CPUID check; pinned counts)'; Block = { Invoke-Helper 'test_isa.ps1' 'host' } },
-    @{ Name = 'cpu-compat'; Scope = 'build'; Title = 'Processors without AVX2 (issue #1), the authoritative check of the feature with no game, launcher or setting: the production plan and install (cpu_compat_plan/cpu_compat_install, as the loader and runtime_module.c call them) on the real boot images of CUSA57767 1.00 and 1.01 and on libfmod/libfmodstudio through runtime_module.c, for 18 CPU profiles (modern AVX2, AVX without AVX2, Sandy Bridge, Ivy Bridge, AMD FX Bulldozer and Piledriver, no AVX, no LZCNT, no BMI1, no MOVBE, no F16C, no SSE4a...) and with everything forced: normal path untouched, compatibility path byte-exact against the generated tables and an independent decode, refusals with nothing written; every stub form and every runnable real site run natively against the original (registers, flags, ymm, MXCSR, memory, rsp, red zone; Windows and Linux); F16C bit-exact; the loader and module-loader wiring; red-zone view; generator; port binaries and compiler flags free of AVX2; mutations'; Block = { Invoke-Helper 'test_cpu_compat.ps1' 'build' } },
+    @{ Name = 'cpu-compat'; Scope = 'build'; Title = 'Processors without AVX2 (issue #1), the authoritative check of the feature with no game, launcher or setting: the production plan and install (cpu_compat_plan/cpu_compat_install, as the loader and runtime_module.c call them) on the real boot images of CUSA57767 1.00 and 1.01 and on libfmod/libfmodstudio through runtime_module.c, for 18 CPU profiles (modern AVX2, AVX without AVX2, Sandy Bridge, Ivy Bridge, AMD FX Bulldozer and Piledriver, no AVX, no LZCNT, no BMI1, no MOVBE, no F16C, no SSE4a...) and with everything forced: normal path untouched, compatibility path byte-exact against the generated tables and an independent decode, refusals with nothing written; every stub form and every runnable real site run natively against the original (registers, flags, ymm, MXCSR, memory, rsp, red zone; Windows and Linux); F16C bit-exact; the loader and module-loader wiring; red-zone view; generator; port binaries and compiler flags free of AVX2; mutations; the Linux build with gcc-13 and Zydis must run'; Block = { Invoke-Helper 'test_cpu_compat.ps1' 'build' } },
     @{ Name = 'module-read'; Scope = 'host'; Title = 'Dynamic module file reads, including Il2cppUserAssemblies.prx on the prepared build'; Block = { Invoke-Helper 'test_module_read.ps1' 'host' } },
     @{ Name = 'import-preflight'; Scope = 'host'; Title = 'Import preflight for CUSA57767 1.00 and 1.01: every prepared PRX import table and PLT/GOT call site is checked against the real NID mappings, RuntimeExport names and NID-keyed resolver tables; SaveData.prx has no called import without a resolver, VwadwBBBJ80 maps to sceSaveDataUmountWithBackup, the full inventory covers the prepared modules in both builds, and removing the export or its NID mapping must fail'; Block = { Invoke-Helper 'test_import_preflight.ps1' 'host' } },
     @{ Name = 'posix-sigpipe'; Scope = 'host'; Title = 'POSIX SIGPIPE: the loader installs SIG_IGN at the start of main on non-Windows targets only; a write to a socketpair whose peer closed kills a child by default and returns EPIPE under the startup policy, other signals untouched (runs under WSL when present, otherwise not applicable on Windows); mutated policy and loader must fail'; Block = { Invoke-Helper 'test_sigpipe.ps1' 'host' } },
@@ -596,7 +612,7 @@ $steps = @(
     @{ Name = 'mutation-reuse'; Scope = 'host'; Title = 'Object reuse and cache of the mutation harnesses (tests\mutation_reuse_tests.ps1): the persistent result and program cache (fingerprints, invalidation by code, header, script, flags, toolchain and game data, damaged and concurrent entries, resume, a session of its own per invocation with -Fresh lasting for that invocation only, hardware policies), the arguments a compiler receives (macros, parentheses, spaces, quotes, Windows paths), a header placed ahead of the one an object was built with, compile slots shared by the groups of a run, and a mutation build keeps the baseline object of a unit only when its dependency file does not list the mutated file, anything unknown is recompiled; the cheats and controller-icons harnesses keep -Werror, dependency files and a guarded test directory'; Block = { Invoke-Helper '..\tests\mutation_reuse_tests.ps1' 'host' } },
     @{ Name = 'clang-cache'; Scope = 'host'; Title = 'Compile cache and host mutation runner against the real Clang (tools\test_clang_cache.ps1), on a small synthetic project with its own cache: first build, reuse in another folder, recompilation of only the unit a source or header change touches, a unit that does not compile is never a detection, and Invoke-HostMutationTest: detected mutation, mutation that does not compile or is not detected (failures), reuse of the baseline and the mutated programs, invalidation by a changed input; compiles a few small programs, no window, GPU, launcher or game'; Block = { Invoke-Helper 'test_clang_cache.ps1' 'host' } },
     @{ Name = 'ffmpeg-preflight'; Scope = 'host'; Title = 'FFmpeg build host check (tools\test_ffmpeg_preflight.ps1): tools\build-ffmpeg.sh --preflight names the missing package and the install command (libva-dev for VA-API) before any download or compile, never installs, and VA-API stays enabled; run against a pkg-config stand-in in WSL when present'; Block = { Invoke-Helper 'test_ffmpeg_preflight.ps1' 'host' } },
-    @{ Name = 'git-whitespace'; Scope = 'host'; Title = 'git diff --check (staged, unstaged and new files)'; Block = { Invoke-GitWhitespace } }
+    @{ Name = 'git-whitespace'; Scope = 'host'; Title = 'git diff --check (staged, unstaged and new files), no submodule entry without .gitmodules and every fetched dependency git-ignored'; Block = { Invoke-GitWhitespace } }
 )
 
 # The current development focus, the run without -Full: the Android port, the startup overlay and the validation tools.
@@ -754,7 +770,7 @@ foreach ($name in $environment.Keys) { $savedEnvironment[$name] = [Environment]:
 
 $jobPolicy = if ($GroupWorker) { Get-TestJobPolicy 1 '' $true } else { Get-TestJobPolicy $TestJobs $env:SOS_TEST_JOBS ([bool]$Sequential) }
 if ($jobPolicy.Jobs -gt $steps.Count) { $jobPolicy = Get-TestJobPolicy ([Math]::Max(1, $steps.Count)) '' $false }
-$script:Clock = [System.Diagnostics.Stopwatch]::StartNew()
+$script:Clock = New-ActiveClock
 $interactive = -not $GroupWorker -and -not [Console]::IsOutputRedirected -and $Host.Name -eq 'ConsoleHost'
 $script:Progress = New-ProgressReporter @($steps | ForEach-Object { $_.Name }) 0 $interactive $(if ($GroupWorker) { { param([string]$Text, [bool]$NoNewline) } } else { {
     param([string]$Text, [bool]$NoNewline)
@@ -787,13 +803,13 @@ function Invoke-StepBlock($Step) {
         $script:GroupCancelled = $true
         return [pscustomobject]@{ Result = (Result 'SKIPPED' 'cancelled before it started'); Residue = $null }
     }
-    try { $result = Invoke-SosIsolatedTemp 'group' $Step.Block $script:WorkerGroupTemp | Select-Object -Last 1 }
+    try { $result = Invoke-SosIsolatedTemp 'group' $Step.Block $script:WorkerGroupTemp { $script:GroupTimedOut } | Select-Object -Last 1 }
     catch {
         if ($_.Exception.Message -eq $script:CancelMarker) {
             $script:GroupCancelled = $true
             return [pscustomobject]@{ Result = (Result 'SKIPPED' 'cancelled by the run'); Residue = $null }
         }
-        if ($_.Exception.Message -match '^(test residue left in|refusing to remove|unsafe test director|unexpected contents in test directory|reparse point in test directory)') { $residue = $_.Exception.Message }
+        if ($_.Exception.Message -match '^(could not remove|test residue left in|refusing to remove|unsafe test director|unexpected contents in test directory|reparse point in test directory)') { $residue = $_.Exception.Message }
         $result = Result 'FAIL' "the group could not run: $($_.Exception.Message)"
     }
     if (-not $residue -and $script:GroupCleanup) { $residue = $script:GroupCleanup }
@@ -820,6 +836,14 @@ function Add-CoverageResult([string]$Name, [string]$Status, $Lines = @()) {
     $states = @{ passed = 'PASS'; failed = 'FAIL'; crashed = 'CRASH'; timeout = 'TIMEOUT'; skipped = 'SKIPPED'; blocked = 'BLOCKED'; interrupted = 'INTERRUPTED' }
     $script:CoverageLines.Add("GROUP|$Name|$($states[$Status])$(Get-CoverageKey $Name)")
     foreach ($line in $Lines) { if ("$line" -match '^\s*(HOOK|FEX|PATCHED)\|') { $script:CoverageLines.Add("$line".Trim()) } }
+}
+
+function Write-SuspensionNote([string]$Name, [double]$Before) {
+    $asleep = $script:Clock.Suspended.TotalSeconds - $Before
+    if ($asleep -le 0) { return }
+    $note = "NOTE: the computer was suspended for $([int]$asleep) s while this group ran; that time counts against no limit"
+    Write-Host "    $note" -ForegroundColor Yellow
+    if ($script:SuiteLogDir) { Write-SuiteLog $Name @($note) }
 }
 
 function Add-GroupHistory([string]$Name, [string]$State, [double]$Seconds, $Checks) {
@@ -1010,7 +1034,7 @@ function Start-GroupWorker($Step) {
     $info.EnvironmentVariables['SOS_CANCEL_FILE'] = $script:CancelFile
     try { $process = [System.Diagnostics.Process]::Start($info) } catch { Remove-SosTestDirectory $groupDir; throw }
     $process | Add-Member -NotePropertyName SosOwner -NotePropertyValue $owner
-    return [pscustomobject]@{ Step = $Step; GroupDir = $groupDir; Forced = $false; Finished = $false; ScratchError = ''; DepsFile = $depsFile; Process = $process; Lines = (New-Object System.Collections.Generic.List[string]); Started = $script:Clock.Elapsed.TotalSeconds
+    return [pscustomobject]@{ Step = $Step; GroupDir = $groupDir; Forced = $false; Finished = $false; ScratchError = ''; DepsFile = $depsFile; Process = $process; Lines = (New-Object System.Collections.Generic.List[string]); Started = $script:Clock.Elapsed.TotalSeconds; Suspended = $script:Clock.Suspended.TotalSeconds
                               Readers = @($process.StandardOutput, $process.StandardError); Pending = @($process.StandardOutput.ReadLineAsync(), $process.StandardError.ReadLineAsync()); TimedOut = $false }
 }
 
@@ -1111,7 +1135,8 @@ function Complete-GroupWorker($Worker) {
         $status = if ($Worker.TimedOut) { 'timeout' } else { 'crashed' }
         $checks = $null
         $residue = $null
-        $groupLines = @()
+        $groupLines = @(Get-WorkerPartialLines @($Worker.Lines))
+        $lines = @($lines) + @($groupLines | Select-Object -Last 20)
         Add-GroupOutcome $step.Name $step.Scope 'FAIL'
     }
     if (-not $residue) {
@@ -1121,9 +1146,10 @@ function Complete-GroupWorker($Worker) {
     Write-Step ('[{0}] {1}' -f $(if ($step.Scope -eq 'build') { 'builds' } else { 'host' }), $step.Title)
     $lines | ForEach-Object { Write-Host $_ }
     Write-StateLine $result
+    Write-SuspensionNote $step.Name $Worker.Suspended
     if ($record) { Add-GroupOutcome $step.Name $step.Scope $(if ($record.Cleanup) { 'CLEANUP' } elseif ($result.State -in 'PASS', 'FAIL') { $result.State } else { 'SKIPPED' }) }
     if ($script:SuiteLogDir) {
-        Write-SuiteLog $step.Name (@($groupLines) + @($(if (-not $record) { @($lines) }) ) + @("$($result.State)$(if ($result.Reason) { ": $($result.Reason)" })"))
+        Write-SuiteLog $step.Name (@($groupLines) + @($(if (-not $record) { @(Get-WorkerDisplayLines @($Worker.Lines)) }) ) + @("$($result.State)$(if ($result.Reason) { ": $($result.Reason)" })"))
         Write-ResultMarker 'result' 'windows' $status $seconds $step.Name $result.Reason
     }
     Add-GroupHistory $step.Name $result.State $seconds $checks
@@ -1163,6 +1189,7 @@ try {
             if ($stopReason) { Report-GroupNotRun $step.Name 'blocked' $stopReason; continue }
             if (Get-CachedHit $step.Name) { Complete-CachedGroup $step; continue }
             $groupStarted = $script:Clock.Elapsed.TotalSeconds
+            $suspendedBefore = $script:Clock.Suspended.TotalSeconds
             Write-Marker "@@sos-running|$($step.Name)"
             Start-ProgressGroup $script:Progress $step.Name $script:Clock.Elapsed.TotalSeconds
             if ($auditFailures.ContainsKey($step.Name)) {
@@ -1185,6 +1212,7 @@ try {
             Add-GroupOutcome $step.Name $step.Scope $(if ($script:GroupCleanup) { 'CLEANUP' } elseif ($result.State -in 'PASS', 'FAIL') { $result.State } else { 'SKIPPED' })
             if ($result.State -eq 'FAIL') { $failed++ }
             Write-StateLine $result
+            Write-SuspensionNote $step.Name $suspendedBefore
             $final = if ($script:GroupChecks -gt 0) { $script:GroupChecks } else { $null }
             Complete-ProgressGroup $script:Progress $(if ($result.State -in 'PASS', 'FAIL') { $result.State } else { 'SKIPPED' }) $script:Clock.Elapsed.TotalSeconds $final
             Add-GroupHistory $step.Name $result.State ($script:Clock.Elapsed.TotalSeconds - $groupStarted) $final

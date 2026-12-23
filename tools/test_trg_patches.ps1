@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 
-$deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+$clock = New-ActiveClock
 $checkout = Join-Path $root 'third_party\trg-launcher'
 $patchDir = Join-Path $root 'gpu\patches\trg-launcher'
 $pin = (-split ((Get-Content -LiteralPath (Join-Path $root 'gpu\deps.txt')) -match 'trg-launcher' | Select-Object -First 1))[2]
@@ -24,7 +24,7 @@ $script:checks = 0
 function Check([bool]$Condition, [string]$Text) {
     $script:checks++
     if ($Condition) { Write-Host "PASS $Text" } else { $script:failures++; Write-Host "FAIL $Text" }
-    if ([DateTime]::UtcNow -gt $deadline) { throw "the patch checks took longer than $TimeoutSeconds s" }
+    if ($clock.Elapsed.TotalSeconds -gt $TimeoutSeconds) { throw "the patch checks took longer than $TimeoutSeconds s" }
 }
 
 $temp = New-SosTestDirectory 'trg_patches'

@@ -836,6 +836,7 @@ void TestTelemetry() {
 } // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     TestPolicy();
     TestClaimOnFocusAndRestore();
     TestEachRootKeepsItsValue();

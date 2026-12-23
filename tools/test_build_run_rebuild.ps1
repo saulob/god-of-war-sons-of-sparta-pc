@@ -101,6 +101,11 @@ try {
     Set-Content -LiteralPath (Join-Path $empty '.sos_commit') -Value 'aaaa'
     Check (-not (Test-PinnedDependency $empty (Join-Path $empty '.sos_commit') 'aaaa')) 'a checkout without worktree files is not current'
 
+    Check (@(Get-UnignoredDependencies $root).Count -eq 0) 'every pinned dependency checkout of the repository is git-ignored'
+    $manifest = Join-Path $temp 'unignored-deps.txt'
+    Set-Content -LiteralPath $manifest -Value '../third_party/not-ignored-fixture https://example.invalid/x.git aaaa'
+    Check ((@(Get-UnignoredDependencies $root @($manifest)) -join ',') -eq 'third_party/not-ignored-fixture') 'a fetched dependency missing from .gitignore is reported'
+
     $compiler = Join-Path $temp 'clang++.exe'
     Set-Content -LiteralPath $compiler -Value 'compiler'
     $compilerTime = [DateTime]::UtcNow.AddDays(-30)

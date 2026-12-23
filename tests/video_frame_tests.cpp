@@ -1,6 +1,7 @@
 // Decoded NV12 frames as the guest receives them, on the production CopyNV12Data: rows land at the 64-byte guest pitch
 // whatever the decoder's row size (per plane), the rows below the picture repeat its last row, and a decoder row that
 // happens to equal the guest pitch is the only case that may be copied in bulk. No window, GPU, launcher or game.
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -17,6 +18,10 @@ extern "C" FILE* sos_stderr_stream(void) {
 }
 
 namespace {
+
+// Outside both sample ranges.
+constexpr u8 kSourcePadding = 0xEE;
+constexpr u8 kUntouched = 0xF5;
 
 int g_checks = 0;
 int g_failures = 0;
@@ -38,7 +43,9 @@ u8 ChromaAt(u32 x, u32 y) {
 }
 
 void TestFrame(u32 width, u32 height, u32 luma_linesize, u32 chroma_linesize) {
-    std::vector<u8> luma(luma_linesize * height, 0xEE), chroma(chroma_linesize * (height / 2), 0xEE);
+    // Both planes hold the wider row size and spare rows: a copy that mixes rows up reads wrong bytes, not unowned memory.
+    const size_t plane = size_t(std::max(luma_linesize, chroma_linesize)) * (height + 16);
+    std::vector<u8> luma(plane, kSourcePadding), chroma(plane, kSourcePadding);
     for (u32 y = 0; y < height; ++y)
         for (u32 x = 0; x < width; ++x) luma[y * luma_linesize + x] = LumaAt(x, y);
     for (u32 y = 0; y < height / 2; ++y)
@@ -54,24 +61,34 @@ void TestFrame(u32 width, u32 height, u32 luma_linesize, u32 chroma_linesize) {
 
     const u32 pitch = (width + 63) & ~63u;
     const u32 padded = (height + 15) & ~15u;
-    std::vector<u8> out(pitch * padded * 3 / 2, 0);
-    Libraries::Videodec::CopyNV12Data(out.data(), out.size(), frame);
+    const size_t size = size_t(pitch) * padded * 3 / 2;
+    std::vector<u8> guarded(size * 3, kUntouched);
+    u8* const out = guarded.data() + size;
+    Libraries::Videodec::CopyNV12Data(out, size, frame);
 
     bool luma_ok = true, chroma_ok = true;
     for (u32 y = 0; y < padded; ++y) {
         const u32 source_row = y < height ? y : height - 1;
         for (u32 x = 0; x < width; ++x) luma_ok &= out[y * pitch + x] == LumaAt(x, source_row);
     }
-    const u8* uv = out.data() + pitch * padded;
+    const u8* uv = out + pitch * padded;
     for (u32 y = 0; y < padded / 2; ++y) {
         const u32 source_row = y < height / 2 ? y : height / 2 - 1;
         for (u32 x = 0; x < width; ++x) chroma_ok &= uv[y * pitch + x] == ChromaAt(x, source_row);
     }
+    bool padding_ok = true;
+    for (u32 y = 0; y < padded * 3 / 2; ++y)
+        for (u32 x = width; x < pitch; ++x) padding_ok &= out[y * pitch + x] == kUntouched;
+    const auto untouched = [](u8 value) { return value == kUntouched; };
+    const bool bounds_ok = std::all_of(guarded.begin(), guarded.begin() + size, untouched) &&
+                           std::all_of(guarded.begin() + size * 2, guarded.end(), untouched);
     const std::string label = std::to_string(width) + "x" + std::to_string(height) + " rows " +
                               std::to_string(luma_linesize) + "/" + std::to_string(chroma_linesize) + " pitch " +
                               std::to_string(pitch);
     Check(luma_ok, "luma plane of " + label);
     Check(chroma_ok, "chroma plane of " + label);
+    Check(padding_ok, "row padding of " + label);
+    Check(bounds_ok, "destination bounds of " + label);
 }
 
 } // namespace

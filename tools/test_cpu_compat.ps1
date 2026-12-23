@@ -13,6 +13,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_evidence.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
+. (Join-Path $PSScriptRoot '_wsl_deps.ps1')
 
 $parent = Get-SosTestTempBase
 $sandboxPrefix = 'sos_cpu_compat_test_'
@@ -153,18 +154,18 @@ try {
     if ($run.Code -ne 0) { $result = 1 }
 
     # The same tests built by gcc for Linux, where the emulation helper is called with the host's own convention.
-    $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-    $linuxRoot = if ($wsl) { (& wsl.exe -d UbuntuBuild -e wslpath -a ($root.Replace('\', '/')) 2>$null | Select-Object -First 1) } else { $null }
-    $ready = if ($linuxRoot) { & wsl.exe -d UbuntuBuild -e sh -c 'command -v gcc >/dev/null && test -f /usr/include/Zydis/Zydis.h && echo yes' 2>$null } else { $null }
-    if ($ready -eq 'yes') {
-        Write-Host 'Linux (WSL, gcc)'
+    $missing = @(Get-MissingLinuxNeeds 'cpu-compat')
+    if (-not $missing.Count) {
+        Write-Host 'Linux (WSL, gcc-13)'
+        $linuxRoot = & wsl.exe -d UbuntuBuild -e wslpath -a ($root.Replace('\', '/')) 2>$null | Select-Object -First 1
         $script = 'd=$(mktemp -d /tmp/sos_cpu_compat_XXXXXX) || exit 3; case "$d" in /tmp/sos_cpu_compat_?*) ;; *) exit 3 ;; esac; ' +
-                  "cd '$linuxRoot' && gcc -std=gnu11 -Wall -Wextra -Werror -O1 -no-pie -Isrc tools/cpu_compat_tests.c src/cpu_compat.c src/isa_emulate.c -lZydis -o " + '"$d/t" && "$d/t"; r=$?; rm -rf -- "$d"; exit $r'
+                  "cd '$linuxRoot' && gcc-13 -std=gnu11 -Wall -Wextra -Werror -O1 -no-pie -Isrc tools/cpu_compat_tests.c src/cpu_compat.c src/isa_emulate.c -lZydis -o " + '"$d/t" && "$d/t"; r=$?; rm -rf -- "$d"; exit $r'
         $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
         $output | Select-Object -Last 4 | ForEach-Object { Write-Host "  $_" }
         if ($LASTEXITCODE -ne 0) { $output | ForEach-Object { Write-Host "  $_" }; $result = 1 }
     } else {
-        Write-Host '  [data] no WSL with gcc and Zydis: the Linux build of the tests was not run'
+        Write-Host "  [fail] the Linux build of the tests was not run, UbuntuBuild lacks: $($missing -join ', ')"
+        $result = 1
     }
 
     # --- the real boot images and modules of each build ------------------------------------------------------------------
@@ -300,7 +301,7 @@ try {
             $mutExe = Join-Path $work 'tests.exe'
             Build-Tests (Join-Path $work 'src') $mutExe @('-w')
             $run = Invoke-TimedProgram $mutExe 600 "--image CUSA57767-1.00 `"$($real.Path)`""
-            if ($run.Code -ne 0) { Write-Host "  mutation detected: $($t.Name)"; $detected++ } else { Write-Host "  [fail] mutation '$($t.Name)' was not detected"; $result = 1 }
+            if ($run.Code -ne 0 -and -not (Test-CrashOnly $run.Code $run.Text)) { Write-Host "  mutation detected: $($t.Name)"; $detected++ } else { Write-Host "  [fail] mutation '$($t.Name)' was not detected"; $result = 1 }
             $total++
         }
         # Without branch targets the generator merges across them: other sites, which --check refuses.
@@ -310,7 +311,7 @@ try {
         $mutGen = Join-Path $work 'gen.exe'
         Build-Generator (Join-Path $work 'src') $mutGen @('-w') $copy
         $run = Invoke-TimedProgram $mutGen 900 ("--boot CUSA57767-1.00 `"$($real.Path)`" --check")
-        if ($run.Code -ne 0) { Write-Host '  mutation detected: generator ignores branch targets'; $detected++ }
+        if ($run.Code -ne 0 -and -not (Test-CrashOnly $run.Code $run.Text)) { Write-Host '  mutation detected: generator ignores branch targets'; $detected++ }
         else { Write-Host "  [fail] mutation 'generator ignores branch targets' was not detected"; $result = 1 }
         $total++
     } else {
@@ -373,7 +374,7 @@ try {
             $mutExe = Join-Path $work 'modules.exe'
             Build-ModuleTests $work $mutExe @('-w')
             $run = if (Test-Path -LiteralPath $mutExe) { Invoke-TimedProgram $mutExe 300 $moduleRunArguments } else { [pscustomobject]@{ Code = 0 } }
-            if ($run.Code -ne 0) { Write-Host "  mutation detected: $($m.Name)"; $detected++ } else { Write-Host "  [fail] mutation '$($m.Name)' was not detected"; $result = 1 }
+            if ($run.Code -ne 0 -and -not (Test-CrashOnly $run.Code $run.Text)) { Write-Host "  mutation detected: $($m.Name)"; $detected++ } else { Write-Host "  [fail] mutation '$($m.Name)' was not detected"; $result = 1 }
             $total++
         }
     }

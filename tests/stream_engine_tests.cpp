@@ -263,6 +263,8 @@ int main() {
         const uint64_t wire_before = net_link.bytes_to_guest;
         const Run run = Drive(6.0, true);
         const double wire_mbps = double(net_link.bytes_to_guest - wire_before) * 8.0 / 1e6 / 6.0;
+        std::printf("  %llu frames captured, %llu pictures shown\n", static_cast<unsigned long long>(run.frames),
+                    static_cast<unsigned long long>(run.pictures));
         Check(run.saw_live && runtime_stream_guest_state() == RUNTIME_STREAM_LIVE && DcpStream::GuestLive(), "the guest goes live");
         Check(runtime_stream_host_state() == RUNTIME_STREAM_LIVE, "the host's stream is live");
         Check(run.live_after < 6.0, "the first picture arrives within seconds (the encoder opens first)");
@@ -279,8 +281,6 @@ int main() {
         Check(DcpStream::GuestShownFrames() >= run.pictures, "the guest counts the new pictures it takes for display");
         std::printf("measured on this machine over in-memory datagrams, 1920x1080 at 60 fps (encoder: see the log above):\n");
         std::printf("  first picture %.2f s after the guest started\n", run.live_after);
-        std::printf("  %llu frames captured, %llu pictures shown\n", static_cast<unsigned long long>(run.frames),
-                    static_cast<unsigned long long>(run.pictures));
         std::printf("  capture to display ms: mean %.1f  p50 %.1f  p95 %.1f  max %.1f  (includes the adaptive playout delay, now %.1f ms)\n",
                     run.latency_ms.Mean(), run.latency_ms.Percentile(0.5), run.latency_ms.Percentile(0.95), run.latency_ms.Max(),
                     DcpStream::GuestPlayoutDelayMs());

@@ -13,6 +13,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_host_test.ps1')
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
+. (Join-Path $PSScriptRoot '_wsl_deps.ps1')
 
 $failures = 0
 function Report([string]$Name, [bool]$Ok) {
@@ -109,8 +110,10 @@ Report 'mutation detected: the guest main entered with sos_guest_enter (host sta
 Report 'the SPIR-V test compiles the issue #6 ARL route with exactly the log''s capabilities' ($spirvTest.Contains('{"Intel Arc 140T ARL (fallback, SOS-BXG9UT, issue #6)", {.vendor_id = 0x8086, .provoking_vertex = true}, false, 32},'))
 
 # --- 3. a fatal signal after "semaphore id=2", through the real log pipe (WSL) ---
-if (-not (Test-WslCompiler)) {
-    Write-Host '  [n/a]  fatal signal after semaphore id=2: no WSL with a C compiler (not applicable, not a failure)'
+$missing = @(Get-MissingLinuxNeeds 'intel-arc-linux')
+if ($missing.Count) {
+    Report "the Linux fatal signal and ARL shader checks were not run, UbuntuBuild lacks: $($missing -join ', ')" $false
+    exit $failures
 } else {
     function Convert-ToWslPath([string]$Path) {
         return ((& wsl.exe -d UbuntuBuild -e wslpath -a ($Path.Replace('\', '/'))) | Select-Object -First 1).Trim()
@@ -146,7 +149,8 @@ if (-not (Test-WslCompiler)) {
             Edit-WorkspaceText (Join-Path $work $mutation.File) $mutation.Old $mutation.New
             $mutated = Invoke-Issue6 $work
             if ($mutated.Code -eq 97) { Write-Host "  [fail] mutation did not compile: $($mutation.Name)"; $failures++ }
-            elseif ($mutated.Code -ne 0) { Write-Host "  mutation detected: $($mutation.Name)"; $detected++ }
+            elseif (Test-CrashOnly $mutated.Code ($mutated.Lines -join "`n")) { Write-Host "  [fail] mutation crashed (exit $($mutated.Code)): $($mutation.Name)"; $failures++ }
+        elseif ($mutated.Code -ne 0) { Write-Host "  mutation detected: $($mutation.Name)"; $detected++ }
             else { Write-Host "  [fail] mutation was not detected: $($mutation.Name)"; $failures++ }
             $index++
         }

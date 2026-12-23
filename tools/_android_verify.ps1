@@ -111,7 +111,7 @@ $driverError = Test-DriverAssets -Entries $entryNames -PackageSha256 $packagedDr
 if ($driverError) { Stop-Tool $driverError }
 if ($withAdrenotools) { Write-Ok "GPU drivers bundled (pinned SHA-256): $(@($driverPins | ForEach-Object { "$($_.name) $($_.version)" }) -join ', ')" }
 $requiredNotices = @('assets/licenses/PROJECT-LICENSE.txt', 'assets/licenses/THIRD_PARTY_NOTICES.md',
-    'assets/licenses/freetype/FTL.TXT', 'assets/licenses/openssl/LICENSE.txt', 'assets/licenses/fonts/LICENSE-NotoSans.txt')
+    'assets/licenses/freetype/FTL.TXT', 'assets/licenses/openssl/LICENSE.txt', 'assets/licenses/libcxx/LICENSE', 'assets/licenses/fonts/LICENSE-NotoSans.txt')
 if ($Gpu) { $requiredNotices += @('assets/licenses/gpu/shadPS4-LICENSE', 'assets/licenses/gpu/imgui-LICENSE.txt', 'assets/licenses/gpu/DejaVu-LICENSE.txt', 'assets/licenses/libpng/LICENSE', 'assets/licenses/ffmpeg/COPYING.GPLv2', 'assets/licenses/ffmpeg/x264-COPYING.txt') }
 if ($withAdrenotools) { $requiredNotices += @('assets/licenses/adrenotools/libadrenotools-LICENSE', 'assets/licenses/adrenotools/linkernsbypass-LICENSE') }
 if ($Fex -and $Abi -eq 'arm64-v8a') { $requiredNotices += @('assets/licenses/fex/FEX-LICENSE', 'assets/licenses/fex/External_SoftFloat-3e-LICENSE.txt', 'assets/licenses/fex/External_cephes-LICENSE') }
@@ -121,6 +121,18 @@ Write-Ok "license notices packaged ($($requiredNotices.Count) required files pre
 $gameData = @(Get-GameDataEntries $entryNames)
 if ($gameData.Count) { Stop-Tool "the APK contains names that look like game data: $($gameData -join ', ')" }
 Write-Ok 'no game data in the package'
+if ($Configuration -eq 'Release') {
+    $needles = @(Get-LocalPathNeedles @($root, $sdk, (Get-Msys2Root), $env:USERPROFILE))
+    $zip = [IO.Compression.ZipFile]::OpenRead($apk)
+    try {
+        # Bundled driver archives are compressed upstream downloads, pinned by SHA-256.
+        foreach ($entry in @($zip.Entries | Where-Object { $_.FullName -notlike 'assets/drivers/*.zip' })) {
+            $leaks = @(Get-LocalPathLeaks (Read-ZipEntryBytes $zip $entry.FullName) $needles)
+            if ($leaks.Count) { Stop-Tool "$($entry.FullName) in the APK holds a local path or marker: $($leaks -join ', ')" }
+        }
+    } finally { $zip.Dispose() }
+    Write-Ok 'no local build paths or debug markers in the package'
+}
 $resourceDump = @(& (Join-Path $buildToolsDir 'aapt2.exe') dump resources $apk) -join "`n"
 if ($LASTEXITCODE -ne 0) { Stop-Tool 'aapt2 dump resources failed' }
 $iconError = Get-LauncherIconError $resourceDump

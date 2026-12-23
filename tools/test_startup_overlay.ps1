@@ -3,7 +3,8 @@
 # -Android builds the same tests for ARM64, runs them on a connected device through adb shell (no Activity, install or launch)
 # and compares its pictures with this computer's. Mutated copies must fail.
 # -Present instead draws it with the production overlay, swapchain, video watch and Android surface handling on a Vulkan device
-# (offscreen or a headless surface here, the activity's ANativeWindow on Android) and reads the pixels back.
+# (offscreen or a headless surface here, the activity's ANativeWindow on Android) and reads the pixels back. On Android it
+# runs on the system driver and, where Automatic loads it, on the APK's bundled Turnip through the launcher's loader.
 [CmdletBinding()]
 param([switch]$Android, [switch]$Present, [string]$Serial = $env:ANDROID_SERIAL)
 $ErrorActionPreference = 'Stop'
@@ -11,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '_mutation.ps1')
 . (Join-Path $PSScriptRoot '_android_adb.ps1')
 . (Join-Path $PSScriptRoot '_android_logs.ps1')
+. (Join-Path $PSScriptRoot '_android_package.ps1')
 $root = $script:RepoRoot
 $AdbTimeoutSeconds = 150
 $temp = New-SosTestDirectory 'startup_overlay'
@@ -221,10 +223,32 @@ try {
     }
     $deviceDir = Join-Path $temp 'arm64'
     if ($Present) {
-        $deviceTarget.Sources += $presentSources + @('gpu/shadps4/video_core/renderer_vulkan/vk_platform.cpp', 'android/native/game_surface.cpp')
-        $deviceTarget.CppFlags += '-DANDROID', '-DVK_USE_PLATFORM_ANDROID_KHR='
+        # The package build-android.ps1 -Gpu puts in the APK, and the libadrenotools it links.
+        $pins = Read-DriverCatalog (Join-Path $root 'android\drivers')
+        $turnip = @($pins | Where-Object { $_.role -eq 'bundled' })[0]
+        $archive = Join-Path $root "build\android\driver-assets\drivers\$($turnip.id)\$($turnip.package)"
+        $adrenotools = Join-Path $root 'build\android\adrenotools'
+        $hooks = @($script:AdrenotoolsHooks | ForEach-Object { Join-Path $adrenotools "jni\arm64-v8a\$_" })
+        $library = Get-ChildItem -Path (Join-Path $adrenotools 'build-arm64-*\libadrenotools.a') -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime | Select-Object -Last 1
+        if (-not $library -or @(@($archive) + $hooks | Where-Object { -not (Test-Path -LiteralPath $_) }).Count) {
+            Write-GroupSkipped 'no libadrenotools or bundled Turnip package (.\tools\build-android.ps1 -Gpu)'; exit 0
+        }
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $turnip.sha256) { throw "$archive is not the pinned package" }
+        $problem = Test-DriverPackage $archive $turnip
+        if ($problem) { throw "$archive`: $problem" }
+        $turnipLibrary = Join-Path $temp $turnip.library
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+        try { [IO.File]::WriteAllBytes($turnipLibrary, (Read-ZipEntryBytes $zip $turnip.library)) } finally { $zip.Dispose() }
+
+        $deviceTarget.Sources += $presentSources + @('gpu/shadps4/video_core/renderer_vulkan/vk_platform.cpp', 'android/native/game_surface.cpp',
+            'android/native/vulkan_driver.cpp')
+        $deviceTarget.CppFlags += '-DANDROID', '-DVK_USE_PLATFORM_ANDROID_KHR=', '-DSOS_ADRENOTOOLS=1'
+        $deviceTarget.Includes += (Join-Path $adrenotools 'src\include'), (Join-Path $adrenotools 'src\src')
         $deviceTarget.PresentUnits = @($androidWindow)
-        $deviceTarget.PresentLink = @('-static-libstdc++', '-Wl,--gc-sections', '-llog', '-landroid', '-ljnigraphics', '-lmediandk')
+        $deviceTarget.PresentLink = @($library.FullName, (Join-Path $library.DirectoryName 'lib\linkernsbypass\liblinkernsbypass.a'),
+            '-static-libstdc++', '-Wl,--gc-sections', '-llog', '-landroid', '-ljnigraphics', '-lmediandk', '-ldl')
     }
     $deviceObjects = Build-Common $deviceTarget $deviceDir
     $devicePresent = Join-Path $deviceDir 'present'
@@ -256,10 +280,10 @@ try {
         $run = Invoke-Adb @('shell', $Command)
         return [pscustomobject]@{ Code = $run.Code; Text = [Text.Encoding]::UTF8.GetString($run.Bytes).Trim() }
     }
-    function Invoke-OnDevice([string]$File, [string]$Arguments = '') {
+    function Invoke-OnDevice([string]$File, [string]$Arguments = '', [string]$Environment = '') {
         $name = [guid]::NewGuid().ToString('N').Substring(0, 8)
         if ((Invoke-Adb @('push', $File, "$remote/$name")).Code -ne 0) { throw "could not copy $File to the device" }
-        return Invoke-Device "cd $remote && chmod 700 $name && timeout 60 ./$name $Arguments 2>&1"
+        return Invoke-Device "cd $remote && chmod 700 $name && $Environment timeout 60 ./$name $Arguments 2>&1"
     }
     # The pictures the device drew, beside this computer's.
     function Compare-DevicePictures {
@@ -283,6 +307,22 @@ try {
                 if ($run.Code -eq 77) { Write-GroupSkipped 'no usable Vulkan device on the phone'; exit 0 }
                 if ($run.Code -ne 0) { $result = 1; Write-Host "  [fail] on the device ($mode): exit $($run.Code)" }
             }
+            if ((Invoke-Device "test -e /dev/kgsl-3d0 && [ `$(getprop ro.build.version.sdk) -ge $($turnip['min-api']) ]").Code -eq 0) {
+                [void](Invoke-Device "mkdir $remote/hooks $remote/$($turnip.id)")
+                foreach ($hook in $hooks) {
+                    if ((Invoke-Adb @('push', $hook, "$remote/hooks/")).Code -ne 0) { throw "could not copy $hook to the device" }
+                }
+                if ((Invoke-Adb @('push', $turnipLibrary, "$remote/$($turnip.id)/")).Code -ne 0) { throw 'could not copy Turnip to the device' }
+                $selection = "SOS_TURNIP_DIR=$remote/$($turnip.id)/ SOS_TURNIP_HOOKS=$remote/hooks/ SOS_TURNIP_ID=$($turnip.id) " +
+                    "SOS_TURNIP_LIBRARY=$($turnip.library) SOS_TURNIP_MIN_API=$($turnip['min-api']) SOS_TURNIP_GENERATIONS='$($turnip.generations)'"
+                foreach ($mode in 'intro', 'skip') {
+                    $run = Invoke-OnDevice $devicePresent $mode $selection
+                    Write-Host $run.Text.TrimEnd()
+                    if ($run.Code -ne 0) { $result = 1; Write-Host "  [fail] on Turnip ($mode): exit $($run.Code)" }
+                }
+            } else {
+                Write-Host "bundled Turnip $($turnip.version): Automatic does not load it on this device, not tested"
+            }
             $mutations = @($presentMutations.missing, $presentMutations.frozen, $presentMutations.idle,
                 @{ Name = 'the indicator is off on Android only'; File = 'src/startup_overlay.c'; Old = 'int sos_startup_overlay_visible(void) {'; New = "int sos_startup_overlay_visible(void) {`n#ifdef __ANDROID__`n    return 0;`n#endif" },
                 @{ Name = 'a surface the activity replaced is kept'; File = $swapchain; Old = 'return surface && window.SurfaceGeneration() != surface_generation;'; New = 'return false;' },
@@ -297,7 +337,7 @@ try {
                 Build-Present $deviceTarget $work (Join-Path $work 'obj') $deviceObjects $exe
                 if ($LASTEXITCODE -ne 0) { Write-Host "  [fail] mutation '$($mutation.Name)' did not compile"; $result = 1; continue }
                 $run = Invoke-OnDevice $exe 'intro'
-                if ($run.Code -eq 0) { Write-Host "  [fail] mutation '$($mutation.Name)' was not detected"; $result = 1 }
+                if ($run.Code -in 0, 124, 142 -or (Test-CrashOnly $run.Code $run.Text)) { Write-Host "  [fail] mutation '$($mutation.Name)' was not detected or timed out (exit $($run.Code))"; $result = 1 }
                 else { Write-Host "  mutation detected on the device: $($mutation.Name)"; $detected++ }
             }
             Write-Host "android-startup-overlay-present mutations: $detected of $($mutations.Count) detected"
@@ -324,7 +364,7 @@ try {
             if ($mutation.Draws) { Build-Render $deviceTarget $work $work $deviceObjects $exe } else { Build-State $deviceTarget $work $exe @('-w') }
             if ($LASTEXITCODE -ne 0) { Write-Host "  [fail] mutation '$($mutation.Name)' did not compile"; $result = 1; continue }
             $run = if ($mutation.Draws) { Test-DeviceRender $exe } else { Invoke-OnDevice $exe }
-            if ($run.Code -eq 0) { Write-Host "  [fail] mutation '$($mutation.Name)' was not detected"; $result = 1 }
+            if ($run.Code -in 0, 124, 142 -or (Test-CrashOnly $run.Code $run.Text)) { Write-Host "  [fail] mutation '$($mutation.Name)' was not detected or timed out (exit $($run.Code))"; $result = 1 }
             else { Write-Host "  mutation detected on the device: $($mutation.Name)"; $detected++ }
         }
         Write-Host "android-startup-overlay mutations: $detected of $($onDevice.Count) detected"

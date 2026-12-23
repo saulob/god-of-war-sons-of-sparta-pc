@@ -139,6 +139,10 @@ Test-Case ($releaseType -and $releaseType.Contains('if (releaseSigned) signingCo
     -not $gradleText.Contains('signingConfigs.debug')) 'Android signing: the release is never signed with the debug key'
 Test-Case ($gradleText -match "prop\('sosReleaseStorePassword', ''\)" -and $gradleText -notmatch '(?i)(storePassword|keyPassword)\s+[''"]' -and
     $gradleText.Contains('the release keystore must be kept outside the repository')) 'Android signing: credentials come from outside the repository, never literals'
+# libc++_shared.so ships in the APK, so its license text does too.
+Test-Case ((Test-Path -LiteralPath (Join-Path $root 'packaging\licenses\components\libc++\LICENSE') -PathType Leaf) -and
+    $gradleText.Contains("from(new File(repoRoot, 'packaging/licenses/components/libc++')) { into 'libcxx' }") -and
+    $packageSource.Contains("'assets/licenses/libcxx/LICENSE'")) 'Android notices: the packaged C++ runtime carries its license'
 $gitignoreText = Get-Content -LiteralPath (Join-Path $root '.gitignore') -Raw
 $unignored = @(@('*.jks', '*.keystore', 'keystore.properties', 'signing.properties') | Where-Object { $gitignoreText -notmatch "(?m)^$([regex]::Escape($_))\s*$" })
 Test-Case ($unignored.Count -eq 0) ".gitignore: keystores and signing properties are never tracked $($unignored -join ', ')"
@@ -1000,6 +1004,15 @@ $scrubJni = [regex]::Match($jniBridge, '(?s)NativeBridge_nativeScrubLog\(.*?\r?\
 Test-Case ($logCopy.Contains('file.setReadable(true, false)') -and -not $logCopy.Contains('Files.copy(') -and
     $service.Contains('LogCopies.follow(context, log)') -and $scrubJni.Contains('sos::ScrubText(') -and $scrubJni.Contains('catch (...)') -and
     $logCopies.Contains('"/SonsOfSpartaPC/Logs/"')) 'Android log copies: readable by adb, filtered, followed in every native process'
+
+$needles = @(Get-LocalPathNeedles @('D:\build\repo', 'C:/msys64', '', 'x'))
+$latin = [Text.Encoding]::GetEncoding(28591)
+Test-Case (@(Get-LocalPathLeaks $latin.GetBytes("a C:/msys64/usr/local/ssl b") $needles) -contains 'C:/msys64') 'local paths: an MSYS2 folder compiled into a library is found'
+Test-Case (@(Get-LocalPathLeaks $latin.GetBytes("d:/BUILD/repo/x.cpp") $needles) -contains 'D:/build/repo') 'local paths: a slash and case variant of a build folder is found'
+Test-Case (@(Get-LocalPathLeaks ([byte[]](@(0) + [Text.Encoding]::Unicode.GetBytes('C:\Users\someone'))) $needles) -contains 'C:\Users\') 'local paths: UTF-16LE at an odd offset is found'
+Test-Case (@(Get-LocalPathLeaks $latin.GetBytes('/nonexistent/openssl DEBUG /usr/local/ssl') $needles).Count -eq 0) 'local paths: neutral folders pass, and empty or short folders add no needle'
+Test-Case ($packageSource.Contains('Get-LocalPathNeedles @($root, $sdk, (Get-Msys2Root), $env:USERPROFILE)') -and $packageSource.Contains('Get-LocalPathLeaks (Read-ZipEntryBytes $zip $entry.FullName) $needles')) 'local paths: the release APK validation scans every entry'
+Test-Case ($opensslText.Contains('--prefix=/nonexistent/openssl --openssldir=/nonexistent/openssl') -and $opensslText.Contains("MSYS2_ARG_CONV_EXCL='-DOPENSSLDIR=;-DENGINESDIR=;-DMODULESDIR='")) 'openssl build: no build-machine folder is compiled into libcrypto'
 
 if ($script:Failures) {
     Write-Output "FAIL  $($script:Failures) Android package validator check(s) failed"

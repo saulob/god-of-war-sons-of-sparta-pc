@@ -107,7 +107,7 @@ function Start-Validation([string]$Title, [string]$Command, [string[]]$Plan, [bo
     try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch { $null = $_ }
     $script:Validation = @{
         Title = $Title; Command = $Command; Plan = @($Plan); Directory = $directory; Latest = (Join-Path $Root 'latest')
-        Clock = [Diagnostics.Stopwatch]::StartNew(); Results = (New-Object System.Collections.Generic.List[object])
+        Clock = (New-ActiveClock); Results = (New-Object System.Collections.Generic.List[object])
         Current = $null; Job = $null; Group = ''; Verbose = $ShowVerbose; Interactive = (-not $ShowVerbose -and (Test-ValidationTerminal))
         Drawn = 0; LastDraw = 0.0; Closed = $false; Encoding = $encoding; Secrets = @(Get-ValidationSecrets); Commit = (Get-ValidationCommit)
         Log = (Open-ValidationLog (Join-Path $directory 'validation.log'))
@@ -130,7 +130,7 @@ function New-ValidationStep([string]$Name, [string]$Group, [string]$LogName = ''
     return [pscustomobject]@{
         Name = $Name; Group = $Group; Parent = ''; Status = 'running'; Code = $null; Seconds = 0.0; Detail = ''; Log = $log
         Failures = @(); Info = (New-Object System.Collections.Generic.List[string]); Writer = (Open-ValidationLog $log)
-        Clock = [Diagnostics.Stopwatch]::StartNew(); SubPlan = 0; SubDone = 0; Activity = ''; Ninja = ''; NinjaShare = 0.0; UseNinja = $false
+        Clock = (New-ActiveClock); SubPlan = 0; SubDone = 0; Activity = ''; Ninja = ''; NinjaShare = 0.0; UseNinja = $false
     }
 }
 
@@ -278,7 +278,7 @@ function Start-ValidationProcess([string]$File, [string[]]$Arguments, [int]$Seco
     $process | Add-Member -NotePropertyName SosOwner -NotePropertyValue $owner
     # A captured step can never be asked anything: a prompt fails at once instead of waiting unseen.
     $process.StandardInput.Close()
-    $job = @{ Process = $process; Timeout = $Seconds; TimedOut = $false; Clock = [Diagnostics.Stopwatch]::StartNew(); ExitedAt = $null
+    $job = @{ Process = $process; Timeout = $Seconds; TimedOut = $false; Clock = (New-ActiveClock); ExitedAt = $null
               Readers = @($process.StandardOutput, $process.StandardError); Pending = @($null, $null) }
     $job.Pending = @($job.Readers[0].ReadLineAsync(), $job.Readers[1].ReadLineAsync())
     return $job

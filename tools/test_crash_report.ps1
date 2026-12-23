@@ -113,8 +113,8 @@ try {
     $serverProcess = [System.Diagnostics.Process]::Start($psi)
 
     $listening = $null
-    $deadline = [DateTime]::UtcNow.AddSeconds(10)
-    while ([DateTime]::UtcNow -lt $deadline) {
+    $clock = New-ActiveClock
+    while ($clock.Elapsed.TotalSeconds -lt 10) {
         $line = $serverProcess.StandardOutput.ReadLine()
         if ($null -eq $line) { break }
         if ($line -match '^LISTENING (ws://127\.0\.0\.1:\d+)$') {

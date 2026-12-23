@@ -75,7 +75,8 @@ function Run-Test([string]$Name, [string]$Exe, [string[]]$Arguments = @()) {
 }
 
 # One mutation, run in its own job: compile the mutated copy of one production file, link it into the suite that guards the
-# rule and run it. Returns detected, missed or broken.
+# rule and run it. Returns detected, missed, hung, crashed, silent (failed without a reported check) or broken. A control
+# entry runs the unchanged suite the same way: it must pass, or no detection means anything.
 $mutationWork = {
     param($mutation, $c)
     $ErrorActionPreference = 'Stop'
@@ -90,40 +91,46 @@ $mutationWork = {
         $info.CreateNoWindow = $true
         foreach ($name in 'TMP', 'TEMP') { $info.EnvironmentVariables[$name] = $TempFolder }
         $process = [System.Diagnostics.Process]::Start($info)
-        $null = $process.StandardOutput.ReadToEndAsync()
+        $script:mutantOutput = $process.StandardOutput.ReadToEndAsync()
         $null = $process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit($Seconds * 1000)) {
             try { $process.Kill() } catch { $null = $_ }
             $null = $process.WaitForExit(10000)
-            return 124
+            return $null
         }
         $process.WaitForExit()
         return $process.ExitCode
     }
-    $result = [pscustomobject]@{ Name = $mutation.Name; State = 'broken'; Left = '' }
+    $result = [pscustomobject]@{ Name = $mutation.Name; State = 'broken'; Left = ''; Text = '' }
     $dir = Join-Path $c.Temp ('m_' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    # Beside the group's own temp, not inside $dir: the tests nest folders, and Windows refuses them past 247 characters.
+    $mutantTemp = Join-Path $c.TempBase ('m' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $ownsMutantTemp = $false
     try {
         $copy = Join-Path $dir 'launcher'
         New-Item -ItemType Directory -Force -Path (Join-Path $copy 'updater') | Out-Null
         Get-ChildItem -LiteralPath $c.Launcher -File | Where-Object { $_.Extension -in '.h', '.cpp' } | Copy-Item -Destination $copy
         Get-ChildItem -LiteralPath $c.Updater -File | Where-Object { $_.Extension -in '.h', '.cpp' } | Copy-Item -Destination (Join-Path $copy 'updater')
-        $source = Join-Path $dir $mutation.File
-        New-Item -ItemType Directory -Force -Path (Split-Path $source -Parent) | Out-Null
-        Copy-Item -LiteralPath (Join-Path $c.Root $mutation.File) -Destination $source -Force
-        foreach ($edit in $mutation.Edits) {
-            if ($edit.ContainsKey('All')) {
-                $text = [IO.File]::ReadAllText($source).Replace("`r`n", "`n")
-                if (-not $text.Contains($edit.Old)) { throw "mutation text not found in $($mutation.File): $($edit.Old)" }
-                [IO.File]::WriteAllText($source, $text.Replace($edit.Old, $edit.New), (New-Object Text.UTF8Encoding($false)))
-            } else {
-                Edit-WorkspaceText $source $edit.Old $edit.New
+        $recompile = @()
+        if (-not $mutation.ContainsKey('Control')) {
+            $source = Join-Path $dir $mutation.File
+            New-Item -ItemType Directory -Force -Path (Split-Path $source -Parent) | Out-Null
+            Copy-Item -LiteralPath (Join-Path $c.Root $mutation.File) -Destination $source -Force
+            foreach ($edit in $mutation.Edits) {
+                if ($edit.ContainsKey('All')) {
+                    $text = [IO.File]::ReadAllText($source).Replace("`r`n", "`n")
+                    if (-not $text.Contains($edit.Old)) { throw "mutation text not found in $($mutation.File): $($edit.Old)" }
+                    [IO.File]::WriteAllText($source, $text.Replace($edit.Old, $edit.New), (New-Object Text.UTF8Encoding($false)))
+                } else {
+                    Edit-WorkspaceText $source $edit.Old $edit.New
+                }
             }
+            $recompile = @($mutation.File)
+            if ($mutation.ContainsKey('Recompile')) { $recompile += $mutation.Recompile }
         }
         $suite = $c.Suites[$mutation.Test]
         $objects = New-Object System.Collections.Generic.List[string]
         $objects.AddRange([string[]]$suite.Objects)
-        $recompile = @($mutation.File)
-        if ($mutation.ContainsKey('Recompile')) { $recompile += $mutation.Recompile }
         foreach ($file in $recompile) {
             if ([IO.Path]::GetExtension($file) -eq '.h') { continue }
             $from = if ($file -eq $mutation.File) { $source } else { Join-Path $c.Root $file }
@@ -144,13 +151,19 @@ $mutationWork = {
         if ($LASTEXITCODE -ne 0) { return $result }
         $arguments = if ($mutation.ContainsKey('Section')) { $mutation.Section } else { '' }
         # A mutant may crash or leak: it works in a folder of its own, removed with the rest of its files.
-        $mutantTemp = (New-Item -ItemType Directory -Path (Join-Path $dir 't')).FullName
-        $result.State = if ((Invoke-TimedExe $exe $arguments 120 $mutantTemp) -eq 0) { 'missed' } else { 'detected' }
+        New-Item -ItemType Directory -Path $mutantTemp | Out-Null
+        $ownsMutantTemp = $true
+        $code = Invoke-TimedExe $exe $arguments 120 $mutantTemp
+        $lines = @(if ($script:mutantOutput.Wait(10000)) { $script:mutantOutput.Result -split "`r?`n" | Where-Object { $_ } })
+        $reported = @($lines | Where-Object { $_ -cmatch '^\s*FAIL\b' })
+        $result.Text = (@($reported | Select-Object -First 4) + @($lines | Select-Object -Last 4)) -join "`n"
+        $result.State = if ($null -eq $code) { 'hung' } elseif ($code -eq 0) { 'missed' } elseif (Test-CrashExitCode $code) { 'crashed' } elseif (-not $reported.Count) { 'silent' } else { 'detected' }
         $result.Left = @(Get-ChildItem -LiteralPath $mutantTemp -Recurse -Force | Where-Object { $_.Name -like 'sons-of-sparta-update-*' } | ForEach-Object Name) -join ', '
     } catch {
         $result.State = 'broken'
     } finally {
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        if ($ownsMutantTemp) { Remove-Item -LiteralPath $mutantTemp -Recurse -Force -ErrorAction SilentlyContinue }
     }
     return $result
 }
@@ -159,7 +172,7 @@ function Invoke-Mutations($suites) {
     . (Join-Path $PSScriptRoot 'updater_mutations.ps1')
     $context = @{
         Tools = $PSScriptRoot; Root = $root; Launcher = $launcher; Updater = $updater; Tests = $tests; Trg = $trg; Temp = $temp
-        Clangxx = $clangxx; Target = $target; Config = $config; Suites = $suites
+        Clangxx = $clangxx; Target = $target; Config = $config; Suites = $suites; TempBase = Get-SosTestTempBase
     }
     $jobs = New-Object System.Collections.Generic.List[object]
     $results = New-Object System.Collections.Generic.List[object]
@@ -172,7 +185,8 @@ function Invoke-Mutations($suites) {
             $jobs.Remove($job) | Out-Null
         }
     }
-    foreach ($mutation in $UpdaterMutations) {
+    $controls = @($suites.Keys | Sort-Object | ForEach-Object { @{ Name = "unchanged $_ suite"; Test = $_; Control = $true } })
+    foreach ($mutation in @($controls) + @($UpdaterMutations)) {
         while ($jobs.Count -ge 4) {
             $null = Wait-Job -Job $jobs.ToArray() -Any -Timeout 5
             & $collect @($jobs | Where-Object { $_.State -ne 'Running' })
@@ -184,13 +198,24 @@ function Invoke-Mutations($suites) {
         $null = Wait-Job -Job $jobs.ToArray() -Any -Timeout 5
         & $collect @($jobs | Where-Object { $_.State -ne 'Running' })
     }
+    foreach ($control in $controls) {
+        $outcome = @($results | Where-Object { $_.Name -eq $control.Name })[0]
+        if ($outcome.State -eq 'missed') { Write-Host "  control passed: $($control.Name)"; continue }
+        Write-Host "  [fail] the $($control.Name) does not pass where mutants run ($($outcome.State)): detections are not evidence"
+        $failures.Add("control: $($control.Name)")
+        if ($outcome.PSObject.Properties['Text'] -and $outcome.Text) { Write-Host $outcome.Text }
+    }
     $detected = 0
     foreach ($mutation in $UpdaterMutations) {
         $outcome = @($results | Where-Object { $_.Name -eq $mutation.Name })[0]
         $state = $outcome.State
         if ($state -eq 'detected') { $detected++; Write-Host "  mutation detected: $($mutation.Name)" }
         elseif ($state -eq 'missed') { Write-Host "  [fail] mutation '$($mutation.Name)' was not detected"; $failures.Add("mutation: $($mutation.Name)") }
+        elseif ($state -eq 'hung') { Write-Host "  [fail] mutation '$($mutation.Name)' timed out"; $failures.Add("mutation: $($mutation.Name)") }
+        elseif ($state -eq 'crashed') { Write-Host "  [fail] mutation '$($mutation.Name)' crashed"; $failures.Add("mutation: $($mutation.Name)") }
+        elseif ($state -eq 'silent') { Write-Host "  [fail] mutation '$($mutation.Name)' exited without a failed check"; $failures.Add("mutation: $($mutation.Name)") }
         else { Write-Host "  [fail] mutation '$($mutation.Name)' did not build or run"; $failures.Add("mutation: $($mutation.Name)") }
+        if ($state -ne 'detected' -and $outcome.PSObject.Properties['Text'] -and $outcome.Text) { Write-Host $outcome.Text }
         if ($outcome.PSObject.Properties['Left'] -and $outcome.Left) { Write-Host "    this mutant left in its own folder: $($outcome.Left)" }
     }
     Write-Host "updater mutations: $detected of $($UpdaterMutations.Count) detected"

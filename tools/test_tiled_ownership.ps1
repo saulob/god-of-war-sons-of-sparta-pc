@@ -62,9 +62,12 @@ $include = @('-I', (Join-Path $temp 'include'), '-I', (Join-Path $gpu 'shim'), '
 $flags = @($target, '-std=gnu++23', '-O1', '-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN', '-DBOOST_ASIO_STANDALONE', '-DNDEBUG',
     '-Wno-deprecated-declarations', '-Wno-missing-field-initializers', '-include', (Join-Path $gpu 'shim/dcp_win_compat.h')) + $include
 
-$keys = Join-Path $temp 'dcp_keys.o'
-& (Join-Path $tc.Bin 'clang.exe') $target '-std=c11' '-O1' '-I' (Join-Path $gpu 'shim') '-I' (Join-Path $root 'src') '-I' (Join-Path $prefix 'include') '-c' (Join-Path $root 'src\dcp_keys.c') '-o' $keys
-if ($LASTEXITCODE -ne 0) { throw 'could not compile dcp_keys.c' }
+$runtimeObjects = foreach ($name in 'dcp_keys', 'startup_overlay') {
+    $object = Join-Path $temp "$name.o"
+    & (Join-Path $tc.Bin 'clang.exe') $target '-std=c11' '-O1' '-I' (Join-Path $gpu 'shim') '-I' (Join-Path $root 'src') '-I' (Join-Path $prefix 'include') '-c' (Join-Path $root "src\$name.c") '-o' $object
+    if ($LASTEXITCODE -ne 0) { throw "could not compile $name.c" }
+    $object
+}
 
 $sources = @(
     (Join-Path $root 'tests\tiled_ownership_gpu_tests.cpp'),
@@ -93,7 +96,7 @@ foreach ($job in $jobs) {
 if ($failed) { exit 1 }
 
 $exe = Join-Path $temp 'test_tiled_ownership.exe'
-& $clang $target '-o' $exe @($jobs.Object) $keys $library (Join-Path $build 'libsos_startup_phase.a') '-L' (Join-Path $prefix 'lib') `
+& $clang $target '-o' $exe @($jobs.Object) @($runtimeObjects) $library (Join-Path $build 'libsos_startup_phase.a') '-L' (Join-Path $prefix 'lib') `
     '-lSDL3' '-lvulkan-1' '-lfmt' '-lxxhash' '-lpng' '-lz' (Join-Path $build 'gpu\third_party\miniz\libminiz.a') '-lZydis' '-lZycore' `
     (Join-Path $build 'gpu\third_party\sirit\src\libsirit.a') '-lntdll' '-lsynchronization' '-lwinmm' '-lbcrypt' '-lws2_32' '-pthread'
 if ($LASTEXITCODE -ne 0) { throw 'could not link the tiled ownership test' }

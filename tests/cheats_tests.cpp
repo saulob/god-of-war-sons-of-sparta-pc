@@ -955,6 +955,12 @@ void Install(Synthetic& s, const SosCheatBuild* build, std::string* message = nu
     const SosCheatBindings bindings = FakeBindings();
     runtime_cheats_install_build(s.image, kImageSize, build, s.stubs, SOS_CHEAT_STUB_BYTES, &bindings, text, sizeof(text));
     s.Protect(Access::ReadExecute);
+    // Read before any stub runs: one that pushes into the red zone also returns on a moved stack.
+    static const uint8_t pushes[] = {0x6a, 0x00, 0x9c, 0x50, 0x51, 0x52}, down[] = {0x48, 0x8d, 0x64, 0x24, 0x80};
+    uint8_t* const end = s.stubs + SOS_CHEAT_STUB_BYTES;
+    for (uint8_t* at = std::search(s.stubs, end, std::begin(pushes), std::end(pushes)); at != end; at = std::search(at + 1, end, std::begin(pushes), std::end(pushes))) {
+        Check(at - s.stubs >= 5 && std::memcmp(at - 5, down, 5) == 0, "a cheat stub steps below the red zone before its first push");
+    }
     if (message) *message = text;
 }
 
@@ -1976,6 +1982,7 @@ bool SafeSandbox(const fs::path& sandbox, const fs::path& root) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (!guest_start("Cheats")) return 1;
     const fs::path root = SOS_SOURCE_DIR;
     const fs::path sandbox = argc > 1 ? fs::path(argv[1]) : fs::path();

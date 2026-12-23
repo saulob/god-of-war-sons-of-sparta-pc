@@ -60,6 +60,54 @@ function Test-SosRepositoryOverlap([string]$Path) {
     return $dir.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase) -or $repo.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)
 }
 
+# A time limit counts only while the computer is awake: unlike Stopwatch, a suspension is not part of Elapsed.
+function New-ActiveClock {
+    if (-not ('SosActiveClock' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public sealed class SosActiveClock {
+    [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out ulong ticks);
+    readonly Stopwatch wall = Stopwatch.StartNew();
+    ulong start = Ticks();
+    static ulong Ticks() { ulong ticks; QueryUnbiasedInterruptTime(out ticks); return ticks; }
+    public TimeSpan Elapsed { get { return TimeSpan.FromTicks((long)(Ticks() - start)); } }
+    public TimeSpan Suspended { get { TimeSpan asleep = wall.Elapsed - Elapsed; return asleep.TotalSeconds > 5 ? asleep : TimeSpan.Zero; } }
+    public void Restart() { wall.Restart(); start = Ticks(); }
+}
+'@
+    }
+    return New-Object SosActiveClock
+}
+
+# A group's folder adds 48 characters to this, and the deepest test fixtures stop fitting in 260 past 92.
+$script:SosMaxTempRootLength = 40
+
+function Test-SosTempRootSuits([string]$Path) {
+    return $Path.Length -le $script:SosMaxTempRootLength -and $Path -match '^[A-Za-z]:\\[A-Za-z0-9_.\\-]+$'
+}
+
+# The temp folder a test run moves to when the inherited one is too long or has spaces or non-ASCII characters; $null keeps
+# the inherited one, also inside a test directory. It is only ever a parent: cleanup removes what a run created in it.
+function Select-SosTestTempRoot([string]$Inherited = [IO.Path]::GetTempPath(), [string[]]$Candidates = @()) {
+    $current = try { (Get-SosCanonicalDirectory $Inherited).FullName.TrimEnd('\') } catch { $Inherited.TrimEnd('\') }
+    if ($current -match '\\sos_[a-z0-9_]+_test_[0-9a-f]{32}(\\|$)' -or (Test-SosTempRootSuits $current)) { return $null }
+    if (-not $Candidates.Count) {
+        $Candidates = @(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Temp' }) + "$env:SystemDrive\sos-tmp"
+    }
+    foreach ($candidate in $Candidates) {
+        if (-not (Test-SosTempRootSuits $candidate) -or (Test-SosRepositoryOverlap $candidate)) { continue }
+        try {
+            $null = New-Item -ItemType Directory -Force -Path $candidate -ErrorAction Stop
+            $resolved = (Get-SosCanonicalDirectory $candidate).FullName.TrimEnd('\')
+        } catch { continue }
+        if (Test-SosTempRootSuits $resolved) { return $resolved }
+    }
+    Write-Warning "no short temp folder could be used; the tests stay in $current"
+    return $null
+}
+
 function Get-SosTestTempBase {
     $base = (Get-SosCanonicalDirectory ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
     if ((Test-SosRepositoryOverlap $base) -or $null -eq [IO.Path]::GetDirectoryName($base)) {
@@ -254,7 +302,9 @@ $script:SosIsolatedTempCurrent = $null
 
 # Runs $Body with TMP and TEMP pointing at a fresh owned directory (or $Existing, handed over empty). Both paths are captured before the
 # redirection, the variables are restored before cleanup, and anything a test left behind stops the run instead of being deleted.
-function Invoke-SosIsolatedTemp([string]$Name, [scriptblock]$Body, [string]$Existing = '') {
+# $Abandoned says a program of the body was killed before its own cleanup: what it left is removed by the same checked removal,
+# which still refuses links, .git, .claude and directories this run does not own.
+function Invoke-SosIsolatedTemp([string]$Name, [scriptblock]$Body, [string]$Existing = '', [scriptblock]$Abandoned = $null) {
     $owned = if ($Existing) { Use-SosTestDirectory $Existing } else { New-SosTestDirectory $Name }
     $savedTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
     $savedTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
@@ -267,9 +317,12 @@ function Invoke-SosIsolatedTemp([string]$Name, [scriptblock]$Body, [string]$Exis
         [Environment]::SetEnvironmentVariable('TMP', $savedTmp, 'Process')
         [Environment]::SetEnvironmentVariable('TEMP', $savedTemp, 'Process')
         $script:SosIsolatedTempCurrent = $null
-        $residue = @(if (Test-Path -LiteralPath $owned) { Get-ChildItem -LiteralPath $owned -Force | ForEach-Object FullName })
-        if ($residue.Count) { throw "test residue left in ${owned}: $($residue -join ', ')" }
-        Remove-SosTestDirectory $owned
+        if ($Abandoned -and (& $Abandoned)) { Remove-SosTestDirectory $owned -AllowSubdirectories -ClearReadOnly }
+        else {
+            $residue = @(if (Test-Path -LiteralPath $owned) { Get-ChildItem -LiteralPath $owned -Force | ForEach-Object FullName })
+            if ($residue.Count) { throw "test residue left in ${owned}: $($residue -join ', ')" }
+            Remove-SosTestDirectory $owned
+        }
     }
 }
 
@@ -699,6 +752,20 @@ function Get-PatchFingerprint($files) {
         $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text.ToString()))
         return [System.BitConverter]::ToString($hash).Replace('-', '')
     } finally { $sha.Dispose() }
+}
+
+# The pinned checkouts of the deps manifests that .gitignore does not cover: `git add` records each as a submodule.
+function Get-UnignoredDependencies([string]$RepoRoot, [string[]]$Manifests = @('gpu\deps.txt', 'android\deps.txt')) {
+    $base = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\')
+    foreach ($manifest in $Manifests) {
+        foreach ($line in Get-Content -LiteralPath ([IO.Path]::Combine($base, $manifest))) {
+            if ($line -match '^\s*(#|$)') { continue }
+            $full = [IO.Path]::GetFullPath((Join-Path (Join-Path $base 'gpu') (-split $line)[0]))
+            $relative = $full.Substring($base.Length + 1).Replace('\', '/')
+            & git -C $base check-ignore --quiet --no-index "$relative/"
+            if ($LASTEXITCODE -ne 0) { $relative }
+        }
+    }
 }
 
 # Fetches the pinned sources in gpu\deps.txt missing, at another commit or with another patch set. The stamp holds the

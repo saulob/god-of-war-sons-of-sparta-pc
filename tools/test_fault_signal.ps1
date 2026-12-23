@@ -115,6 +115,7 @@ try {
         Edit-WorkspaceText (Join-Path $work 'src/fault_signal_posix.c') $mutation.Old $mutation.New
         $mutated = Invoke-Posix $work ($name + 'm')
         if ($mutated.Code -eq 97) { Write-Host "  [fail] mutation did not compile: $($mutation.Name)"; $failures++ }
+        elseif (Test-CrashOnly $mutated.Code ($mutated.Lines -join "`n")) { Write-Host "  [fail] mutation crashed (exit $($mutated.Code)): $($mutation.Name)"; $failures++ }
         elseif ($mutated.Code -ne 0) { Write-Host "  mutation detected: $($mutation.Name)"; $detected++ }
         else { Write-Host "  [fail] mutation was not detected: $($mutation.Name)"; $failures++ }
     }

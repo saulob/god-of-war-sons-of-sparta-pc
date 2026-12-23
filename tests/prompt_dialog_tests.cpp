@@ -921,7 +921,7 @@ uint8_t* MenuStub(Image& image, uint64_t size, int menu) {
     return image.data() + size + SOS_SKIP_INTRO_STUB_BYTES + SOS_PROMPT_HOOK_STUB_BYTES + SOS_PROMPT_DIALOG_STUB_BYTES + static_cast<uint64_t>(menu) * SOS_PROMPT_MENU_STUB_BYTES;
 }
 
-void TestMenuHookReal(const char* key, const fs::path& boot_path) {
+void TestMenuHookReal(const char* key, const fs::path& boot_path, bool installOnly) {
     const SosPromptDialogSite& site = *sos_prompt_dialog_site(key);
     Boot boot;
     if (!ReadBoot(boot_path, boot)) return;
@@ -1034,6 +1034,7 @@ void TestMenuHookReal(const char* key, const fs::path& boot_path) {
         Check(!sos_prompt_menu_verify(blank.data(), size, key, m, &why) && !sos_prompt_menu_verify(image.data(), menu.method + 8, key, m, &why) &&
                   !sos_prompt_menu_verify(image.data(), size, "CUSA57767-9.99", m, &why) && !sos_prompt_menu_verify(image.data(), size, nullptr, m, &why),
               name + "a blank, truncated or unknown image refuses");
+        if (installOnly) continue;
 
         // The loader's order: the other prompt patches, the dialog hook, then both menus; each writes its own bytes and area.
         const SosPromptHook* hook = sos_controller_prompts_hook(key);
@@ -1074,6 +1075,7 @@ void TestMenuHookReal(const char* key, const fs::path& boot_path) {
                   label + "the dialog hook, Skip Intro, the Automatic hook and the static sites still verify on an image with the menu hooks");
         }
     }
+    if (installOnly) return;
     size_t sites = 0;
     const SosPromptSite* statics = sos_controller_prompts_sites(key, &sites);
     bool apart = statics != nullptr && sites == 14;
@@ -1103,13 +1105,13 @@ void TestMenuHookReal(const char* key, const fs::path& boot_path) {
     }
 }
 
-void TestRealImages() {
+void TestRealImages(bool menuInstallOnly) {
     const fs::path root = SOS_SOURCE_DIR;
     for (const char* key : {"CUSA57767-1.00", "CUSA57767-1.01"}) {
         const sos_test::BootImage boot = sos_test::ReportImage(root, key, "the dialog and menu hooks");
         if (!boot.found()) continue;
-        TestHookReal(key, boot.path);
-        TestMenuHookReal(key, boot.path);
+        if (!menuInstallOnly) TestHookReal(key, boot.path);
+        TestMenuHookReal(key, boot.path, menuInstallOnly);
     }
 }
 
@@ -1122,7 +1124,8 @@ int main() {
         TestMenuTable(key);
         TestMenuHandler(key);
     }
-    if (std::getenv("SOS_TEST_FAST") == nullptr) TestRealImages();
+    const char* section = std::getenv("SOS_TEST_SECTION");
+    if (std::getenv("SOS_TEST_FAST") == nullptr) TestRealImages(section != nullptr && std::strcmp(section, "menu-hook") == 0);
     std::printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

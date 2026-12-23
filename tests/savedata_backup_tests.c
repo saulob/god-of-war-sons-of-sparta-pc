@@ -49,6 +49,10 @@ static int32_t (ABI *unmount_backup)(const MountPoint *);
 static int32_t (ABI *poll_event)(const void *, Event *);
 static int32_t (ABI *backup)(const Backup *);
 
+/* The harness compiles the production flush call as this one: the test checks the calls, not the disk. */
+static int flushes;
+int savedata_test_flush(int fd) { (void)fd; __atomic_add_fetch(&flushes, 1, __ATOMIC_RELAXED); return 0; }
+
 static int failures;
 static void check(const char *name, int condition) {
     printf("  [%s] %s\n", condition ? "ok" : "fail", name);
@@ -118,7 +122,9 @@ static void contract(void) {
     check("the global save is written", write_text("GOWSOSSAVE999", ".sos-work/data.bin", "global"));
     check("nothing is persisted before the unmount", !has_text("GOWSOSSAVE999", "/data.bin", "global"));
     check("no event exists before the unmount", poll_result() == ERR_NOT_FOUND);
+    const int flushed = flushes;
     check("the unmount with backup succeeds", unmount_backup(&result.point) == 0);
+    check("the save and its backup are flushed before the notification", flushes - flushed >= 2);
     check("the save is persisted before any notification", has_text("GOWSOSSAVE999", "/data.bin", "global"));
     check("the backup is persisted before any notification", has_text("GOWSOSSAVE999", ".sos-backup/data.bin", "global"));
     check("the first poll is busy and leaves the event untouched", poll_result() == ERR_EVENT_BUSY);

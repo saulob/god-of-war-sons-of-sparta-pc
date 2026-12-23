@@ -1,5 +1,6 @@
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_test_links.ps1')
+. (Join-Path $PSScriptRoot '_test_runner.ps1')
 
 $script:checks = 0
 $script:failures = 0
@@ -383,9 +384,69 @@ try { Set-Content -LiteralPath (Join-Path $mine 'broken.cpp') -Value 'int'; thro
     Invoke-SosIsolatedTemp 'unused' { param($inner) $script:handedSeen = $inner; Set-Content -LiteralPath (Join-Path $inner 'x.txt') -Value 'x'; Remove-SosTestDirectory $script:SosIsolatedTempCurrent -AllowSubdirectories -ClearReadOnly } $existing
     Check ($script:handedSeen -ieq $existing -and -not (Test-Path -LiteralPath $existing)) 'an isolated temp can run in a handed-over directory, and a body that already emptied and removed it (a cancel) leaves nothing and no error'
 
+    # A program killed at its limit (Stop-NativeTree) leaves its folder behind; only the abandoned isolation is emptied.
+    $neighbour = New-SosTestDirectory 'neighbour'
+    Set-Content -LiteralPath (Join-Path $neighbour 'keep.txt') -Value 'keep'
+    $leave = {
+        param($inner)
+        $script:abandonedSeen = $inner
+        $info = New-Object System.Diagnostics.ProcessStartInfo (Get-Process -Id $PID).Path
+        $info.Arguments = '-NoProfile -NonInteractive -Command "$d = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ''sos_left_test_1''); Set-Content -LiteralPath (Join-Path $d ''big.bin'') -Value x; ''ready''; Start-Sleep 45"'
+        $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardOutput = $true
+        $child = [Diagnostics.Process]::Start($info)
+        try {
+            $ready = $child.StandardOutput.ReadLineAsync()
+            Check ($ready.Wait(30000) -and $ready.Result -eq 'ready') 'the program wrote its folder before it was killed'
+        } finally { Stop-NativeTree $child; $null = $child.WaitForExit(10000); $child.Dispose() }
+    }
+    Invoke-SosIsolatedTemp 'abandoned' $leave '' { $true }
+    Check (-not (Test-Path -LiteralPath $script:abandonedSeen)) 'what a killed program left in the isolated folder is removed'
+    Check (Test-Path -LiteralPath (Join-Path $neighbour 'keep.txt')) 'a folder beside the abandoned one, of a group running in parallel, is untouched'
+    $residueText = ''
+    try { Invoke-SosIsolatedTemp 'finished' $leave '' { $false } } catch { $residueText = $_.Exception.Message }
+    Check ($residueText -like 'test residue left in *' -and (Test-Path -LiteralPath $script:abandonedSeen)) 'without a killed program the same leftover still stops the run and stays in place'
+    Remove-SosTestDirectory $script:abandonedSeen -AllowSubdirectories
+    $gitBody = { param($inner) $script:gitSeen = $inner; Set-Content -LiteralPath (Join-Path $inner '.git') -Value 'x' }
+    Check (Refused { Invoke-SosIsolatedTemp 'abandoned_git' $gitBody '' { $true } }) 'an abandoned folder holding a .git entry is still refused'
+    Check (Test-Path -LiteralPath (Join-Path $script:gitSeen '.git')) 'and nothing in it is deleted'
+    [IO.File]::Delete((Join-Path $script:gitSeen '.git'))
+    Remove-SosTestDirectory $script:gitSeen
+    Remove-SosTestDirectory $neighbour -AllowSubdirectories
+
     [IO.File]::Delete((Join-Path $siblingOther 'session.txt'))
     [IO.Directory]::Delete($siblingOther)
     Remove-SosTestDirectory $parentOwned -AllowSubdirectories
+
+    # The run's temp folder: an inherited one that is too long or has special characters gives way to a short one.
+    $choice = New-SosTestDirectory 'choice'
+    $budget = $script:SosMaxTempRootLength
+    Check ($budget + 1 + ('sos_group_test_' + '0' * 32).Length -le 92) 'the deepest fixture still fits below 260 characters in the longest temp folder accepted'
+    try {
+        $script:SosMaxTempRootLength = $choice.Length + 10
+        $short = Join-Path $choice 'ok'
+        Check ($null -eq (Select-SosTestTempRoot 'C:\Temp' @($short)) -and -not (Test-Path -LiteralPath $short)) 'a short plain temp folder is kept'
+        foreach ($inherited in ('C:\' + ('a' * $script:SosMaxTempRootLength)), 'C:\Temp dir', ('C:\Temp' + [char]0x00E9), 'C:\Temp(x)') {
+            Check ((Select-SosTestTempRoot $inherited @($short)) -eq $short) "an unsuitable temp folder is replaced: '$inherited'"
+        }
+        Check ($null -eq (Select-SosTestTempRoot ("C:\$('a' * 90)\sos_group_test_" + ('0' * 32)) @($short))) 'a run inside a test directory stays there however long it is'
+        $spaced = Join-Path $choice 'a b'
+        Check ((Select-SosTestTempRoot 'C:\Temp dir' @($spaced, $short)) -eq $short -and -not (Test-Path -LiteralPath $spaced)) 'a candidate with a space is skipped and not created'
+        Check ((Select-SosTestTempRoot 'C:\Temp dir' @((Join-Path $script:RepoRoot 'build'), $short)) -eq $short) 'a candidate inside the repository is skipped'
+        $link = Join-Path $choice 'link'
+        $linkTarget = New-SosTestDirectory 'choice_target'
+        Use-SosTestJunction $link $linkTarget {
+            Check ((Select-SosTestTempRoot 'C:\Temp dir' @($link, $short)) -eq $short) 'a candidate that is a junction is skipped'
+        }
+        Remove-SosTestDirectory $linkTarget
+        Check ($null -eq (Select-SosTestTempRoot 'C:\Temp dir' @($spaced) 3>$null)) 'without a usable candidate the inherited folder is kept'
+    } finally { $script:SosMaxTempRootLength = $budget }
+    Remove-SosTestDirectory $choice -AllowSubdirectories
+
+    $clock = New-ActiveClock
+    Start-Sleep -Milliseconds 300
+    Check ($clock.Elapsed.TotalSeconds -ge 0.25 -and $clock.Elapsed.TotalSeconds -lt 30 -and $clock.Suspended.TotalSeconds -eq 0) 'the active clock counts awake time and reports no suspension'
+    $clock.Restart()
+    Check ($clock.Elapsed.TotalSeconds -lt 0.25) 'the active clock restarts'
 }
 
 Check ([Environment]::GetEnvironmentVariable('TMP', 'Process') -eq $originalTmp) 'TMP is restored'

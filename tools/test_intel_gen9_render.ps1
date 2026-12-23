@@ -150,7 +150,7 @@ try {
     $runs = @(Invoke-TimedPrograms @($plans | ForEach-Object { $_.Exe }) -Seconds 90 -AtOnce 4)
     for ($i = 0; $i -lt $mutations.Count; $i++) {
         $mutation = $mutations[$i]
-        $failed = $runs[$i].Code -ne 0
+        $failed = $runs[$i].Code -ne 0 -and -not (Test-CrashOnly $runs[$i].Code $runs[$i].Text)
         $lines = @($runs[$i].Text -split "`r?`n" | Where-Object { $_ -match '\[fail\]' } | Select-Object -First 3)
         if ($failed -and -not $lines) { $lines = @("exit code $($runs[$i].Code)") }
         if ($mutation.ContainsKey('Evidence')) {

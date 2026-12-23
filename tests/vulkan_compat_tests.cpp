@@ -983,6 +983,9 @@ void TestRendererUsesProfiles() {
     const std::string rasterizer = ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp");
     CHECK(Contains(rasterizer, "count_address != 0 && instance.IsDrawIndirectCountSupported();"));
     CHECK(Contains(rasterizer, "buffer_cache.ReadMemory(count_address, sizeof(u32), false, false);"));
+    // A zero fallback count must reach BeginRendering, or the fast clears it consumed are lost.
+    CHECK(!Contains(rasterizer, "if (effective_count == 0)"));
+    CHECK(Contains(rasterizer, "const u32 args_size = stride * max_count;"));
     CHECK(Contains(rasterizer, "    RefreshArenaBindings();\n    buffer_cache.RefreshBinding(buffer, base);\n    if (use_indirect_count_ext) {"));
     CHECK(Contains(ReadSource("gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp"), "InitNullResources()"));
     CHECK(Contains(ReadSource("gpu/shadps4/video_core/texture_cache/texture_cache.cpp"), "if (image.IsBcDecompressed())"));

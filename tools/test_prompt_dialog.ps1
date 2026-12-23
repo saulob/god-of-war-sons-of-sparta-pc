@@ -107,10 +107,10 @@ try {
         Edit-WorkspaceText $workspace $mutation.Old $mutation.New
         $mutated = Join-Path $folder "test.exe"
         $compile = { Build-Test $folder (Build-Objects $folder @{ ($mutation.File) = $workspace }) $mutated }
-        if (-not $mutation.Real) { $env:SOS_TEST_FAST = '1' }
+        if ($mutation.Real) { $env:SOS_TEST_SECTION = 'menu-hook' } else { $env:SOS_TEST_FAST = '1' }
         try {
             $ok = Test-MutationDetected $mutation.What { & $compile; $global:LASTEXITCODE = 0 } $mutated
-        } finally { Remove-Item Env:\SOS_TEST_FAST -ErrorAction SilentlyContinue }
+        } finally { Remove-Item Env:\SOS_TEST_FAST, Env:\SOS_TEST_SECTION -ErrorAction SilentlyContinue }
         if ($ok) { $detected++ } else { $result = 1 }
     }
     Write-Host "Prompt dialog and menu mutations: $detected of $($mutations.Count) rejected"

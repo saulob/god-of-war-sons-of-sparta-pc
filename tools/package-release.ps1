@@ -8,7 +8,10 @@
        made from stays in dist\, and both it and the ZIP are verified again with package.ps1 -VerifyOnly
     3. Linux Release build, headless tests, and AppImage packaging (tools/package-release-linux.sh) in the WSL2 distribution
        UbuntuBuild (Ubuntu 20.04, glibc 2.31), provisioned once for all projects (ubuntu-build/docs/MIGRATION.md; ub-doctor)
-    4. SHA-256 verification of all dist\ artifacts and local release notes generation
+    4. SHA-256 verification of all dist\ artifacts and local release notes generation, from packaging\release-notes.md and
+       docs\RELEASE_NOTES_v<version>.md. The notes list the Android APK: build it first with tools\build-android.ps1
+       -Configuration Release -Fex -Gpu -RequireSigned, or the run stops before the test gate, as it does when that APK is
+       older than a source file.
   Fails closed: when the test gate or a packaging step fails, nothing that looks like a release stays in dist\ (the artifacts of
   the failed run are moved to build\package-failed\), and no package is built from a tree that failed the gate.
   A full run writes every VirusTotal entry as PENDING. -NotesOnly builds and tests nothing and never moves or deletes an
@@ -81,6 +84,26 @@ function Get-ScanCell([string]$RelativePath, [string]$Sha256) {
     return 'PENDING'
 }
 
+$notesTemplate = Join-Path $root 'packaging\release-notes.md'
+$androidAsset = "SonsOfSpartaPC-v$version-android-arm64.apk"
+$androidFile = Join-Path $distDir $androidAsset
+$listsAndroid = (Test-Path -LiteralPath $notesTemplate) -and (Get-Content -LiteralPath $notesTemplate -Raw).Contains('@ANDROID_SHA256@')
+if ($listsAndroid -and -not ((Test-Path -LiteralPath $androidFile -PathType Leaf) -and (Test-Path -LiteralPath "$androidFile.sha256" -PathType Leaf))) {
+    Stop-Tool "The release notes list $androidAsset, which is not in dist\. Build it first: .\tools\build-android.ps1 -Configuration Release -Fex -Gpu -RequireSigned"
+}
+# The APK is built on its own, so a source file written after it means it is not what this run packages.
+if ($listsAndroid -and -not $NotesOnly) {
+    $built = (Get-Item -LiteralPath $androidFile).LastWriteTimeUtc
+    $inputs = @('CMakeLists.txt', 'LICENSE', 'android', 'src', 'gpu', 'launcher', 'assets', 'third_party\fonts', 'packaging\licenses' |
+        ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path -LiteralPath $_ })
+    $newer = Get-ChildItem -LiteralPath $inputs -Recurse -File -Force |
+        Where-Object { $_.LastWriteTimeUtc -gt $built -and ($_.Extension -ne '.md' -or $_.Name -eq 'THIRD_PARTY_NOTICES.md') -and $_.FullName -notmatch '[\\/](\.gradle|\.cxx|\.git)[\\/]' } |
+        Select-Object -First 1
+    if ($newer) {
+        Stop-Tool "$androidAsset in dist\ is older than $($newer.FullName.Substring($root.Length + 1)). Rebuild it: .\tools\build-android.ps1 -Configuration Release -Fex -Gpu -RequireSigned"
+    }
+}
+
 # A failed run must not leave an older build behind under this version's name.
 $stale = if ($NotesOnly) { @() } else { @($notesOut, $scanList, $scanText) }
 if (-not $SkipWindows) { $stale += (Join-Path $distDir $winAsset), (Join-Path $distDir "$winAsset.sha256") }
@@ -130,8 +153,11 @@ if (-not $SkipLinux -and $packaging) {
 
 $winSha = 'MISSING'
 $linSha = 'MISSING'
+$androidSha = 'MISSING'
 
-foreach ($pair in @(@($winAsset, 'win'), @($linAsset, 'lin'))) {
+$packages = @(@($winAsset, 'win'), @($linAsset, 'lin'))
+if ($listsAndroid) { $packages += , @($androidAsset, 'android') }
+foreach ($pair in $packages) {
     if (-not $packaging) { break }
     $file = Join-Path $distDir $pair[0]
     $shaFile = "$file.sha256"
@@ -139,7 +165,7 @@ foreach ($pair in @(@($winAsset, 'win'), @($linAsset, 'lin'))) {
         $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
         $recorded = ((Get-Content -LiteralPath $shaFile -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
         if ($actual -ne $recorded) { $failures.Add("SHA-256 mismatch for $($pair[0])") }
-        elseif ($pair[1] -eq 'win') { $winSha = $actual } else { $linSha = $actual }
+        elseif ($pair[1] -eq 'win') { $winSha = $actual } elseif ($pair[1] -eq 'lin') { $linSha = $actual } else { $androidSha = $actual }
     } else {
         if ($NotesOnly -or ($pair[1] -eq 'win' -and -not $SkipWindows) -or ($pair[1] -eq 'lin' -and -not $SkipLinux)) {
             $failures.Add("Missing artifact or checksum: $($pair[0])")
@@ -152,7 +178,6 @@ if ($NotesOnly -and $failures.Count -eq 0) {
     if ($differences.Count -gt 0) { $failures.Add("The staged Windows folder no longer matches $winAsset ($($differences[0]))") }
 }
 
-$notesTemplate = Join-Path $root 'packaging\release-notes.md'
 if ($failures.Count -eq 0 -and $packaging -and (Test-Path -LiteralPath $notesTemplate)) {
     $programSha = @{}
     foreach ($program in 'sons_of_sparta.exe', 'trg-updater.exe') {
@@ -164,6 +189,7 @@ if ($failures.Count -eq 0 -and $packaging -and (Test-Path -LiteralPath $notesTem
         @{ Key = 'WINDOWS_EXE'; Path = (Join-Path $stage 'sons_of_sparta.exe'); Sha256 = $programSha['sons_of_sparta.exe'] },
         @{ Key = 'UPDATER_EXE'; Path = (Join-Path $stage 'trg-updater.exe'); Sha256 = $programSha['trg-updater.exe'] },
         @{ Key = 'LINUX'; Path = (Join-Path $distDir $linAsset); Sha256 = $linSha })
+    if ($listsAndroid) { $scanFiles += @{ Key = 'ANDROID'; Path = $androidFile; Sha256 = $androidSha } }
     foreach ($file in $scanFiles) { $file.Scan = Get-ScanCell $file.Path.Substring($root.Length + 1) $file.Sha256 }
     $caveat = 'VirusTotal is an additional verification signal and not an absolute guarantee of safety'
     $status = if (@($scanFiles | Where-Object { $_.Scan -eq 'PENDING' }).Count -eq 0) {
@@ -177,7 +203,12 @@ if ($failures.Count -eq 0 -and $packaging -and (Test-Path -LiteralPath $notesTem
         if ($warning.Count -ne 1) { Stop-Tool "docs\release-$version.md must hold exactly one manual upgrade warning" }
         $warning[0]
     } else { '' }
-    $notes = (Get-Content -LiteralPath $notesTemplate -Raw -Encoding UTF8) `
+    $notes = Get-Content -LiteralPath $notesTemplate -Raw -Encoding UTF8
+    # A missing document leaves the placeholder, which fails below.
+    $bodyDoc = Join-Path $root "docs\RELEASE_NOTES_v$version.md"
+    if (Test-Path -LiteralPath $bodyDoc -PathType Leaf) { $notes = $notes.Replace('@RELEASE_NOTES@', (Get-Content -LiteralPath $bodyDoc -Raw -Encoding UTF8).TrimEnd()) }
+    $notes = $notes -replace '@ANDROID_ASSET@', $androidAsset `
+        -replace '@ANDROID_SHA256@', $androidSha `
         -replace '@VERSION@', $version `
         -replace '@RECOMPLAUNCHER_UPGRADE@', $manualUpgrade `
         -replace '@WINDOWS_ASSET@', $winAsset `

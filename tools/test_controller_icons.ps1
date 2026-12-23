@@ -59,6 +59,17 @@ function New-Workspace([string]$Name) {
     return $folder
 }
 
+# Each mutated run gets its own folder, removed as soon as it ends: the game copies it writes are over 1 GB.
+function Test-IconsMutation([string]$What, [scriptblock]$Build, [string]$Exe) {
+    $folder = New-SosTestDirectory 'icons_run'
+    $env:SOS_ICONS_TEST_FAIL_FAST = '1'
+    try { return Invoke-SosScratchTemp $folder { Test-MutationDetected $What $Build $Exe 180 } }
+    finally {
+        Remove-Item Env:\SOS_ICONS_TEST_FAIL_FAST -ErrorAction SilentlyContinue
+        Remove-SosTestDirectory $folder -AllowSubdirectories
+    }
+}
+
 $result = 0
 $temp = New-SosTestDirectory 'icons'
 try {
@@ -76,7 +87,8 @@ try {
 
     $hasGame = [bool](Find-BuildGameFile '1.00' 'Media\StreamingAssets\aa\PS4\0342107720d621839faadc2c6c3deb69.bundle')
 
-    # Mutated copies: each must make the test fail. Data mutations run the bundle tests alone, which need the game's files.
+    # Mutated copies: each must make the test fail. A mutation runs the stage that checks it (the baseline runs them all),
+    # because every other stage writes more copies of the game's files.
     $mutations = @(
         @{ File = 'icon_common.h'; Old = '{"LASDOWN", "Xbox_LeftStick_Down"}, '; New = ''; What = 'LASDOWN is omitted'; Only = 'bundle' }
         @{ File = 'icon_bundle.cpp'; Old = 'Raw(TextMeshProHash(sprite.icon->sprite))}});'; New = 'Raw(TextMeshProHash(sprite.icon->sprite) + (std::string(sprite.icon->token) == "LASDOWN" ? 1u : 0u))}});'; What = 'the TextMeshPro hash of LASDOWN is wrong'; Only = 'bundle' }
@@ -98,15 +110,15 @@ try {
         @{ File = 'icon_common.h'; Old = '{"Button North Mask Filled", -1}'; New = '{"Button North Mask Filled", kNorth}'; What = 'the marker fill uses a button glyph instead of its disc'; Only = 'bundle' }
         @{ File = 'icon_bundle.cpp'; Old = 'constexpr std::uint64_t kSourceFingerprint = 0x190d4048fbb3675d;'; New = 'constexpr std::uint64_t kSourceFingerprint = 0x190d4048fbb3675e;'; What = 'the bundle fingerprint no longer matches the analysed data'; Only = 'bundle' }
         @{ File = 'icon_bundle.cpp'; Old = '    bool owned = false;  // the output is only ours'; New = '    bool owned = true;  // the output is only ours'; What = 'a refused output is removed even when it is the source'; Only = 'bundle' }
-        @{ File = 'controller_icons.cpp'; Old = 'constexpr std::size_t kMonoBehaviourHeader = 28;'; New = 'constexpr std::size_t kMonoBehaviourHeader = 27;'; What = 'the icon fingerprint skips the wrong MonoBehaviour header size'; Only = '' }
-        @{ File = 'controller_icons.cpp'; Old = '    return files.bundle.empty() || HasBundleIcons(files.bundle);'; New = '    return true;'; What = 'the bundle is not part of a valid prepared set'; Only = '' }
+        @{ File = 'controller_icons.cpp'; Old = 'constexpr std::size_t kMonoBehaviourHeader = 28;'; New = 'constexpr std::size_t kMonoBehaviourHeader = 27;'; What = 'the icon fingerprint skips the wrong MonoBehaviour header size'; Only = 'patch' }
+        @{ File = 'controller_icons.cpp'; Old = '    return files.bundle.empty() || HasBundleIcons(files.bundle);'; New = '    return true;'; What = 'the bundle is not part of a valid prepared set'; Only = 'cache' }
         @{ File = 'controller_icons.cpp'; Old = '    if (!files.bundle.empty()) {
         identity.bundleSize'; New = '    if (false) {
-        identity.bundleSize'; What = 'the bundle is not part of the cache identity'; Only = '' }
-        @{ File = 'controller_icons.cpp'; Old = '        Recognise(inspection.state == IconSetState::kMissing && bundleState == IconSetState::kMissing,'; New = '        Recognise(inspection.state == IconSetState::kMissing,'; What = 'a set with a complete bundle and the game''s own assets is patched further'; Only = '' }
-        @{ File = 'controller_icons.cpp'; Old = '            progress->total = 3 * assets + 2 * streamed + bundle;'; New = '            progress->total = 2 * assets + 2 * streamed + bundle;'; What = 'the progress total leaves out the read-back of the written assets'; Only = '' }
-        @{ File = 'controller_icons.cpp'; Old = '        return IconPatchResult::kCancelled;'; New = '        return IconPatchResult::kFailed;'; What = 'a cancelled preparation is reported as a failure'; Only = '' }
-        @{ File = 'controller_icons.cpp'; Old = 'PatchControllerIcons(source, temporary, report, progress);'; New = 'PatchControllerIcons(source, temporary, report, (static_cast<void>(progress), nullptr));'; What = 'the cached preparation ignores its progress and cancel'; Only = '' }
+        identity.bundleSize'; What = 'the bundle is not part of the cache identity'; Only = 'cache' }
+        @{ File = 'controller_icons.cpp'; Old = '        Recognise(inspection.state == IconSetState::kMissing && bundleState == IconSetState::kMissing,'; New = '        Recognise(inspection.state == IconSetState::kMissing,'; What = 'a set with a complete bundle and the game''s own assets is patched further'; Only = 'states' }
+        @{ File = 'controller_icons.cpp'; Old = '            progress->total = 3 * assets + 2 * streamed + bundle;'; New = '            progress->total = 2 * assets + 2 * streamed + bundle;'; What = 'the progress total leaves out the read-back of the written assets'; Only = 'progress' }
+        @{ File = 'controller_icons.cpp'; Old = '        return IconPatchResult::kCancelled;'; New = '        return IconPatchResult::kFailed;'; What = 'a cancelled preparation is reported as a failure'; Only = 'progress' }
+        @{ File = 'controller_icons.cpp'; Old = 'PatchControllerIcons(source, temporary, report, progress);'; New = 'PatchControllerIcons(source, temporary, report, (static_cast<void>(progress), nullptr));'; What = 'the cached preparation ignores its progress and cancel'; Only = 'progress' }
     )
     $index = 0
     $detected = 0
@@ -116,9 +128,9 @@ try {
         $workspace = New-Workspace "mutation$index"
         Edit-WorkspaceText (Join-Path $workspace $mutation.File) $mutation.Old $mutation.New
         $mutated = Join-Path $workspace 'test.exe'
-        if ($mutation.Only) { $env:SOS_ICONS_TEST_ONLY = $mutation.Only }
+        $env:SOS_ICONS_TEST_ONLY = $mutation.Only
         try {
-            $ok = Invoke-SosScratchTemp $temp { Test-MutationDetected $mutation.What { $global:LASTEXITCODE = if (Build-IconsTest $workspace $mutated $root $mutation.File) { 0 } else { 1 } } $mutated }
+            $ok = Test-IconsMutation $mutation.What { $global:LASTEXITCODE = if (Build-IconsTest $workspace $mutated $root $mutation.File) { 0 } else { 1 } } $mutated
         } finally { Remove-Item Env:\SOS_ICONS_TEST_ONLY -ErrorAction SilentlyContinue }
         if ($ok) { $detected++ } else { $result = 1 }
     }
@@ -136,7 +148,9 @@ try {
         foreach ($file in @('src\loader.c', 'src\runtime_file.c', 'launcher\launcher.cpp', 'launcher\controller_icons.cpp', 'launcher\icon_bundle.cpp')) { [void](Copy-ToWorkspace $fake (Join-Path $root $file) $file) }
         Edit-WorkspaceText (Join-Path $fake $mutation.File) $mutation.Old $mutation.New
         $mutated = Join-Path $temp "tree$index.exe"
-        $ok = Invoke-SosScratchTemp $temp { Test-MutationDetected $mutation.What { $global:LASTEXITCODE = if (Build-IconsTest $launcher $mutated $fake '' (Join-Path $temp "objects$index")) { 0 } else { 1 } } $mutated }
+        $env:SOS_ICONS_TEST_ONLY = 'redirection'
+        try { $ok = Test-IconsMutation $mutation.What { $global:LASTEXITCODE = if (Build-IconsTest $launcher $mutated $fake '' (Join-Path $temp "objects$index")) { 0 } else { 1 } } $mutated }
+        finally { Remove-Item Env:\SOS_ICONS_TEST_ONLY -ErrorAction SilentlyContinue }
         if ($ok) { $detected++ } else { $result = 1 }
     }
     Write-Host ('  [time] mutations {0:0.0} s, of which compile and link {1:0.0} s' -f $mutationClock.Elapsed.TotalSeconds, $script:BuildSeconds)

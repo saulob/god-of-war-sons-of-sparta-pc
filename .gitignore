@@ -42,6 +42,10 @@ eboot.bin
 /third_party/trg-launcher/
 /third_party/LibAtrac9/
 
+# Fetched by tools\build-android.ps1 (android\deps.txt)
+/third_party/freetype/
+/third_party/libpng/
+
 # Video core dependencies fetched by tools\build.ps1 (gpu\deps.txt)
 /gpu/third_party/imgui/
 /gpu/third_party/magic_enum/

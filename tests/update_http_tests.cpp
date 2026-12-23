@@ -202,7 +202,7 @@ void TestTimeouts() {
   CHECK(probe.report.status == 200 && probe.report.bytes == 5 && probe.report.expected == 10);
   CHECK(probe.out.empty());
 
-  server.Script("/drip", {Drip(1000000)});
+  server.Script("/drip", {EndingAfter(Drip(1000000), 5000)});
   probe = Get(server.Url("/drip"), Options(400, 700));
   CHECK(probe.report.failure == trg::HttpFailure::kTotalTimeout);
   CHECK(probe.report.timed_out && !probe.report.transient);

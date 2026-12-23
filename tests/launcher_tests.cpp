@@ -324,12 +324,11 @@ void TestVersion() {
     Check(Contains(ReadFile(kRoot / "docs" / "BUG_REPORT.md"), "The PC port version (`" + declared + "`)"),
           "BUG_REPORT.md names the project version");
     const std::string notes = ReadFile(kRoot / "packaging" / "release-notes.md");
-    Check(Contains(notes, "# God of War: Sons of Sparta PC v@VERSION@ - Android (Experimental), Online Co-op, Leaderboards and Trophies") &&
-              Contains(notes, "## Release highlights") && Contains(notes, "| Report ID | Reported problem | Changes in v@VERSION@ | Status |") &&
-              Contains(notes, "| Issue | Status in v@VERSION@ |"),
-          "release notes take the project version from the release run");
+    Check(Contains(notes, "@RELEASE_NOTES@") &&
+              Contains(ReadFile(kRoot / "docs" / ("RELEASE_NOTES_" + tagged + ".md")), "# God of War: Sons of Sparta PC " + tagged),
+          "the release notes of this version exist and the template takes them");
     Check(!Contains(notes, "v" + declared) && !Contains(notes, "`" + declared + "`") && !Contains(notes, "version " + declared),
-          "release notes never hardcode the project version");
+          "the release notes template never hardcodes the project version");
     Check(Contains(notes, "@WINDOWS_ASSET@") && Contains(notes, "@LINUX_ASSET@") && Contains(notes, "@WINDOWS_SHA256@") &&
               Contains(notes, "@LINUX_SHA256@") && Contains(notes, "@VIRUSTOTAL_STATUS@") && Contains(notes, "@RECOMPLAUNCHER_UPGRADE@"),
           "release notes take asset names and hashes from the release run");
@@ -945,6 +944,11 @@ void TestSettings() {
         Check(LauncherSettings(language_file).SaveNow({{kLauncherLanguageKey, kUiLanguageSystem}}) &&
                   LauncherSettings(language_file).Get(kLauncherLanguageKey, kUiLanguageDefault) == kUiLanguageSystem,
               "a saved System language is kept, not replaced by the English default");
+        const std::string launcher = ReadFile(kRoot / "launcher" / "launcher.cpp");
+        const size_t reset = launcher.find("settings_.ResetToDefaults();");
+        Check(reset != std::string::npos &&
+                  launcher.find("ApplyUiLanguage(", reset) < launcher.find("settings reset to defaults", reset),
+              "resetting the settings also puts the default language on screen");
     }
     {
         const UiTextTable& table = PortugueseBrazilUiText();

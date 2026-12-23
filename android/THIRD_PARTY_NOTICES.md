@@ -1,7 +1,8 @@
 # Android package: third-party code and notices
 
 The Android package is part of Sons of Sparta PC and is distributed under the project's license (GNU GPL
-version 2, see `LICENSE`). Its Android shell (the Gradle project, the Java sources, the native glue under `android/native`, the build and package
+version 2, see `LICENSE`). Its source, and the pins of every third-party source it is built from, are at
+https://github.com/saulob/god-of-war-sons-of-sparta-pc under the tag of the release. Its Android shell (the Gradle project, the Java sources, the native glue under `android/native`, the build and package
 scripts and the Vulkan driver selector) is adapted from the author's own Dragon's Crown Pro PC
 (https://github.com/saulob/dragons-crown-pro-pc, GPL-2.0-or-later). It adds the following third-party code or adapted
 designs.
@@ -30,7 +31,7 @@ designs.
 | x264, the revision pinned in `gpu/ffmpeg.txt` (the desktop pin) | static `libx264.a` linked into `libsos_android.so`; licence in `assets/licenses/ffmpeg/x264-COPYING.txt` | GPL-2.0-or-later | software H.264 encoding when the device has no MediaCodec H.264 encoder that passes the start-up proof |
 | Android MediaCodec (`libmediandk.so`) | system library, loaded by FFmpeg at run time; not shipped | part of the device's Android system | hardware H.264 encoding for hosting |
 | Noto Sans, Noto Sans TC (`third_party/fonts`) | embedded in `libsos_android.so` | SIL Open Font License 1.1 | stand-ins for the console system fonts |
-| Android NDK C++ runtime (`libc++_shared.so`) | packaged by Gradle | Apache-2.0 with LLVM exception | C++ standard library |
+| Android NDK C++ runtime (`libc++_shared.so`) | packaged by Gradle; license in `assets/licenses/libcxx/` | Apache-2.0 with LLVM exception | C++ standard library |
 | shadPS4 video core (`gpu/`) | compiled into `libsos_android.so` with `-Gpu` | GPL-2.0-or-later | GNM, VideoOut, shader translation, Vulkan renderer |
 | Dragons-crown-android by Shmubbier (adapted, not copied as files) | compiled into `libsos_android.so` | GPL-2.0-or-later | the indexed triangles quad route and Android Performance Hints (`android/native/dcp_adpf*`) |
 | Dear ImGui, magic_enum, miniz, sirit, SPIRV-Headers, half, AMD register headers | compiled in with `-Gpu` | MIT, MIT, MIT, BSD-3-Clause, MIT-style (Khronos), MIT, MIT | video core dependencies |

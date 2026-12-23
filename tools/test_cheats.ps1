@@ -276,7 +276,7 @@ try {
             continue
         }
         $mutant = Invoke-TimedProgram $exe 120 "`"$mutantSandbox`""
-        if ($mutant.Code -ne 0) { $detected++; Write-Host "  mutation detected: $($m.What)" } else { Report "mutation '$($m.What)' detected" $false }
+        if ($mutant.Code -ne 0 -and -not (Test-CrashOnly $mutant.Code $mutant.Text)) { $detected++; Write-Host "  mutation detected: $($m.What)" } else { Report "mutation '$($m.What)' detected" $false }
     }
     $total = $mutations.Count + $contractMutations.Count
     Write-Host "Cheats mutations: $($detected + $contractDetected) of $total rejected (CUSA57767 1.00 and CUSA57767 1.01)"

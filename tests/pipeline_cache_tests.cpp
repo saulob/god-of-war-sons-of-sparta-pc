@@ -224,6 +224,9 @@ bool ReadThrowsCorrupt(Bytes bytes, Container& out) {
         in.Read(out);
     } catch (const Serialization::CorruptData&) {
         return true;
+    } catch (const std::exception& error) {
+        ++g_failures;
+        std::printf("  [fail] a corrupt blob raised another exception: %s\n", error.what());
     }
     return false;
 }
@@ -443,7 +446,14 @@ void TestQueueCountsStayExactUnderConcurrentProducers() {
     constexpr int PerProducer = 400;
     auto queue = std::make_shared<Storage::RequestQueue>(1u << 20, std::size_t{1} << 30);
     std::atomic<int> ran{0};
-    std::jthread worker{[queue](std::stop_token stoken) { queue->Run(stoken); }};
+    std::atomic<bool> escaped{false};
+    std::jthread worker{[queue, &escaped](std::stop_token stoken) {
+        try {
+            queue->Run(stoken);
+        } catch (...) {
+            escaped = true;
+        }
+    }};
     std::vector<std::thread> producers;
     std::atomic<bool> consistent{true};
     for (int p = 0; p < Producers; ++p) {
@@ -466,11 +476,12 @@ void TestQueueCountsStayExactUnderConcurrentProducers() {
         producer.join();
     }
     const auto deadline = std::chrono::steady_clock::now() + 20s;
-    while (queue->Completed() + queue->Failed() < std::uint64_t(Producers) * PerProducer &&
+    while (!escaped && queue->Completed() + queue->Failed() < std::uint64_t(Producers) * PerProducer &&
            std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(1ms);
     }
     constexpr int Throwing = Producers * (PerProducer / 50) * 2;
+    CHECK(!escaped.load());
     CHECK(consistent.load());
     CHECK(queue->Submitted() == std::uint64_t(Producers) * PerProducer);
     CHECK(queue->Pending() == 0 && queue->Dropped() == 0 && queue->Overflowed() == 0);
@@ -1271,6 +1282,7 @@ void TestVersionReachesTheGpuSide() {
 } // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     TestSealRoundTrips();
     TestTruncatedBlobsAreRejected();
     TestEmptyAndZeroFilledBlobsAreRejected();

@@ -323,6 +323,9 @@ try {
         } elseif ($mutRun.Code -eq 70) {
             Write-Host "  [fail] mutation '$($mutation.Name)': the run was stopped by the test folder guard"
             $failures++
+        } elseif (Test-CrashOnly $mutRun.Code $mutRun.Text) {
+            Write-Host "  [fail] mutation '$($mutation.Name)' crashed (exit $($mutRun.Code))"
+            $failures++
         } else {
             Write-Host "  mutation detected: $($mutation.Name)"
             $detected++

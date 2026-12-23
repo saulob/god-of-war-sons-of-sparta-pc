@@ -87,8 +87,11 @@ tree=$(to_posix "$5")
 cd "$tree"
 if [ ! -f configdata.pm ]; then
     # The API level is the compiler's --target; a -D here would redefine the macro the NDK clang already sets.
-    perl ./Configure "$target" -fPIC no-shared no-module no-dso no-engine no-tests no-apps no-docs no-ui-console
+    # libcrypto keeps these folders as strings; none exists on a device, and none may name the build machine.
+    perl ./Configure "$target" -fPIC no-shared no-module no-dso no-engine no-tests no-apps no-docs no-ui-console \
+        --prefix=/nonexistent/openssl --openssldir=/nonexistent/openssl
 fi
+export MSYS2_ARG_CONV_EXCL='-DOPENSSLDIR=;-DENGINESDIR=;-DMODULESDIR='
 if grep -q '__ANDROID_API__' Makefile; then die "the generated Makefile defines __ANDROID_API__; delete $tree to configure again"; fi
 make -j"$jobs" CC="$cc" build_generated
 make -j"$jobs" CC="$cc" libcrypto.a libssl.a

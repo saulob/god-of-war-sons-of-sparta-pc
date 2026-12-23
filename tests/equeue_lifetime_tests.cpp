@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -236,6 +237,29 @@ void OnAcquireLookup(OrbisKernelEqueue handle, bool found) {
 
 } // namespace Libraries::Kernel
 
+// The queue another owner holds in T1: only its shared owners may free it.
+std::atomic<const void*> g_held_queue{nullptr};
+std::atomic<int> g_direct_frees{0};
+
+void* operator new(std::size_t size) {
+    if (void* p = std::malloc(size ? size : 1)) {
+        return p;
+    }
+    throw std::bad_alloc();
+}
+
+void operator delete(void* p) noexcept {
+    if (p != nullptr && p == g_held_queue.load()) {
+        ++g_direct_frees;
+        return;
+    }
+    std::free(p);
+}
+
+void operator delete(void* p, std::size_t) noexcept {
+    ::operator delete(p);
+}
+
 namespace {
 
 using namespace Libraries::Kernel;
@@ -460,11 +484,14 @@ void TestLookupVsDelete() {
     });
 
     Check(acquired.Wait(), "T1: reader acquired queue ownership");
+    g_held_queue = AcquireEqueue(eq).get();
     const int signals_before = g_kernel_signals.load(std::memory_order_relaxed);
     Check(sceKernelDeleteEqueue(eq) == ORBIS_OK, "T1: delete succeeds while reader owns queue");
     Check(sceKernelDeleteEqueue(eq) == ORBIS_KERNEL_ERROR_EBADF, "T1: second delete returns EBADF");
     Check(AcquireEqueue(eq) == nullptr, "T1: lookup after delete returns nullptr");
     Check(!EqueueTestHooks::WasDestroyed(eq), "T1: queue stays alive while reader holds ownership");
+    Check(g_direct_frees.load() == 0, "T1: a queue another owner holds is never freed directly");
+    g_held_queue = nullptr;
 
     allow_use.Notify();
     Check(finished.Wait(), "T1: reader completed operations safely");
@@ -1648,6 +1675,7 @@ void TestGpuCompletionCountNotCoalesced() {
 } // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     AsioServiceGuard service;
     TestLookupVsDelete();
     TestDeleteVsTimerCallback();

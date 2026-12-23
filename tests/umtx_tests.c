@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -131,7 +132,18 @@ static void stop_ends_waits(void) {
     check("a wait after the stop returns at once", result == -1 && guest_errno == EINTR && now_ms() - start < 1000);
 }
 
+static void *deadline(void *unused) {
+    (void)unused;
+    struct timespec limit = {30, 0};
+    nanosleep(&limit, NULL);
+    puts("  [fail] a wait did not end within 30 s");
+    fflush(stdout);
+    _Exit(1);
+}
+
 int main(void) {
+    pthread_t watchdog;
+    if (!pthread_create(&watchdog, NULL, deadline, NULL)) pthread_detach(watchdog);
     umtx_op = (int32_t (ABI *)(void *, int, uint64_t, void *, void *))runtime_umtx_resolve("_umtx_op");
     sem_init_ = (int32_t (ABI *)(void *, int, unsigned))runtime_umtx_resolve("sem_init");
     sem_post_ = (int32_t (ABI *)(void *))runtime_umtx_resolve("sem_post");

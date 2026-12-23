@@ -207,6 +207,7 @@ static void concurrent(int skip) {
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     text_and_placement();
     intro_plays();
     every_event_order(0);

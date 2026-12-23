@@ -23,7 +23,8 @@ Requirements
   Linux and Steam Deck remain experimental: the release includes fixes from
   real Linux and Steam Deck reports, but runtime coverage is still more limited
   than on Windows)
-- Vulkan 1.3-capable GPU with current graphics drivers
+- Vulkan 1.3-capable GPU with current graphics drivers (Vulkan 1.1 and 1.2
+  drivers start through a compatibility profile untested on real hardware)
 - x86-64 processor with AVX and POPCNT (Intel Core 2nd generation or newer,
   AMD FX or newer); AVX2 is not required, processors without AVX are not
   supported

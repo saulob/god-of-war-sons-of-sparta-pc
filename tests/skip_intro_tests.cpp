@@ -482,6 +482,15 @@ void TestTitleStub() {
     Check(tick(object) == 0, "title stub: and only once");
 
     arm();
+    const int ready_before = g_ready_calls;
+    object[0x6c] = 1;
+    Check(tick(object) == 1 && g_ready_calls == ready_before + 1,
+          "title stub: a switch the game queued before the claim still publishes readiness");
+    object[0x6c] = 0;
+    settle();
+    Check(tick(object) == 0 && g_ready_calls == ready_before + 1, "title stub: and disarms the claim");
+
+    arm();
     link(true, false);
     uint64_t kept[4] = {0x1111111111111111ull, 0x2222222222222222ull, 0x3333333333333333ull, 0x4444444444444444ull};
     settle();

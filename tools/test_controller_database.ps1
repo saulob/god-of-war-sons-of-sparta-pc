@@ -129,25 +129,12 @@ try {
         }
         $scenDir = Join-Path $work 'scen'
         New-Item -ItemType Directory -Force -Path $scenDir | Out-Null
-        $info = New-Object System.Diagnostics.ProcessStartInfo
-        $info.FileName = $mutExe
-        $info.Arguments = "scenario $($m.Scenario) `"$scenDir`""
-        $info.UseShellExecute = $false
-        $info.RedirectStandardOutput = $true
-        $info.RedirectStandardError = $true
-        $info.CreateNoWindow = $true
-        $proc = [System.Diagnostics.Process]::Start($info)
-        $out = $proc.StandardOutput.ReadToEndAsync()
-        $err = $proc.StandardError.ReadToEndAsync()
-        $finished = $proc.WaitForExit(30000)
-        if (-not $finished) { try { $proc.Kill() } catch {} }
-        $code = if ($finished) { $proc.ExitCode } else { 124 }
-        $proc.Dispose()
-        if ($code -ne 0) {
+        $run = Invoke-TimedProgram $mutExe 30 "scenario $($m.Scenario) `"$scenDir`"" -ReturnTimeout
+        if (-not $run.TimedOut -and $run.Code -ne 0 -and -not (Test-CrashOnly $run.Code $run.Text)) {
             Write-Host "  mutation detected: $($m.Name)"
             $detected++
         } else {
-            Write-Host "  [fail] mutation '$($m.Name)' was not detected"
+            Write-Host "  [fail] mutation '$($m.Name)' $(if ($run.TimedOut) { 'timed out' } elseif ($run.Code) { "crashed (exit $($run.Code))" } else { 'was not detected' })"
             $result = 1
         }
     }

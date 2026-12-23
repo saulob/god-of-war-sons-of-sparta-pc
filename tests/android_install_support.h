@@ -55,15 +55,16 @@ public:
             std::any_of(parent_.begin(), parent_.end(), [](const auto& part) { return part == ".git" || part == ".claude"; })) {
             throw std::runtime_error("The storage tests need a temporary directory outside the repository.");
         }
-        path = (parent_ / ("sos-android-storage-tests-" + std::to_string(now) + "-" + std::to_string(++count_)))
-                   .lexically_normal();
+        char name[32];
+        std::snprintf(name, sizeof name, "sos-as-%08x-%d", static_cast<unsigned>(now), ++count_);
+        path = (parent_ / name).lexically_normal();
         if (!fs::create_directory(path)) throw std::runtime_error("Cannot create a unique test directory.");
     }
 
     ~TempDir() {
         std::error_code ec;
         const fs::path resolved = fs::weakly_canonical(path, ec).lexically_normal();
-        if (path.parent_path() != parent_ || !Utf8(path.filename()).starts_with("sos-android-storage-tests-") || ec ||
+        if (path.parent_path() != parent_ || !Utf8(path.filename()).starts_with("sos-as-") || ec ||
             resolved != path) {
             std::fputs("Unexpected storage test directory. Cleanup stopped.\n", stderr);
             std::abort();

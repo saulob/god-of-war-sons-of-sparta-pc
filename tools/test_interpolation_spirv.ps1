@@ -12,6 +12,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_common.ps1')
 . (Join-Path $PSScriptRoot '_mutation.ps1')
+. (Join-Path $PSScriptRoot '_wsl_deps.ps1')
 
 function Invoke-NativePackedVertexTest {
     $tc = Resolve-Toolchain 'auto'
@@ -19,8 +20,8 @@ function Invoke-NativePackedVertexTest {
     $validator = Join-Path $tc.Bin 'spirv-val.exe'
     if (-not (Test-Path -LiteralPath $validator) -or
         -not (Test-Path -LiteralPath (Join-Path $prefix 'include/Zydis/Zydis.h'))) {
-        Write-Host '  [n/a]  CLANG64 SPIRV-Tools or Zydis headers unavailable'
-        return 0
+        Write-Host '  [fail] CLANG64 SPIRV-Tools or Zydis headers are missing (tools\setup.ps1)'
+        return 1
     }
     $dir = New-SosTestDirectory 'packed_vertex_spirv'
     $savedPath = $env:PATH
@@ -83,13 +84,13 @@ function Invoke-NativePackedVertexTest {
 
 if ($Native) { exit (Invoke-NativePackedVertexTest) }
 
-$wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-$probe = if ($wsl) {
-    (& wsl.exe -d UbuntuBuild -e sh -c 'command -v clang++ >/dev/null && command -v spirv-val >/dev/null && command -v spirv-dis >/dev/null && test -d /usr/include/fmt && test -f /usr/include/Zydis/Zydis.h && test -d /usr/include/boost && echo ready' 2>$null) -join ''
-} else { '' }
-if ($probe.Trim() -ne 'ready') {
-    Write-Host '  [n/a]  WSL interpolation fixtures unavailable. Running the native packed vertex fixtures.'
-    exit (Invoke-NativePackedVertexTest)
+$failures = 0
+if (-not $BaseOnly -and (Invoke-NativePackedVertexTest) -ne 0) { $failures++ }
+
+$missing = @(Get-MissingLinuxNeeds 'interpolation-spirv')
+if ($missing.Count) {
+    Write-Host "  [fail] the Linux interpolation fixtures were not run, UbuntuBuild lacks: $($missing -join ', ')"
+    exit 1
 }
 
 function ConvertTo-WslPath([string]$Path) {
@@ -114,13 +115,13 @@ function Invoke-SpirvTest([string]$Overlay, [string]$Label) {
     return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($output) }
 }
 
-$failures = 0
 $temp = New-SosTestDirectory 'interp_spirv'
 try {
     $repo = ConvertTo-WslPath $root
     $scratch = ConvertTo-WslPath $temp
     $scriptText = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'interpolation_spirv_build.sh'))
-    [IO.File]::WriteAllText((Join-Path $temp 'build.sh'), $scriptText.Replace("`r`n", "`n"))
+    # At most 4 compilers at once.
+    [IO.File]::WriteAllText((Join-Path $temp 'build.sh'), $scriptText.Replace("`r`n", "`n").Replace(' -P 8 ', ' -P 4 '))
     $run = Invoke-SpirvTest '' 'base'
     $run.Lines | Where-Object { $_ -notmatch '^GPU \[' } | ForEach-Object { Write-Host "  $_" }
     if ($run.Code -eq 97) { throw 'the interpolation SPIR-V test did not build under WSL' }
@@ -148,6 +149,7 @@ try {
         Edit-WorkspaceText (Join-Path $overlay $mutation.File) $mutation.Old $mutation.New
         $mutated = Invoke-SpirvTest $overlay ('mut' + $index)
         if ($mutated.Code -eq 97) { Write-Host "  [fail] mutation did not build: $($mutation.Name)"; $failures++ }
+        elseif (Test-CrashOnly $mutated.Code ($mutated.Lines -join "`n")) { Write-Host "  [fail] mutation crashed (exit $($mutated.Code)): $($mutation.Name)"; $failures++ }
         elseif ($mutated.Code -ne 0) { Write-Host "  mutation detected: $($mutation.Name)"; $detected++ }
         else { Write-Host "  [fail] mutation was not detected: $($mutation.Name)"; $failures++ }
         $index++

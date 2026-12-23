@@ -2,7 +2,7 @@
 # are set for it, handed to the processes it starts, and put back when it ends, so that a later command of the same PowerShell
 # never inherits -Fresh or the session of an earlier run. Works in Windows PowerShell 5.1 and 7.
 
-$script:TestScopeVariables = 'SOS_TEST_SESSION', 'SOS_TEST_CACHE_MODE', 'SOS_TEST_SCOPE', 'SOS_FEX_ONLY', 'SOS_DEPS_FILE', 'SOS_GPU_PRODUCTION_CURRENT', 'SOS_VALIDATION_SUITES', 'ANDROID_SERIAL'
+$script:TestScopeVariables = 'SOS_TEST_SESSION', 'SOS_TEST_CACHE_MODE', 'SOS_TEST_SCOPE', 'SOS_FEX_ONLY', 'SOS_DEPS_FILE', 'SOS_GPU_PRODUCTION_CURRENT', 'SOS_VALIDATION_SUITES', 'ANDROID_SERIAL', 'TEMP', 'TMP'
 
 # A variable that was not set is removed, not set to an empty text: its name would still be part of the settings of every group key.
 function Set-ScopeVariable([string]$Name, $Value) {

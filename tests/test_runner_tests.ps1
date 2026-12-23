@@ -95,11 +95,21 @@ try {
 
     # The Windows PowerShell 5.1 parser accepts the new code (no ?? ?. ternary or && pipeline chains).
     if (Test-Path -LiteralPath $legacy) {
-        $paths = @('build.ps1', 'test.ps1', '_validation_project.ps1', '_preflight.ps1') | ForEach-Object { Join-Path $tools $_ }
+        $paths = @('build.ps1', 'test.ps1', '_validation_project.ps1', '_preflight.ps1', '_wsl_deps.ps1') | ForEach-Object { Join-Path $tools $_ }
         $list = ($paths | ForEach-Object { "'" + ($_ -replace "'", "''") + "'" }) -join ','
         $parseText = "`$n = 0; foreach (`$p in @($list)) { `$e = `$null; [void][Management.Automation.Language.Parser]::ParseFile(`$p, [ref]`$null, [ref]`$e); `$n += @(`$e).Count }; `$n"
         $legacyErrors = & $legacy -NoProfile -NonInteractive -Command $parseText
         Check ("$legacyErrors".Trim() -eq '0') 'Windows PowerShell 5.1 parses build.ps1, test.ps1 and the validation project scripts without errors'
+    }
+
+    . (Join-Path $tools '_wsl_deps.ps1')
+    $present = @(Get-MissingLinuxNeeds 'interpolation-spirv' { @{ Code = 0; Lines = @('checked') } })
+    $lacking = @(Get-MissingLinuxNeeds 'interpolation-spirv' { @{ Code = 0; Lines = @('program spirv-val', 'header fmt/format.h', 'checked') } })
+    $silent = @(Get-MissingLinuxNeeds 'cpu-compat' { @{ Code = -1; Lines = @() } })
+    Check ($present.Count -eq 0 -and ($lacking -join '|') -ceq 'program spirv-val|header fmt/format.h' -and $silent.Count -eq 1) 'a missing Linux dependency or a distribution that does not answer is reported, never taken as present'
+    foreach ($script in 'test_cpu_compat.ps1', 'test_interpolation_spirv.ps1', 'test_intel_arc_linux.ps1') {
+        $text = [IO.File]::ReadAllText((Join-Path $tools $script))
+        Check ($text -match "Get-MissingLinuxNeeds '" -and $text -notmatch "\[(n/a|data)\][^\r\n]*WSL") "$script fails, rather than skips, when UbuntuBuild lacks a dependency"
     }
 
     # The Linux command: no shell between wsl.exe and the script, so arguments reach it as they were written.
@@ -212,7 +222,7 @@ try {
     $started.Add($outsider)
     $pidFile = Join-Path $work 'grandchild.pid'
     $parentScript = New-Script 'tree' ("`$c = Start-Process -FilePath '$shell' -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep 45' -NoNewWindow -PassThru`n" +
-        "[IO.File]::WriteAllText('$pidFile', [string]`$c.Id)`nStart-Sleep 45")
+        "[IO.File]::WriteAllText('$pidFile.part', [string]`$c.Id)`n[IO.File]::Move('$pidFile.part', '$pidFile')`nStart-Sleep 45")
     $tree = [Diagnostics.Process]::Start((New-ChildInfo $shell @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $parentScript)))
     $started.Add($tree)
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
@@ -252,6 +262,45 @@ Check ($skipped.Count -eq 3 -and @($skipped | Where-Object { $_ -like '  [[]skip
 Check (@(Format-HarnessReport @('  SKIPPED: glslang is missing'))[0] -ceq '  [skip] SKIPPED: glslang is missing') 'a skipped line keeps its reason'
 $partial = @(Format-HarnessReport @('vulkan compat gpu tests: 4 scenarios, 3 passed, 0 failed, 1 skipped; 900 checks, 0 failed'))
 Check ($partial.Count -eq 1 -and $partial[0] -notlike '*[[]skip]*') 'the lower case count of skipped scenarios alone adds no skip line'
+
+# A group stopped at its limit is emptied by the runner, and a mutated run that hangs is not a detection.
+$runnerText = [IO.File]::ReadAllText((Join-Path $tools 'test.ps1'))
+Check ($runnerText.Contains('$script:WorkerGroupTemp { $script:GroupTimedOut }')) 'test.ps1 empties the folder of a group whose program was stopped at its limit'
+Check ($runnerText.Contains('Select-SosTestTempRoot') -and [IO.File]::ReadAllText((Join-Path $tools '_test_scope.ps1')).Contains("'TEMP', 'TMP'")) 'a test run picks its temp folder and gives the caller its own back'
+foreach ($limited in 'test.ps1', '_validation.ps1', '_mutation.ps1') {
+    $text = [IO.File]::ReadAllText((Join-Path $tools $limited))
+    $limits = if ($limited -eq 'test.ps1') { $text.Contains('$script:Clock = New-ActiveClock') }
+    else { $text.Contains('New-ActiveClock') -and -not $text.Contains('Stopwatch') }
+    Check $limits "the time limits of $limited do not count a suspension of the computer"
+}
+. (Join-Path $tools '_test_scheduler.ps1')
+$workerOutput = @('shown', (Format-PartialLine 'compiled 3 of 7'), (Format-PartialLine 'running'), '')
+Check ((@(Get-WorkerPartialLines $workerOutput) -join '|') -eq 'compiled 3 of 7|running') 'what the programs of a stopped worker printed is recovered'
+Check ((@(Get-WorkerDisplayLines $workerOutput) -join '|') -eq 'shown|') 'the partial lines are not printed twice'
+function Write-Host($Object = '') { }
+$shellExe = (Get-Process -Id $PID).Path
+$hangs = '-NoProfile -NonInteractive -Command Start-Sleep -Seconds 30'
+$thrown = ''
+try { $null = Invoke-TimedProgram $shellExe 1 $hangs } catch { $thrown = $_.Exception.Message }
+Check ($thrown -like 'TIMEOUT:*') 'a program that reaches its limit throws, so no harness can take the hang for a failed test'
+Check ((Invoke-TimedProgram $shellExe 1 $hangs -ReturnTimeout).TimedOut) 'the caller that reports a hang itself is told it timed out'
+function Invoke-TimedProgram([string]$File, [int]$Seconds, [switch]$ReturnTimeout) { return $script:mutantRun }
+$mutant = Join-Path ([IO.Path]::GetTempPath()) ('sos-mutant-' + [guid]::NewGuid().ToString('N') + '.exe')
+$build = { [IO.File]::WriteAllText($mutant, 'x'); $global:LASTEXITCODE = 0 }
+try {
+    $script:mutantRun = [pscustomobject]@{ Code = 124; Text = 'timed out'; TimedOut = $true }
+    Check (-not (Test-MutationDetected 'hang' $build $mutant)) 'a mutated run that hangs is not a detection'
+    $script:mutantRun = [pscustomobject]@{ Code = 1; Text = ''; TimedOut = $false }
+    Check (Test-MutationDetected 'fails' $build $mutant) 'a failed check is a detection'
+    foreach ($code in -1073741819, -1073740791, -1073740940, 3, 134, 139) {
+        $script:mutantRun = [pscustomobject]@{ Code = $code; Text = "started`n  [ok]   a check"; TimedOut = $false }
+        Check (-not (Test-MutationDetected 'crashes' $build $mutant)) "a mutated run that only crashes (exit $code) is not a detection"
+    }
+    foreach ($text in '  [fail] the name', "ok`nFAIL line 7: held") {
+        $script:mutantRun = [pscustomobject]@{ Code = -1073741819; Text = $text; TimedOut = $false }
+        Check (Test-MutationDetected 'fails then crashes' $build $mutant) 'a check that failed before the crash is the detection'
+    }
+} finally { if (Test-Path -LiteralPath $mutant) { Remove-Item -LiteralPath $mutant -Force } }
 
 if ($failures) { Write-Output "$failures of $checks test runner checks failed"; exit 1 }
 Write-Output "test runner tests: $checks checks, 0 failed"

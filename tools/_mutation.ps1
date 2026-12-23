@@ -53,7 +53,7 @@ function Invoke-CompilerJobs($Commands, [int]$Workers = 4, [int]$Timeout = 180, 
     $running = New-Object System.Collections.Generic.List[object]
     $failed = @()
     $slots = Get-CompileSlots
-    $idle = [Diagnostics.Stopwatch]::StartNew()
+    $idle = (New-ActiveClock)
     try {
         while ($waiting.Count -or $running.Count) {
             while ($waiting.Count -and $running.Count -lt $Workers) {
@@ -69,7 +69,7 @@ function Invoke-CompilerJobs($Commands, [int]$Workers = 4, [int]$Timeout = 180, 
                 $info.CreateNoWindow = $true
                 $info.RedirectStandardError = $true
                 $process = [System.Diagnostics.Process]::Start($info)
-                $running.Add(@{ Process = $process; Error = $process.StandardError.ReadToEndAsync(); Command = $command; Clock = [Diagnostics.Stopwatch]::StartNew(); Slot = $held })
+                $running.Add(@{ Process = $process; Error = $process.StandardError.ReadToEndAsync(); Command = $command; Clock = (New-ActiveClock); Slot = $held })
                 $idle.Restart()
             }
             $done = @($running | Where-Object { $_.Process.WaitForExit(50) -or $_.Clock.Elapsed.TotalSeconds -gt $Timeout })
@@ -91,8 +91,9 @@ function Invoke-CompilerJobs($Commands, [int]$Workers = 4, [int]$Timeout = 180, 
     return $failed
 }
 
-# Runs a program with a time limit; a hang or a crash is a rejection like a failed check.
-function Invoke-TimedProgram([string]$File, [int]$Seconds = 60, [string]$Arguments = '') {
+# Runs a program with a time limit. A program that reaches it throws, so a hang is never taken for a mutated copy that
+# the test rejected; -ReturnTimeout hands the caller TimedOut to report instead.
+function Invoke-TimedProgram([string]$File, [int]$Seconds = 60, [string]$Arguments = '', [switch]$ReturnTimeout) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $File
     $info.Arguments = $Arguments
@@ -107,16 +108,24 @@ function Invoke-TimedProgram([string]$File, [int]$Seconds = 60, [string]$Argumen
         if (-not $process.WaitForExit($Seconds * 1000)) {
             try { $process.Kill() } catch { $null = $_ }
             $null = $process.WaitForExit(10000)
-            return [pscustomobject]@{ Code = 124; Text = 'timed out' }
+            if (-not $ReturnTimeout) { Stop-TimedOut $File $Seconds }
+            return [pscustomobject]@{ Code = 124; Text = 'timed out'; TimedOut = $true }
         }
         $process.WaitForExit()
-        return [pscustomobject]@{ Code = $process.ExitCode; Text = ($out.Result + $err.Result) }
+        return [pscustomobject]@{ Code = $process.ExitCode; Text = ($out.Result + $err.Result); TimedOut = $false }
     } finally {
         $process.Dispose()
     }
 }
 
-# Programs that mostly wait, at most $AtOnce at a time; one result (Code, Text) per program, in order.
+function Stop-TimedOut([string]$File, [int]$Seconds) {
+    $message = "TIMEOUT: $File did not finish within $Seconds s"
+    Write-Host $message
+    throw $message
+}
+
+# Programs that mostly wait, at most $AtOnce at a time; one result (Code, Text) per program, in order. Any that reaches the
+# limit throws once the others have ended.
 function Invoke-TimedPrograms([string[]]$Files, [int]$Seconds = 60, [int]$AtOnce = 4) {
     $results = New-Object object[] $Files.Count
     $next = 0
@@ -130,7 +139,7 @@ function Invoke-TimedPrograms([string[]]$Files, [int]$Seconds = 60, [int]$AtOnce
                 $info.RedirectStandardError = $true
                 $info.CreateNoWindow = $true
                 $process = [System.Diagnostics.Process]::Start($info)
-                $running.Add(@{ Process = $process; Index = $next; Clock = [Diagnostics.Stopwatch]::StartNew()
+                $running.Add(@{ Process = $process; Index = $next; Clock = (New-ActiveClock)
                         Out = $process.StandardOutput.ReadToEndAsync(); Error = $process.StandardError.ReadToEndAsync() })
                 $next++
             }
@@ -146,6 +155,7 @@ function Invoke-TimedPrograms([string[]]$Files, [int]$Seconds = 60, [int]$AtOnce
     } finally {
         foreach ($job in $running) { if (-not $job.Process.HasExited) { $job.Process.Kill() }; $job.Process.Dispose() }
     }
+    for ($i = 0; $i -lt $Files.Count; $i++) { if ($results[$i].Code -eq 124 -and $results[$i].Text -eq 'timed out') { Stop-TimedOut $Files[$i] $Seconds } }
     return $results
 }
 
@@ -158,18 +168,36 @@ function Format-HarnessReport([string[]]$Lines) {
     }
 }
 
+# A program the system or abort() killed, or a signal a shell reports, never got to judge anything.
+function Test-CrashExitCode([int]$Code) {
+    return ($Code -lt 0 -or $Code -eq 3 -or ($Code -ge 132 -and $Code -le 139))
+}
+
+# A crash is no verdict: it counts only when the program had already reported a failed check.
+function Test-CrashOnly([int]$Code, [string]$Text) {
+    return ((Test-CrashExitCode $Code) -and $Text -notmatch '(?m)^\s*(\[fail\]|FAIL\b)')
+}
+
 # One mutation: build the test against the mutated workspace, run it, and require it to fail. Returns $true when the
-# mutation was detected. A mutated build that does not compile counts as a broken mutation, not as a detection.
-function Test-MutationDetected([string]$Name, [scriptblock]$Build, [string]$Exe) {
+# mutation was detected. A mutated build that does not compile, a run that hangs and a crash are not detections.
+function Test-MutationDetected([string]$Name, [scriptblock]$Build, [string]$Exe, [int]$Seconds = 60) {
     if (Test-Path -LiteralPath $Exe) { Remove-Item -LiteralPath $Exe -Force }
     & $Build
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Exe)) {
         Write-Host "  [fail] mutation '$Name' did not compile"
         return $false
     }
-    $run = Invoke-TimedProgram $Exe
+    $run = Invoke-TimedProgram $Exe $Seconds -ReturnTimeout
+    if ($run.TimedOut) {
+        Write-Host "  [fail] mutation '$Name' timed out after $Seconds s"
+        return $false
+    }
     if ($run.Code -eq 0) {
         Write-Host "  [fail] mutation '$Name' was not detected"
+        return $false
+    }
+    if (Test-CrashOnly $run.Code $run.Text) {
+        Write-Host "  [fail] mutation '$Name' crashed (exit $($run.Code))"
         return $false
     }
     Write-Host "  mutation detected: $Name"

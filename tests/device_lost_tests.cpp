@@ -4,7 +4,9 @@
 // through the guard. The same checks run against mutated copies of the sources from tools/test_device_lost.ps1.
 // No window, GPU, launcher or game.
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -779,6 +781,12 @@ void TestFailurePathsRouteThroughTheOwner() {
 } // namespace
 
 int main() {
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+        std::puts("  [fail] a wait did not end within 30 s");
+        std::fflush(stdout);
+        std::_Exit(1);
+    }).detach();
     TestHealthyCallsRunUnchanged();
     TestFirstFaultWins();
     TestPostLossSuppression();

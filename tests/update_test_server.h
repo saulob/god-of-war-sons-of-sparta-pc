@@ -57,6 +57,7 @@ struct Step {
   bool close_delimited = false;  // announce no length at all
   bool chunked = false;
   int delay_ms = 0;         // wait before answering
+  int drip_ms = 0;          // end a drip after this long; 0 drips until the client leaves
   std::string length_text;  // Content-Length text to send as it is
 };
 
@@ -79,6 +80,10 @@ inline Step Hang() { return Make(Step::Kind::kHang, 200); }
 inline Step Drip(long long declared) {
   Step step = Make(Step::Kind::kDrip, 200);
   step.declared = declared;
+  return step;
+}
+inline Step EndingAfter(Step step, int milliseconds) {
+  step.drip_ms = milliseconds;
   return step;
 }
 inline Step Delayed(Step step, int milliseconds) {
@@ -246,7 +251,10 @@ class Server {
         break;
       case Step::Kind::kDrip:
         Send(client, head(200, 0));
-        while (!stop_ && !Readable(client, 40)) {
+        for (const auto began = std::chrono::steady_clock::now(); !stop_ && !Readable(client, 40);) {
+          if (step.drip_ms > 0 && std::chrono::steady_clock::now() - began >= std::chrono::milliseconds(step.drip_ms)) {
+            break;
+          }
           Send(client, "x");
         }
         break;

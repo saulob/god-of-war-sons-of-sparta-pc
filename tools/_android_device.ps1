@@ -327,7 +327,7 @@ function Invoke-ConsoleProcess([string]$File, [string[]]$Arguments, [int]$Timeou
     $info = New-Object System.Diagnostics.ProcessStartInfo($File)
     $info.Arguments = (@($Arguments) | ForEach-Object { ConvertTo-Argument $_ }) -join ' '
     $info.UseShellExecute = $false
-    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $clock = (New-ActiveClock)
     $process = [Diagnostics.Process]::Start($info)
     try {
         while (-not $process.WaitForExit(250)) {
@@ -400,7 +400,7 @@ function New-ApkVerifiers([string]$Java, [string]$BuildToolsDir, [int]$TimeoutSe
 # The five steps. $Options: Serial, CopyOnly, Destination, ApplicationId, Abi, MinSdk, Apk, OfficialApk, PinnedDigest and
 # the scriptblocks Adb, Push, Choose, Signing, Build, Signer, Badging. Returns Ok, Stage, Error and Report.
 function Invoke-AndroidDeviceDeploy([hashtable]$Options) {
-    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $clock = (New-ActiveClock)
     $stage = '[1/5] Detecting Android device'
     try {
         Write-Step $stage

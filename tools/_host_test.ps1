@@ -209,6 +209,9 @@ function Invoke-HostMutationTest {
             if ($mutated.Code -eq 0) {
                 Write-Host "  [fail] mutation '$name' was not detected"
                 $result = 1
+            } elseif (Test-CrashOnly $mutated.Code $mutated.Text) {
+                Write-Host "  [fail] mutation '$name' crashed (exit $($mutated.Code))"
+                $result = 1
             } else {
                 Write-Host "  mutation detected: $name"
                 $detected++

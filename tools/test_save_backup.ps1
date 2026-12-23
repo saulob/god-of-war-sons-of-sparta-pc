@@ -23,6 +23,7 @@ try {
     $env:PATH = "$($tc.Bin);$env:PATH"
     $clang = Join-Path $tc.Bin 'clang.exe'
     $flags = @('--target=x86_64-w64-mingw32', '-std=c11', '-Wall', '-Wextra', '-Werror', '-D_WIN32_WINNT=0x0A00', '-DNTDDI_VERSION=0x0A000007',
+        '-include', (Join-Path $root 'tests\savedata_flush_win.h'),
         '-I', (Join-Path $root 'src'), '-I', (Join-Path $root 'launcher'), '-I', (Join-Path $root 'gpu\shim'))
     $test = Join-Path $root 'tests\savedata_backup_tests.c'
     $saveSource = Join-Path $root 'src\runtime_savedata.c'

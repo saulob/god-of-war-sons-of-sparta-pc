@@ -29,12 +29,14 @@ namespace {
 
 int g_checks = 0;
 int g_failures = 0;
+bool g_failFast = false;
 
 void Check(bool ok, const std::string& name) {
     ++g_checks;
     if (!ok) {
         ++g_failures;
         std::printf("  [fail] %s\n", name.c_str());
+        if (g_failFast) std::exit(1);
     }
 }
 
@@ -1028,8 +1030,14 @@ int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const fs::path root = SOS_SOURCE_DIR;
     const char* only = std::getenv("SOS_ICONS_TEST_ONLY");
-    const bool bundleOnly = only != nullptr && std::string(only) == "bundle";
+    const std::string stage = only != nullptr ? only : "";
+    const auto wanted = [&stage](const char* name) { return stage.empty() || stage == name; };
+    g_failFast = std::getenv("SOS_ICONS_TEST_FAIL_FAST") != nullptr;
     TestRedirection(root);
+    if (stage == "redirection") {
+        std::printf("%d checks, %d failures\n", g_checks, g_failures);
+        return g_failures == 0 ? 0 : 1;
+    }
     Fixture f;
     f.source.clear();
     for (const char* folder : {"prepared/CUSA57767-1.00", "prepared/v1.00", "extracted/v1.00"}) {
@@ -1049,25 +1057,28 @@ int main() {
             run();
             std::printf("  [time] %s %lld ms\n", name, static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count()));
         };
-        timed("source", [&] { TestSource(f); });
-        timed("bundle source", [&] { TestBundleSource(f); });
+        if (wanted("bundle")) {
+            timed("source", [&] { TestSource(f); });
+            timed("bundle source", [&] { TestBundleSource(f); });
+        }
         timed("patch", [&] { TestPatch(f, out); });
         timed("bundle patch", [&] { TestBundlePatch(f, out); });
-        timed("prepared", [&] { TestPrepared(f, out); });
-        timed("bundle prepared", [&] { TestBundlePrepared(f, out); });
-        timed("bundle refusals", [&] { TestBundleRefusals(f); });
-        if (!bundleOnly) {
-            timed("progress and cancellation", [&] { TestProgress(f); });
-            timed("untouched objects", [&] { TestUntouchedObjects(f, out); });
-            timed("states", [&] { TestStates(f, out); });
-            timed("cache", [&] { TestCache(f); });
-            timed("complete source and refusals", [&] { TestCompleteSourceAndRefusals(f, out); });
+        if (wanted("bundle")) {
+            timed("prepared", [&] { TestPrepared(f, out); });
+            timed("bundle prepared", [&] { TestBundlePrepared(f, out); });
+            timed("bundle refusals", [&] { TestBundleRefusals(f); });
         }
+        if (wanted("progress")) timed("progress and cancellation", [&] { TestProgress(f); });
+        if (wanted("untouched")) timed("untouched objects", [&] { TestUntouchedObjects(f, out); });
+        if (wanted("states")) timed("states", [&] { TestStates(f, out); });
+        if (wanted("cache")) timed("cache", [&] { TestCache(f); });
+        if (wanted("complete")) timed("complete source and refusals", [&] { TestCompleteSourceAndRefusals(f, out); });
         std::error_code error;
         fs::remove_all(f.root, error);
     }
     const fs::path other = sos_test::EvidenceRoot(root) / "game" / "prepared" / "CUSA57767-1.01" / "Media";
-    if (fs::is_regular_file(other / kIconsAssetsName) && fs::is_regular_file(other / kIconsStreamName)) {
+    if (!stage.empty() && stage != "bundle") {
+    } else if (fs::is_regular_file(other / kIconsAssetsName) && fs::is_regular_file(other / kIconsStreamName)) {
         const fs::path work = TempRoot();
         const fs::path cache = work / "cache";
         const IconPlan planned = PlanControllerIcons(other, cache);

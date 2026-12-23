@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
@@ -112,19 +113,29 @@ class TestFolder {
 // Runs a scenario with a temporary folder of its own, which it must leave empty.
 template <class Run>
 void RunScenario(const char* name, Run&& run) {
-  TestFolder folder("u");
+  std::string thrown;
   {
-    const ScopedTemporaryFolder scope(folder.path);
-    run();
+    TestFolder folder("u");
+    try {
+      const ScopedTemporaryFolder scope(folder.path);
+      run();
+    } catch (const std::exception& error) {
+      thrown = error.what();
+    }
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(folder.path, ec), end; !ec && it != end; it.increment(ec)) {
+      std::printf("  FAIL scenario '%s' left %s\n", name, PathText(it->path()).c_str());
+      ++FolderFailures();
+    }
+    if (ec) {
+      std::printf("  FAIL scenario '%s': cannot list %s\n", name, PathText(folder.path).c_str());
+      ++FolderFailures();
+    }
   }
-  std::error_code ec;
-  for (std::filesystem::directory_iterator it(folder.path, ec), end; !ec && it != end; it.increment(ec)) {
-    std::printf("  FAIL scenario '%s' left %s\n", name, PathText(it->path()).c_str());
-    ++FolderFailures();
-  }
-  if (ec) {
-    std::printf("  FAIL scenario '%s': cannot list %s\n", name, PathText(folder.path).c_str());
-    ++FolderFailures();
+  // A broken run, not a failed check: it ends with abort's code, which no mutation gate takes for a verdict.
+  if (!thrown.empty()) {
+    std::printf("  scenario '%s' could not run: %s\n", name, thrown.c_str());
+    std::exit(3);
   }
 }
 

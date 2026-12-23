@@ -374,6 +374,25 @@ static int same_result(const Machine *a, const Machine *b, unsigned flags_mask) 
 }
 
 /* One snippet in an image of its own: run natively, replaced, run again, compared. */
+/* A thunk that left its pushed flags on the stack would return to them, so it is read before it runs. */
+static int thunk_restores_flags(const uint8_t *stubs, size_t size) {
+    static const uint8_t entry[] = {0x9c, 0xfc, 0x41, 0x57};
+    ZydisDecoder decoder;
+    ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    for (size_t at = 0; at + sizeof entry <= size; ++at) {
+        if (memcmp(stubs + at, entry, sizeof entry)) continue;
+        int saved = 0;
+        ZydisDecodedInstruction in;
+        for (size_t k = at; k < size && ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(&decoder, NULL, stubs + k, size - k, &in)); k += in.length) {
+            saved += in.mnemonic == ZYDIS_MNEMONIC_PUSHFQ;
+            saved -= in.mnemonic == ZYDIS_MNEMONIC_POPFQ;
+            if (in.mnemonic == ZYDIS_MNEMONIC_RET) return saved == 0;
+        }
+        return 0;
+    }
+    return 1;
+}
+
 static void run_snippet(const Snippet *s, unsigned kinds, const char *label) {
     const size_t length = snippet_length(s), image_size = 4096, stubs_size = 8192;
     uint8_t *image = code_memory(image_size + stubs_size);
@@ -415,6 +434,9 @@ static void run_snippet(const Snippet *s, unsigned kinds, const char *label) {
         for (unsigned k = 0; k + sizeof down <= CPU_COMPAT_STUB_STRIDE; ++k) lowered |= !memcmp(stub + k, down, sizeof down);
         check(lowered == s->below, label, lowered, s->below);
         if (s->shield) check(!memcmp(stub, down, sizeof down), label, stub[0], 0x48);
+        const int restores = thunk_restores_flags(image + image_size, stubs_size);
+        check(restores, label, restores, 1);
+        if (!restores) { code_memory_free(image, image_size + stubs_size); return; }
     }
     random_state = seed;
     for (unsigned v = 0; v < VARIANTS && status == CPU_COMPAT_OK; ++v) {

@@ -157,66 +157,68 @@ try {
     Check (($scanPaths -join "`n") -notmatch 'build\\package' -and $scanText -notmatch 'build\\package' -and $notes -notmatch 'build\\package') 'no manifest or note points at build\package'
     Check (-not (Test-Path -LiteralPath (Join-Path $project 'dist\virustotal'))) 'no dist\virustotal folder is made'
 
-    Write-Step 'The release-notes template'
+    Write-Step 'The notes list the Android package and take their body from docs\RELEASE_NOTES_v<version>.md'
+    $project = New-Project 'android'
+    $apk = "SonsOfSpartaPC-v$version-android-arm64.apk"
+    Add-Content -LiteralPath (Join-Path $project 'packaging\release-notes.md') -Value '@RELEASE_NOTES@ @ANDROID_ASSET@ @ANDROID_SHA256@ @ANDROID_VIRUSTOTAL@'
+    New-Item -ItemType Directory -Force -Path (Join-Path $project 'docs'), (Join-Path $project 'dist') | Out-Null
+    Set-Content -LiteralPath (Join-Path $project "docs\RELEASE_NOTES_v$version.md") -Value 'Body of the notes with $HOME kept'
+    $run = Invoke-Release $project 0 0 @('-SkipLinux')
+    Check ($run.Code -ne 0 -and -not $run.Ran -and $run.Output -match 'build-android\.ps1') 'without the APK the run stops before the test gate and names the build command'
+    Set-Content -LiteralPath (Join-Path $project "dist\$apk") -Value 'apk'
+    $apkSha = (Get-FileHash -LiteralPath (Join-Path $project "dist\$apk") -Algorithm SHA256).Hash.ToLowerInvariant()
+    Set-Content -LiteralPath (Join-Path $project "dist\$apk.sha256") -Value "$apkSha  $apk"
+    $run = Invoke-Release $project 0 0 @('-SkipLinux')
+    $notes = Get-Content -LiteralPath (Join-Path $project "dist\release-notes-v$version.md") -Raw
+    $scan = @(Get-Content -LiteralPath (Join-Path $project "dist\virustotal-v$version.json") -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+    Check ($run.Code -eq 0 -and $notes.Contains('Body of the notes with $HOME kept') -and $notes.Contains($apk) -and $notes.Contains($apkSha)) 'the notes carry their body, the APK and its checksum'
+    Check ($scan.Count -eq 5 -and @($scan | Where-Object { $_.sha256 -eq $apkSha -and $_.path -eq "dist\$apk" }).Count -eq 1) 'the scan list carries the APK'
+    Set-Content -LiteralPath (Join-Path $project "dist\$apk.sha256") -Value (('0' * 64) + "  $apk")
+    $run = Invoke-Release $project 0 0 @('-SkipLinux')
+    Check ($run.Code -ne 0 -and $run.Output -match 'SHA-256 mismatch' -and (Test-Path -LiteralPath (Join-Path $project "dist\$apk"))) 'a stale APK checksum fails the run and keeps the APK'
+    Set-Content -LiteralPath (Join-Path $project "dist\$apk.sha256") -Value "$apkSha  $apk"
+    New-Item -ItemType Directory -Force -Path (Join-Path $project 'src') | Out-Null
+    Set-Content -LiteralPath (Join-Path $project 'src\changed.c') -Value 'int changed;'
+    (Get-Item -LiteralPath (Join-Path $project 'src\changed.c')).LastWriteTimeUtc = (Get-Item -LiteralPath (Join-Path $project "dist\$apk")).LastWriteTimeUtc.AddMinutes(1)
+    $ranBefore = $run.Ran.Count
+    $run = Invoke-Release $project 0 0 @('-SkipLinux')
+    Check ($run.Code -ne 0 -and $run.Ran.Count -eq $ranBefore -and $run.Output -match 'older than src\\changed\.c') 'an APK older than a source file stops the run before the test gate'
+    (Get-Item -LiteralPath (Join-Path $project 'src\changed.c')).LastWriteTimeUtc = (Get-Item -LiteralPath (Join-Path $project "dist\$apk")).LastWriteTimeUtc.AddMinutes(-1)
+    New-Item -ItemType Directory -Force -Path (Join-Path $project 'android') | Out-Null
+    $notices = Join-Path $project 'android\THIRD_PARTY_NOTICES.md'
+    Set-Content -LiteralPath $notices -Value 'notices'
+    (Get-Item -LiteralPath $notices).LastWriteTimeUtc = (Get-Item -LiteralPath (Join-Path $project "dist\$apk")).LastWriteTimeUtc.AddMinutes(1)
+    $run = Invoke-Release $project 0 0 @('-SkipLinux')
+    Check ($run.Code -ne 0 -and $run.Ran.Count -eq $ranBefore -and $run.Output -match 'older than android\\THIRD_PARTY_NOTICES\.md') 'an APK older than the notices it packages stops the run'
+
+    Write-Step 'The release notes'
     $template = Get-Content -LiteralPath (Join-Path $root 'packaging\release-notes.md') -Raw -Encoding UTF8
-    function Get-Section([string]$Title) { return [regex]::Match($template, '(?ms)^## ' + [regex]::Escape($Title) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value }
-    Check ($template.StartsWith('# God of War: Sons of Sparta PC v@VERSION@ - Android (Experimental), Online Co-op, Leaderboards and Trophies')) 'the title is the port name, the version and the headline features'
-    Check ($template -match 'unofficial PC port' -and $template -match 'not affiliated with or endorsed by Sony Interactive Entertainment, Santa Monica Studio') 'it calls the port unofficial and names who it is not affiliated with'
     $released = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw), 'project\(sons_of_sparta_pc VERSION (\d+\.\d+\.\d+)').Groups[1].Value
-    Check ($released -ne '' -and $template -notmatch '(?i)first release') "the notes do not present v$released as the first release"
-    Check ($template -notmatch '(?i)first PC release|\bofficial\b') 'it does not read as an official release'
-    Check ($template -match '\*\*No game files are included\.\*\*' -and $template -match 'CUSA57767` USA \*\*1\.00\*\*' -and $template -match 'CUSA57767` USA \*\*1\.01\*\*') 'the no-game-files notice names both supported builds'
-    $sections = @([regex]::Matches($template, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
-    Check (($sections -join '|') -eq 'Release highlights|Exclusive Online Co-op|Worldwide Leaderboards|Trophies and Community|Launcher and Quality of Life|Graphics and Compatibility|Gameplay Fixes|Bug Reports Addressed|GitHub Issues Addressed|Supported Game Builds|Validation|Known Limitations|Downloads|SHA-256|VirusTotal|Credits') "the sections follow the v$released release layout ($($sections -join ', '))"
+    $body = Get-Content -LiteralPath (Join-Path $root "docs\RELEASE_NOTES_v$released.md") -Raw -Encoding UTF8
+    Check ($template.StartsWith('@RELEASE_NOTES@')) 'the template starts with the notes of this version'
+    $composed = $template.Replace('@RELEASE_NOTES@', $body)
+    function Get-Section([string]$Title) { return [regex]::Match($composed, '(?ms)^## ' + [regex]::Escape($Title) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value }
+    Check ($body.StartsWith("# God of War: Sons of Sparta PC v$released - Android Preview")) 'the title is the port name, the version and the headline'
+    Check ($body -match 'unofficial PC port' -and $body -match 'not affiliated with or endorsed by Sony Interactive Entertainment, Santa Monica Studio') 'it calls the port unofficial and names who it is not affiliated with'
+    Check ($released -ne '' -and $composed -notmatch '(?i)first release|first PC release|\bofficial\b') 'it reads neither as the first release nor as an official one'
+    Check ($body -match '\*\*No game files are included\.\*\*' -and $body -match 'CUSA57767` USA \*\*1\.00\*\*' -and $body -match 'CUSA57767` USA \*\*1\.01\*\*') 'the no-game-files notice names both supported builds'
+    $sections = @([regex]::Matches($composed, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
+    Check (($sections -join '|') -eq 'Android debut|New features|Graphics and compatibility|Performance and stability|Gameplay fixes|Launcher and quality of life|Online and diagnostics|Supported platforms|Known limitations|Installation and update notes|Downloads|SHA-256|VirusTotal|Validation|Credits') "the sections are in order ($($sections -join ', '))"
     Check ($template.Contains('@RECOMPLAUNCHER_UPGRADE@')) 'the notes take the manual upgrade warning from the release run'
 
-    $highlights = Get-Section 'Release highlights'
-    $headline = @('Exclusive Online Co-op in The Pit of Agonies', 'Worldwide Leaderboards', 'Trophy System and Notifications', 'Community', 'RecompLauncher', 'Native Windows and Linux builds') | ForEach-Object { $highlights.IndexOf("- **$_") }
-    Check (($headline -notcontains -1) -and ((($headline | Sort-Object) -join ',') -eq ($headline -join ','))) 'the highlights lead with online co-op, the leaderboards, trophies, community, RecompLauncher and the native builds'
-    Check ($highlights -match 'Kratos and Deimos' -and $highlights -match 'local co-op only' -and $highlights -match 'story campaign stays single-player') 'the highlights say the original is local co-op and the campaign stays single-player'
-    $unchanged = @('True Ultrawide Hor+', 'up to 4K', '240 FPS and Unlimited', 'Hermes Mode', 'Unlock The Pit Early', 'Reveal Full Map', 'Skip Dialogue', 'Cutscene Fast Forward', 'Skip Intro', 'cheats', 'controller support', 'Bug Reports', 'self-updater', 'save backups')
-    Check (@($unchanged | Where-Object { -not $highlights.Contains($_) }).Count -eq 0) "the earlier features stay listed in one line ($((@($unchanged | Where-Object { -not $highlights.Contains($_) })) -join ', '))"
-
-    $coop = Get-Section 'Exclusive Online Co-op'
-    Check ($coop -match 'only in The Pit of Agonies' -and $coop -match 'Remote Play' -and $coop -match 'Kratos' -and $coop -match 'Deimos' -and $coop -match 'invitation-only' -and $coop -match 'friend codes') 'the co-op section names The Pit, Remote Play, Kratos, Deimos, invitations and friends'
-    Check ($coop -match 'direct UDP' -and $coop -match 'AES-256-GCM' -and $coop -match 'never carries the game' -and $coop -match 'H\.264' -and $coop -match 'second controller') 'it explains the encrypted peer-to-peer video and audio and the remote second controller'
-    Check ($coop -match 'Disconnect' -and $coop -match 'SESSION ENDED' -and $coop -match 'HOST DISCONNECTED' -and $coop -match 'writes none of its own saves' -and $coop -match 'Cheats are disabled while Online play is On') 'it explains leaving, how a session ends, the guest saves and the cheat lock'
-    Check ($coop -match 'two instances on one Windows PC with the 1\.01 build' -and $coop -match 'has \*\*not\*\* been validated' -and $coop -match 'Worker already published for the Pit lobby') 'it states what was validated, what was not and that the service must match'
-    $retired = '(?i)each PC runs its own game|no picture or sound is streamed|host-authoritative|state synchroni[sz]ation'
-    Check ($template -notmatch $retired -and $template -notmatch '(?i)campaign[^.\r\n]*(local|online) co-?op(?! only)' -and $coop -notmatch '(?i)story campaign[^.\r\n]*co-op session') 'the notes do not describe the retired online play and announce no co-op in the campaign'
-
-    $boards = Get-Section 'Worldwide Leaderboards'
-    Check ($boards -match 'Players' -and $boards -match 'My Records' -and $boards -match 'Global or Friends' -and $boards -match 'Optional' -and $boards -match 'Integrity rules' -and $boards -match 'never cleared' -and $boards -match 'not anti-cheat') 'the leaderboards section covers the pages, scopes, participation, integrity rules and their limit'
-    $trophies = Get-Section 'Trophies and Community'
-    Check ($trophies -match 'Trophy Notifications' -and $trophies -match 'Toolkit2' -and $trophies -match 'Friends and invitations' -and $trophies -match 'Off by default') 'the trophies and community section covers unlocks, notifications, friends and the optional lobby'
-
-    $fixes = Get-Section 'Gameplay Fixes'
-    $fixedAt = $fixes.IndexOf('### Fixed'); $candidateAt = $fixes.IndexOf('### Candidate fixes'); $diagnosticsAt = $fixes.IndexOf('### Diagnostics improved')
-    Check ($fixedAt -ge 0 -and $candidateAt -gt $fixedAt -and $diagnosticsAt -gt $candidateAt) 'confirmed fixes, candidate fixes and improved diagnostics are separate lists'
-    Check ($candidateAt -gt $fixedAt -and $diagnosticsAt -gt $candidateAt -and $fixes.Substring($candidateAt, $diagnosticsAt - $candidateAt) -match 'Temple of Nike' -and $fixes.Substring($candidateAt, $diagnosticsAt - $candidateAt) -match 'Awaiting confirmation') 'the Temple of Nike red-zone fix is a candidate awaiting confirmation'
-    Check ($diagnosticsAt -ge 0 -and $fixes.Substring($diagnosticsAt) -match 'root cause is not proven' -and $fixes.Substring($diagnosticsAt) -match 'no fix is claimed') 'the freezes are diagnostics with no proven cause and no claimed fix'
-    $graphics = Get-Section 'Graphics and Compatibility'
-    Check ($graphics -match 'None of this is confirmed on real Intel hardware yet' -and $graphics -match 'SOS_EMULATE_GPU=intel-gen9' -and $graphics -notmatch '(?i)\bfixed\b') 'the Intel Gen9 changes are described without claiming a fix'
-
-    $reports = Get-Section 'Bug Reports Addressed'
-    $reportIds = @([regex]::Matches($reports, '(?m)^\| \*\*(SOS-[A-Z0-9]{6})\*\* \|') | ForEach-Object { $_.Groups[1].Value })
-    Check ($reportIds.Count -gt 0 -and $reports -match 'do not have public URLs unless the same problem also has a GitHub Issue' -and $reports -notmatch 'https://[^)]*SOS-') "Bug Report IDs are listed without public URLs ($($reportIds -join ', '))"
-    function Get-ReportRow([string]$Id) { return [regex]::Match($reports, '(?m)^\| \*\*' + $Id + '\*\* \|.*$').Value }
-    Check ((Get-ReportRow 'SOS-QWGKYT') -match 'Candidate fix, awaiting player confirmation' -and (Get-ReportRow 'SOS-QWGKYT') -match '1\.00 and 1\.01') 'SOS-QWGKYT is a candidate fix awaiting player confirmation, reproduced and corrected on both builds'
-    Check (@((Get-ReportRow 'SOS-8RNBA6'), (Get-ReportRow 'SOS-76NZYH') | Where-Object { $_ -match 'root cause is not proven' -and $_ -match 'no fix is claimed' }).Count -eq 2) 'SOS-8RNBA6 and SOS-76NZYH have expanded diagnostics, no proven cause and no claimed fix'
-    Check ((Get-ReportRow 'SOS-FMMSGD') -match 'issues/9' -and (Get-ReportRow 'SOS-FMMSGD') -match 'Candidate fix, awaiting player confirmation\*\* on physical Intel hardware' -and (Get-ReportRow 'SOS-EW84CR') -match 'issues/2' -and (Get-ReportRow 'SOS-EW84CR') -match 'Candidate fix, awaiting player confirmation\*\* on physical Intel hardware') 'the Intel reports link their public Issues and are not confirmed'
-    Check ($reports -match 'SOS-PN7DW2' -and $reports -match 'no fix or confirmation is claimed') 'the private SOS-PN7DW2 is acknowledged without a public URL or a claim'
-    $issues = Get-Section 'GitHub Issues Addressed'
-    function Get-IssueRow([int]$Number) { return [regex]::Match($issues, '(?m)^\| \[#' + $Number + '\]\(https://github\.com/saulob/god-of-war-sons-of-sparta-pc/issues/' + $Number + '\).*$').Value }
-    Check (@(1..10 | Where-Object { (Get-IssueRow $_) -eq '' }).Count -eq 0) 'every known Issue from #1 to #10 has a row'
-    Check ((Get-IssueRow 2) -match 'no confirmation on physical Intel hardware yet' -and (Get-IssueRow 9) -match 'no confirmation on physical Intel hardware yet' -and (Get-IssueRow 2) -notmatch '\*\*(Fixed|Closed)\*\*' -and (Get-IssueRow 9) -notmatch '\*\*(Fixed|Closed)\*\*') 'Issues #2 and #9 await validation on physical Intel hardware and are not claimed fixed'
-    Check ((Get-IssueRow 10) -match '\*\*Open\*\*' -and (Get-IssueRow 10) -match 'not addressed' -and (Get-IssueRow 10) -match 'Awaiting additional information') 'Issue #10 is open, not addressed and waiting for the player'
-    Check ((Get-IssueRow 4) -match '\*\*not fixed\*\*' -and (Get-IssueRow 3) -match 'not implemented') 'Issues #3 and #4 are not claimed as addressed'
-    Check ((Get-IssueRow 7) -match '\*\*Partially addressed\*\*' -and (Get-IssueRow 7) -match 'not implemented') 'Issue #7 (cheats) is only partially addressed'
-    Check (@((5, 6, 8) | Where-Object { (Get-IssueRow $_) -match '\*\*Closed\*\*' -and (Get-IssueRow $_) -match 'issue author confirmed' }).Count -eq 3) 'Issues #5, #6 and #8 are closed with the confirmation of their authors'
-    Check (@((1, 2, 3, 4, 9, 10) | Where-Object { (Get-IssueRow $_) -match '(?i)confirmed the fix|reporter[- ]confirmed|confirmed by the reporter' }).Count -eq 0 -and (Get-IssueRow 1) -match 'No confirmation') 'no open Issue claims a confirmation'
-    $builds = Get-Section 'Supported Game Builds'
-    Check ($builds -match 'CUSA57767` USA \*\*1\.00\*\*' -and $builds -match 'CUSA57767` USA \*\*1\.01\*\*' -and $builds -match 'port version' -and $builds -match 'game build') 'the supported builds are named and kept apart from the port version'
+    $android = Get-Section 'Android debut'
+    Check ($android -match 'preview' -and $android -match 'one phone only' -and $android -match '4 KiB' -and $android -match 'Uninstalling the app deletes them') 'Android is a preview tried on one phone, with its page size and save warnings'
+    Check ((Get-Section 'New features') -notmatch '(?i)leaderboard|troph|remote play|recomplauncher') 'features of the previous release are not announced as new'
+    $graphics = Get-Section 'Graphics and compatibility'
+    Check ($graphics -match 'Not confirmed on real Intel hardware yet' -and $graphics -notmatch '(?i)\bfixed\b') 'the Intel Gen9 changes are described without claiming a fix'
+    $reports = Get-Section 'Online and diagnostics'
+    function Get-ReportRow([string]$Id) { return [regex]::Match($reports, '(?m)^\| [^|]*' + [regex]::Escape($Id) + '[^|]*\|.*$').Value }
+    Check ($reports -notmatch 'https://[^)]*SOS-') 'Bug Report IDs have no public URL'
+    Check (@('SOS-SYM9S8', 'SOS-CAKPCQ', 'SOS-T4JUYZ', 'issues/2)' | Where-Object { (Get-ReportRow $_) -notmatch 'awaiting player confirmation' }).Count -eq 0) 'the candidate fixes await player confirmation'
+    Check ((Get-ReportRow 'SOS-L2MHVS') -match 'not proven' -and (Get-ReportRow 'issues/4)') -match 'Not fixed' -and (Get-ReportRow 'issues/13)') -match 'Under investigation' -and (Get-ReportRow 'issues/10)') -match 'Awaiting information') 'what has no fix says so'
+    Check ($reports -match 'Crossplay with Windows, Linux and other phones is \*\*untested\*\*' -and $reports -match 'same port version') 'it states the crossplay gap and the version requirement'
+    $limitations = Get-Section 'Known limitations'
+    Check ($limitations -match 'one tested phone' -and $limitations -match 'two instances on one Windows PC and the 1\.01 build' -and $limitations -match 'issues/3\)' -and $limitations -match 'need confirmation on real hardware') 'the limitations keep Android, online, Intel and DLSS'
 
     $validation = Get-Section 'Validation'
     $pending = $validation -match '(?m)^Validation: PENDING\s*$'
@@ -226,21 +228,21 @@ try {
     } else {
         Check ($validation -match "\b$groups groups\b" -and $validation -match 'PASS=\d+' -and $validation -match 'FAIL=0' -and $validation -match 'GLIBC 2\.\d+' -and $validation -match 'GLIBCXX 3\.4\.\d+' -and $validation -match 'CXXABI 1\.3\.\d+' -and $validation -match 'zero compiler warnings' -and $validation -match 'zero build errors') "the recorded validation names the $groups release gate groups, the Linux gate, the symbol versions, warnings and errors"
     }
-    $limitations = Get-Section 'Known Limitations'
-    Check ($limitations -match 'Linux and Steam Deck remain experimental' -and $limitations -match 'runtime coverage is still more limited than on Windows' -and $limitations -match 'DLSS/DLAA' -and $limitations -match 'issues/3\)' -and $limitations -match 'issues/4\)[^\n]*\*\*not fixed\*\*' -and $limitations -match 'Online co-op') 'the limitations keep the Linux status, Issues #3 and #4 and the online validation gap'
     $scan = Get-Section 'VirusTotal'
     Check ($scan.Contains('@VIRUSTOTAL_STATUS@') -and $template -notmatch '(?i)checked with VirusTotal|VirusTotal:\s*PENDING|\|\s*PENDING\s*\|') 'the scan status comes from the release run, never from the template'
-    foreach ($row in @(@('@WINDOWS_ASSET@', 'WINDOWS_SHA256', 'WINDOWS'), @('@LINUX_ASSET@', 'LINUX_SHA256', 'LINUX'), @('sons_of_sparta.exe', 'WINDOWS_EXE_SHA256', 'WINDOWS_EXE'), @('trg-updater.exe', 'UPDATER_EXE_SHA256', 'UPDATER_EXE'))) {
+    foreach ($row in @(@('@WINDOWS_ASSET@', 'WINDOWS_SHA256', 'WINDOWS'), @('@LINUX_ASSET@', 'LINUX_SHA256', 'LINUX'), @('@ANDROID_ASSET@', 'ANDROID_SHA256', 'ANDROID'), @('sons_of_sparta.exe', 'WINDOWS_EXE_SHA256', 'WINDOWS_EXE'), @('trg-updater.exe', 'UPDATER_EXE_SHA256', 'UPDATER_EXE'))) {
         Check ($scan.Contains("| ``$($row[0])`` | ``@$($row[1])@`` | @$($row[2])_VIRUSTOTAL@ |")) "the VirusTotal table pairs $($row[0]) with its hash and scan"
     }
     $sha = Get-Section 'SHA-256'
-    Check (@('@WINDOWS_ASSET@', '@LINUX_ASSET@', 'sons_of_sparta.exe', 'trg-updater.exe' | Where-Object { -not $sha.Contains("| ``$_`` |") }).Count -eq 0 -and $sha.Contains('<sha256> <file name>')) 'the SHA-256 table has the four files and explains the .sha256 format'
+    Check (@('@WINDOWS_ASSET@', '@LINUX_ASSET@', '@ANDROID_ASSET@', 'sons_of_sparta.exe', 'trg-updater.exe' | Where-Object { -not $sha.Contains("| ``$_`` |") }).Count -eq 0 -and $sha.Contains('<sha256> <file name>')) 'the SHA-256 table has the five files and explains the .sha256 format'
     $downloads = Get-Section 'Downloads'
     $base = 'https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v@VERSION@/'
-    Check ($downloads.Contains("($base@WINDOWS_ASSET@)") -and $downloads.Contains("($base@WINDOWS_ASSET@.sha256)") -and $downloads.Contains("($base@LINUX_ASSET@)") -and $downloads.Contains("($base@LINUX_ASSET@.sha256)") -and $downloads.Contains('**sons_of_sparta.exe**')) 'the downloads point at this repository and version'
-    Check ($template -notmatch '(?i)\b\d+\s+(malicious|suspicious|detections?|engines?)\b|no detections|virus.free|malware.free|100% safe|guaranteed|\bclean\b') 'it gives no detection count and no safety claim'
-    Check ($template -notmatch '(?i)dragon|DragonsCrown') 'nothing in it names another port'
-    foreach ($name in 'VERSION', 'RECOMPLAUNCHER_UPGRADE', 'WINDOWS_ASSET', 'WINDOWS_SHA256', 'WINDOWS_EXE_SHA256', 'UPDATER_EXE_SHA256', 'LINUX_ASSET', 'LINUX_SHA256', 'VIRUSTOTAL_STATUS', 'WINDOWS_VIRUSTOTAL', 'WINDOWS_EXE_VIRUSTOTAL', 'UPDATER_EXE_VIRUSTOTAL', 'LINUX_VIRUSTOTAL') {
+    Check (@('@WINDOWS_ASSET@', '@LINUX_ASSET@', '@ANDROID_ASSET@' | Where-Object { -not ($downloads.Contains("($base$_)") -and $downloads.Contains("($base$_.sha256)")) }).Count -eq 0 -and $downloads.Contains('**sons_of_sparta.exe**')) 'the downloads point at this repository and version'
+    Check ($composed -notmatch '(?i)\b\d+\s+(malicious|suspicious|detections?|engines?)\b|no detections|virus.free|malware.free|100% safe|guaranteed|\bclean\b') 'it gives no detection count and no safety claim'
+    Check ($composed -notmatch '(?i)dragon|DragonsCrown') 'nothing in it names another port'
+    $retired = '(?i)each PC runs its own game|no picture or sound is streamed|host-authoritative|state synchroni[sz]ation'
+    Check ($composed -notmatch $retired -and $composed -notmatch '(?i)campaign[^.\r\n]*(local|online) co-?op(?! only)') 'the notes do not describe the retired online play and announce no co-op in the campaign'
+    foreach ($name in 'RELEASE_NOTES', 'VERSION', 'RECOMPLAUNCHER_UPGRADE', 'WINDOWS_ASSET', 'WINDOWS_SHA256', 'WINDOWS_EXE_SHA256', 'UPDATER_EXE_SHA256', 'LINUX_ASSET', 'LINUX_SHA256', 'ANDROID_ASSET', 'ANDROID_SHA256', 'VIRUSTOTAL_STATUS', 'WINDOWS_VIRUSTOTAL', 'WINDOWS_EXE_VIRUSTOTAL', 'UPDATER_EXE_VIRUSTOTAL', 'LINUX_VIRUSTOTAL', 'ANDROID_VIRUSTOTAL') {
         Check ($template.Contains("@$name@")) "it takes @$name@ from the release run"
     }
     $upgradeDoc = Join-Path $root "docs\release-$released.md"
@@ -258,8 +260,8 @@ try {
     $sectionNames = @([regex]::Matches($readme, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
     Check ($sectionNames.IndexOf("What's new in v$released") -eq 0 -and $sectionNames.IndexOf('Features') -eq 1 -and $sectionNames.IndexOf('Online play') -eq 2 -and $sectionNames.IndexOf('Leaderboards and statistics') -eq 3) "the README opens with what is new in v$released, the features, Online play and the leaderboards ($($sectionNames[0..3] -join ', '))"
     $new = [regex]::Match($readme, '(?ms)^## What''s new in v' + [regex]::Escape($released) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value
-    $newItems = @('Exclusive Online Co-op in The Pit of Agonies', 'Worldwide Leaderboards', 'Trophy system and notifications', 'Community', 'RecompLauncher', 'Launcher and quality of life', 'Graphics and compatibility', 'Fixes', 'Diagnostics')
-    Check (@($newItems | Where-Object { -not $new.Contains("- **$_**") }).Count -eq 0 -and $new -match 'Kratos and Deimos' -and $new -match 'only in The Pit' -and $new -match 'not yet confirmed on real Intel hardware') 'the README lists the new features first, with the online co-op limited to The Pit and the Intel changes unconfirmed'
+    $newItems = @('Android (preview)', 'Language selector', 'Automatic aspect ratio', 'Loading indicator', 'Graphics and compatibility', 'Performance and stability', 'Gameplay fixes')
+    Check (@($newItems | Where-Object { -not $new.Contains("- **$_**") }).Count -eq 0 -and $new -match 'one phone only' -and $new -match 'not yet confirmed on real Intel hardware' -and $new -notmatch '(?i)leaderboard|troph|remote play|recomplauncher') 'the README lists what this version adds, Android first, and repeats no feature of the previous release as new'
     $featureTitles = @([regex]::Matches($readme, '(?m)^### (Online and community|Gameplay|Graphics and display|Controllers|Launcher and platforms)\s*$') | ForEach-Object { $_.Groups[1].Value })
     Check ($featureTitles.Count -eq 5) 'the features are grouped under online and community, gameplay, graphics, controllers and the launcher'
     $online = [regex]::Match($readme, '(?ms)^## Online play\r?\n(.*?)(?=^## |\z)').Groups[1].Value -replace '\s+', ' '

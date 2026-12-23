@@ -22,8 +22,8 @@ and crossplay with Android.
 
 The Vulkan 1.1/1.2 compatibility layer is shared by every platform. Vulkan 1.3 drivers keep the previous path and
 shader cache folder; older drivers get a `-vk12` or `-vk11` cache folder and the fallbacks listed in
-[docs/android/VULKAN.md](android/VULKAN.md). The pipeline key version is now 7, so existing pipeline caches are
-rebuilt once after the update.
+[docs/android/VULKAN.md](android/VULKAN.md). The shader binary, shader metadata and pipeline key versions changed since
+v0.2.0, so existing pipeline caches are rebuilt once after the update.
 
 ## Launcher language and updates
 
@@ -38,5 +38,8 @@ carry their own name and owner mark, and only those are cleaned up.
 ## Online service
 
 The Android client uses the existing lobby protocol with the platform label `Android`, which the published Worker
-accepts. No Worker deployment is needed for this release; the Worker's admin statistics count Android clients as
-`Other`.
+accepts. The Worker's admin statistics count Android clients as `Other`.
+
+A Worker deployment is not required for this release. The only Worker change since v0.2.0 lets the dashboard say that
+a session was closed while the game was still loading; deploy it to see that detail, with `.\tools\worker.ps1 -DryRun`
+first and then `.\tools\worker.ps1`.
