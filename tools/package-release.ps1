@@ -14,7 +14,7 @@
        older than a source file.
   Fails closed: when the test gate or a packaging step fails, nothing that looks like a release stays in dist\ (the artifacts of
   the failed run are moved to build\package-failed\), and no package is built from a tree that failed the gate.
-  A full run writes every VirusTotal entry as PENDING. -NotesOnly builds and tests nothing and never moves or deletes an
+  The notes and the two VirusTotal manifests list only the files the notes template asks a scan for. A full run writes each of those as PENDING. -NotesOnly builds and tests nothing and never moves or deletes an
   artifact: it rewrites only the notes and the two VirusTotal manifests for the packages already in dist\, keeping each
   recorded scan URL that points at the exact SHA-256 of its file.
   Never publishes, tags, pushes, or launches the game or launcher.
@@ -190,6 +190,8 @@ if ($failures.Count -eq 0 -and $packaging -and (Test-Path -LiteralPath $notesTem
         @{ Key = 'UPDATER_EXE'; Path = (Join-Path $stage 'trg-updater.exe'); Sha256 = $programSha['trg-updater.exe'] },
         @{ Key = 'LINUX'; Path = (Join-Path $distDir $linAsset); Sha256 = $linSha })
     if ($listsAndroid) { $scanFiles += @{ Key = 'ANDROID'; Path = $androidFile; Sha256 = $androidSha } }
+    $listed = Get-Content -LiteralPath $notesTemplate -Raw -Encoding UTF8
+    $scanFiles = @($scanFiles | Where-Object { $listed.Contains("@$($_.Key)_VIRUSTOTAL@") })
     foreach ($file in $scanFiles) { $file.Scan = Get-ScanCell $file.Path.Substring($root.Length + 1) $file.Sha256 }
     $caveat = 'VirusTotal is an additional verification signal and not an absolute guarantee of safety'
     $status = if (@($scanFiles | Where-Object { $_.Scan -eq 'PENDING' }).Count -eq 0) {

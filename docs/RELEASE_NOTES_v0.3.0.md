@@ -16,50 +16,45 @@ The Android package is a **preview for testers**. It has been run on **one phone
 - **GPU drivers**: the phone's system driver or one of seven bundled Turnip and PanVK drivers
 - **Saves stay inside the app** and cannot be exported. **Uninstalling the app deletes them**
 
-## New features
-
-- **Android preview** (see above)
-- **Language selector**: **Settings > Language** offers English, Português (Brasil) and System language, with a much wider Portuguese translation of the launcher and the port's in-game menus. The game's own text is not changed
-- **Automatic aspect ratio (Match Display)**: picks the listed shape closest to your monitor or phone screen
-- **Loading indicator with Skip Intro off**: it used to appear only with Skip Intro on. It stays hidden while the intro video plays and keeps moving while the game loads
-
 ## Graphics and compatibility
 
-- **Legacy Intel Gen9 and Gen9.5 on Windows** (HD Graphics 530, UHD 620/630 and similar): this release changes how vertex data is read and keeps vertex and index buffers resident, aimed at missing text, menus and scenery. **Not confirmed on real Intel hardware yet**
-- **Vulkan 1.1 and 1.2 drivers** now start through a compatibility profile. It has not been tried on real PC hardware; Vulkan 1.3 remains recommended
-- **Shader cache**: the cache of earlier versions is not reused, so early sessions may stutter while it is rebuilt
+- **Intel HD and UHD graphics on Windows** (Gen9 and Gen9.5, such as HD Graphics 530 and UHD 620/630): changes aimed at missing text, menus and scenery, reported in [#2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2), [#9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9), [SOS-T4JUYZ](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9#issuecomment-7659282088) and SOS-CAKPCQ. **Not confirmed on real Intel hardware yet**
+- **Vulkan 1.1 and 1.2 drivers** now start through a compatibility mode. It has not been tried on real PC hardware; Vulkan 1.3 remains recommended
+- **Automatic aspect ratio (Match Display)**: picks the listed screen shape closest to your monitor or phone screen
+- **Shader cache**: the cache from earlier versions is not reused, so your first sessions may stutter while it is rebuilt
 
 ## Performance and stability
 
-- **VSync switched during play** now keeps the game's frame pacing in step with the display
+- **Changing VSync during play** now keeps the frame pacing in step with your display (related to the tearing report SOS-LFGPUV)
 - **Windows updates** check free disk space first, and an update interrupted by a crash or power loss is undone the next time the launcher starts
-- **Gamescope (Steam Deck Gaming Mode)**: the game window no longer waits for a focus report that Gamescope may never send
+- **Steam Deck Gaming Mode**: the game window no longer waits for a focus signal that may never arrive
 
 ## Gameplay fixes
 
-- **Skip Dialogue and Cutscene Fast Forward**: parts of a cutscene that move characters with physics or scripted walks now play at the original speed, so the following scene is not broken (reported in the Skolopendra fight). **Awaiting player confirmation**
+- **Skip Dialogue and Cutscene Fast Forward** (SOS-SYM9S8): parts of a cutscene where characters are moved by physics or scripted walks now play at normal speed, so the next scene is not broken. This was reported as Kratos being left on the ground before the Skolopendra fight. **Awaiting player confirmation**
 
 ## Launcher and quality of life
 
-- New installations start in **English**; a language saved earlier is kept
-- **System language** follows the system only when you choose it
+- **Language selector**: **Settings > Language** offers English, Português (Brasil) and System language, with a much wider Portuguese translation of the launcher and the port's in-game menus. The game's own text is not changed
+- New installations start in **English**; a language you saved earlier is kept. **System language** follows your system only when you choose it
+- **Loading indicator** (SOS-L2MHVS): now also shown with Skip Intro off. It stays hidden while the intro video plays and keeps moving while the game loads
+- **Online co-op**: Android players can join and host Pit sessions. Crossplay with Windows, Linux and other phones is **untested**
+- Both players need **the same port version**, so both must update to v0.3.0
 
-## Online and diagnostics
+## Bug fixes and diagnostics
 
-- **Android players can join and host** Pit sessions. Crossplay with Windows, Linux and other phones is **untested**
-- Online co-op needs **the same port version on both sides**: both players must update to v0.3.0
-- **Bug Reports** carry startup timing and the latest display lines even when the log is long, and Android sessions can be reported from the phone
+**Bug Reports** now include startup timing and the latest display information even when the log is long, and Android sessions can be reported from the phone.
 
-### Reports and issues
+"Candidate fix" means a change was made for the problem but the player has not confirmed it yet. "Diagnostics improved" is **not** a fix.
 
 | Report or issue | Problem | Changes in v0.3.0 | Status |
 | --- | --- | --- | --- |
-| SOS-SYM9S8 | Skipping dialogue before the Skolopendra left Kratos on the ground | Physics and scripted-walk parts of cutscenes keep the original speed | Candidate fix, awaiting player confirmation |
-| SOS-CAKPCQ | Intel Gen9: only accented letters visible | Buffers stay resident on legacy Intel drivers | Candidate fix, awaiting player confirmation |
-| SOS-T4JUYZ, [#9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) | Intel Gen9: text and scenery disappear | Fixed vertex input and the buffer change above | Candidate fix, awaiting player confirmation |
-| [#2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) | Intel UHD 630: graphics problems | Same changes as #9 | Candidate fix, awaiting player confirmation |
+| SOS-SYM9S8 | Skipping dialogue before the Skolopendra left Kratos on the ground | Physics and scripted-walk parts of cutscenes keep their normal speed | Candidate fix, awaiting player confirmation |
+| SOS-CAKPCQ | Intel Gen9: only accented letters visible | Changed how graphics data is kept on older Intel drivers | Candidate fix, awaiting player confirmation |
+| [SOS-T4JUYZ](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9#issuecomment-7659282088), [#9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) | Intel Gen9: text and scenery disappear | Changed how graphics data is read and kept on older Intel drivers | Candidate fix, awaiting player confirmation |
+| [#2](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/2) | Intel UHD 630: missing text and scenery | Same changes as [#9](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/9) | Candidate fix, awaiting player confirmation |
 | SOS-LFGPUV | Screen tearing at 720p | A VSync pacing defect was fixed; it may not be what the player saw | Awaiting player confirmation |
-| SOS-L2MHVS | Black screen at startup | Loading indicator and startup timing in reports. The cause of the slow load is not proven | Diagnostics improved |
+| SOS-L2MHVS | Black screen at startup | Loading indicator and startup timing in reports. The cause of the slow load is not known | Diagnostics improved |
 | [#13](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/13) | Black or wrong map; R1/R2 and L1/L2 swapped on a generic USB controller | None | Under investigation, awaiting a log |
 | [#10](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/10) | Steam Deck: external controllers | None specific | Awaiting information |
 | [#4](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/4) | First stage ultrawide rendering | None | Not fixed |
@@ -84,7 +79,16 @@ Both `CUSA57767` USA **1.00** and **1.01** are supported. Windows and Linux need
 - **Shapes other than 16:9** are experimental; some 2D scenes show the edges of the original backgrounds
 - **DLSS/DLAA** ([#3](https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/3)) is not implemented
 
-## Installation and update notes
+## Validation
+
+- **149/149** test groups passed
+- **Windows x64** package validated
+- **Linux x86_64** AppImage validated
+- **Android ARM64** release APK signed and validated
+
+Automated checks do not replace playing: gameplay, controller, audio and interface behaviour are tested by hand
+
+## Installation and downloads
 
 - **Windows from v0.2.0**: update with the built-in updater or extract the ZIP over the installation
 - **Windows from v0.1.x**: the old updater cannot install this release; extract the ZIP over the installation

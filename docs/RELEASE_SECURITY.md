@@ -19,16 +19,17 @@ keeps after packaging: the ZIP is made from exactly that folder, and `tools\pack
 scan it as published. The debug symbols are in `dist\SonsOfSpartaPC-v<version>-windows-x64-symbols\`, outside the folder
 and the ZIP, and are not part of the scan.
 
-`tools\package-release.ps1` writes the SHA-256 of the four files into `dist\release-notes-v<version>.md`,
-`dist\virustotal-v<version>.json` and `dist\virustotal-v<version>.txt`, and a full run writes every VirusTotal entry as
-PENDING: the notes then say so and must not be published. After the scans:
+`tools\package-release.ps1` writes the SHA-256 of the packages and programs into `dist\release-notes-v<version>.md`.
+The notes, `dist\virustotal-v<version>.json` and `dist\virustotal-v<version>.txt` carry a scan link only for the files
+the template `packaging\release-notes.md` asks one for: the Windows ZIP and the AppImage. A full run writes those as
+PENDING, and such notes must not be published. Keep the scans of the two programs with the release report below. After
+the scans:
 
 1. In `dist\virustotal-v<version>.json`, replace each PENDING with the URL of that file's scan,
    `https://www.virustotal.com/gui/file/<sha256>` (optionally ending in `?nocache=1`).
 2. Run `tools\package-release.ps1 -NotesOnly`. It builds, tests and packages nothing and never moves or deletes an
    artifact. It checks the package checksums and that the staged folder still matches the ZIP, keeps only URLs that name
-   the exact SHA-256 of their file, and rewrites the notes and both manifests. Only when all four URLs are valid do the
-   notes say the exact final files were checked with VirusTotal, and link each scan.
+   the exact SHA-256 of their file, and rewrites the notes and both manifests.
 
 The DLLs in the ZIP are third-party files copied unchanged; scan them separately only if an engine names one.
 

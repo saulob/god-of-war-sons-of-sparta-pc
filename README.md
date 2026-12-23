@@ -359,8 +359,8 @@ automatically. Requirements and details are in [docs/LINUX.md](docs/LINUX.md).
 ### Windows SmartScreen
 
 Windows may warn the first time you run the program, because the release is not digitally signed. If you downloaded it
-from this repository's releases page, choose **More info**, then **Run anyway**. The SHA-256 and VirusTotal link of every
-release file are in its release notes.
+from this repository's releases page, choose **More info**, then **Run anyway**. The release notes give the SHA-256 of
+each release file and the VirusTotal links of the Windows ZIP and the AppImage.
 
 ### Saves and settings
 
@@ -483,8 +483,8 @@ results on both platforms and runs every selected check again (compiled test pro
 and `SOS_TEST_CACHE_MODE=off` turns the cache off.
 
 `tools\package-release.ps1` builds the Linux AppImage in the Ubuntu 20.04 WSL2 distribution `UbuntuBuild` (`-WslDistro <name>` picks another,
-see [docs/LINUX.md](docs/LINUX.md)), fails if either platform fails, and writes every VirusTotal entry as PENDING. After the
-four files have been scanned and their URLs recorded, `tools\package-release.ps1 -NotesOnly` regenerates the notes without
+see [docs/LINUX.md](docs/LINUX.md)), fails if either platform fails, and writes each VirusTotal entry as PENDING. After the
+files have been scanned and the URLs recorded, `tools\package-release.ps1 -NotesOnly` regenerates the notes without
 building or touching any package (see [docs/RELEASE_SECURITY.md](docs/RELEASE_SECURITY.md)). Nothing uploads, tags or
 publishes anything. The release version is the project `VERSION` in `CMakeLists.txt`.
 

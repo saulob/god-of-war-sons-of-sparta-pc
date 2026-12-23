@@ -203,20 +203,26 @@ try {
     Check ($released -ne '' -and $composed -notmatch '(?i)first release|first PC release|\bofficial\b') 'it reads neither as the first release nor as an official one'
     Check ($body -match '\*\*No game files are included\.\*\*' -and $body -match 'CUSA57767` USA \*\*1\.00\*\*' -and $body -match 'CUSA57767` USA \*\*1\.01\*\*') 'the no-game-files notice names both supported builds'
     $sections = @([regex]::Matches($composed, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
-    Check (($sections -join '|') -eq 'Android debut|New features|Graphics and compatibility|Performance and stability|Gameplay fixes|Launcher and quality of life|Online and diagnostics|Supported platforms|Known limitations|Installation and update notes|Downloads|SHA-256|VirusTotal|Validation|Credits') "the sections are in order ($($sections -join ', '))"
+    Check (($sections -join '|') -eq 'Android debut|Graphics and compatibility|Performance and stability|Gameplay fixes|Launcher and quality of life|Bug fixes and diagnostics|Supported platforms|Known limitations|Validation|Installation and downloads|VirusTotal|Credits') "the sections are in order ($($sections -join ', '))"
     Check ($template.Contains('@RECOMPLAUNCHER_UPGRADE@')) 'the notes take the manual upgrade warning from the release run'
 
     $android = Get-Section 'Android debut'
     Check ($android -match 'preview' -and $android -match 'one phone only' -and $android -match '4 KiB' -and $android -match 'Uninstalling the app deletes them') 'Android is a preview tried on one phone, with its page size and save warnings'
-    Check ((Get-Section 'New features') -notmatch '(?i)leaderboard|troph|remote play|recomplauncher') 'features of the previous release are not announced as new'
+    $highlights = $composed.Substring(0, [Math]::Max(0, $composed.IndexOf('## Supported platforms')))
+    Check ($highlights -match '## Android debut' -and $highlights -notmatch '(?i)leaderboard|troph|remote play|recomplauncher') 'features of the previous release are not announced as new'
     $graphics = Get-Section 'Graphics and compatibility'
     Check ($graphics -match 'Not confirmed on real Intel hardware yet' -and $graphics -notmatch '(?i)\bfixed\b') 'the Intel Gen9 changes are described without claiming a fix'
-    $reports = Get-Section 'Online and diagnostics'
+    $reports = Get-Section 'Bug fixes and diagnostics'
     function Get-ReportRow([string]$Id) { return [regex]::Match($reports, '(?m)^\| [^|]*' + [regex]::Escape($Id) + '[^|]*\|.*$').Value }
-    Check ($reports -notmatch 'https://[^)]*SOS-') 'Bug Report IDs have no public URL'
+    $issues = 'https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/'
+    $reportLinks = @([regex]::Matches($composed, '\[SOS-[A-Z0-9]+\]\(([^)]+)\)') | ForEach-Object { $_.Groups[1].Value })
+    Check ($reportLinks.Count -gt 0 -and @($reportLinks | Where-Object { $_ -notmatch ('^' + [regex]::Escape($issues) + '\d+#issuecomment-\d+$') }).Count -eq 0 -and $composed -notmatch '(?i)workers\.dev|/admin\b|[?&](token|key)=') 'a linked Bug Report points at a public issue comment and no private address is given'
+    Check (@('SOS-SYM9S8', 'SOS-CAKPCQ', 'SOS-T4JUYZ', 'SOS-LFGPUV', 'SOS-L2MHVS', 'SOS-8RNBA6', 'SOS-76NZYH' | Where-Object { -not $composed.Contains($_) }).Count -eq 0) 'the Bug Report IDs are kept'
+    $issueLinks = @([regex]::Matches($composed, '\[#(\d+)\]\(([^)]+)\)'))
+    Check (@($issueLinks | Where-Object { $_.Groups[2].Value -ne "$issues$($_.Groups[1].Value)" }).Count -eq 0 -and @('2', '3', '4', '9', '10', '13' | Where-Object { @($issueLinks | ForEach-Object { $_.Groups[1].Value }) -notcontains $_ }).Count -eq 0) 'every issue link matches its number and the issues of this version are linked'
     Check (@('SOS-SYM9S8', 'SOS-CAKPCQ', 'SOS-T4JUYZ', 'issues/2)' | Where-Object { (Get-ReportRow $_) -notmatch 'awaiting player confirmation' }).Count -eq 0) 'the candidate fixes await player confirmation'
-    Check ((Get-ReportRow 'SOS-L2MHVS') -match 'not proven' -and (Get-ReportRow 'issues/4)') -match 'Not fixed' -and (Get-ReportRow 'issues/13)') -match 'Under investigation' -and (Get-ReportRow 'issues/10)') -match 'Awaiting information') 'what has no fix says so'
-    Check ($reports -match 'Crossplay with Windows, Linux and other phones is \*\*untested\*\*' -and $reports -match 'same port version') 'it states the crossplay gap and the version requirement'
+    Check ((Get-ReportRow 'SOS-L2MHVS') -match 'cause of the slow load is not known.*Diagnostics improved' -and (Get-ReportRow 'issues/4)') -match 'Not fixed' -and (Get-ReportRow 'issues/13)') -match 'Under investigation' -and (Get-ReportRow 'issues/10)') -match 'Awaiting information') 'what has no fix says so'
+    Check ($highlights -match 'Crossplay with Windows, Linux and other phones is \*\*untested\*\*' -and $highlights -match 'same port version') 'it states the crossplay gap and the version requirement'
     $limitations = Get-Section 'Known limitations'
     Check ($limitations -match 'one tested phone' -and $limitations -match 'two instances on one Windows PC and the 1\.01 build' -and $limitations -match 'issues/3\)' -and $limitations -match 'need confirmation on real hardware') 'the limitations keep Android, online, Intel and DLSS'
 
@@ -226,23 +232,21 @@ try {
     if ($pending) {
         Check ($validation -match 'Do not publish these notes while this line says PENDING' -and $validation -notmatch '\bPASS=\d|\bFAIL=\d|\d+ groups\b|passed in the full run|zero compiler warnings' -and ([regex]::Matches($validation, ': PENDING\s*$', 'Multiline')).Count -ge 5) 'the validation is pending and states no result of a run that has not happened'
     } else {
-        Check ($validation -match "\b$groups groups\b" -and $validation -match 'PASS=\d+' -and $validation -match 'FAIL=0' -and $validation -match 'GLIBC 2\.\d+' -and $validation -match 'GLIBCXX 3\.4\.\d+' -and $validation -match 'CXXABI 1\.3\.\d+' -and $validation -match 'zero compiler warnings' -and $validation -match 'zero build errors') "the recorded validation names the $groups release gate groups, the Linux gate, the symbol versions, warnings and errors"
+        Check ($validation.Contains("**$groups/$groups** test groups passed") -and $validation -match 'Windows x64\*\* package validated' -and $validation -match 'Linux x86_64\*\* AppImage validated' -and $validation -match 'Android ARM64\*\* release APK signed and validated' -and $validation -notmatch 'PENDING' -and $validation -match 'tested by hand') "the recorded validation names the $groups release gate groups and the three packages, and leaves play to hand testing"
     }
     $scan = Get-Section 'VirusTotal'
-    Check ($scan.Contains('@VIRUSTOTAL_STATUS@') -and $template -notmatch '(?i)checked with VirusTotal|VirusTotal:\s*PENDING|\|\s*PENDING\s*\|') 'the scan status comes from the release run, never from the template'
-    foreach ($row in @(@('@WINDOWS_ASSET@', 'WINDOWS_SHA256', 'WINDOWS'), @('@LINUX_ASSET@', 'LINUX_SHA256', 'LINUX'), @('@ANDROID_ASSET@', 'ANDROID_SHA256', 'ANDROID'), @('sons_of_sparta.exe', 'WINDOWS_EXE_SHA256', 'WINDOWS_EXE'), @('trg-updater.exe', 'UPDATER_EXE_SHA256', 'UPDATER_EXE'))) {
-        Check ($scan.Contains("| ``$($row[0])`` | ``@$($row[1])@`` | @$($row[2])_VIRUSTOTAL@ |")) "the VirusTotal table pairs $($row[0]) with its hash and scan"
-    }
-    $sha = Get-Section 'SHA-256'
-    Check (@('@WINDOWS_ASSET@', '@LINUX_ASSET@', '@ANDROID_ASSET@', 'sons_of_sparta.exe', 'trg-updater.exe' | Where-Object { -not $sha.Contains("| ``$_`` |") }).Count -eq 0 -and $sha.Contains('<sha256> <file name>')) 'the SHA-256 table has the five files and explains the .sha256 format'
-    $downloads = Get-Section 'Downloads'
+    Check ($scan.Trim() -ceq "- Windows ZIP: @WINDOWS_VIRUSTOTAL@`n- Linux AppImage: @LINUX_VIRUSTOTAL@") 'the VirusTotal section is the Windows ZIP and Linux AppImage scans and nothing else'
+    Check ([regex]::Matches($composed, '@[A-Z_]*VIRUSTOTAL[A-Z_]*@').Count -eq 2 -and $composed -notmatch '(?i)virustotal\.com|checked with VirusTotal|PENDING') 'no other scan is asked for and the scan URLs come from the release run, never from the sources'
+    $sha = [regex]::Match($composed, '(?ms)^### SHA-256\r?\n(.*?)(?=^## |\z)').Groups[1].Value
+    Check (@(@(@('@WINDOWS_ASSET@', 'WINDOWS'), @('@LINUX_ASSET@', 'LINUX'), @('@ANDROID_ASSET@', 'ANDROID'), @('sons_of_sparta.exe', 'WINDOWS_EXE'), @('trg-updater.exe', 'UPDATER_EXE')) | Where-Object { -not $sha.Contains("| ``$($_[0])`` | ``@$($_[1])_SHA256@`` |") }).Count -eq 0 -and $sha.Contains('<sha256> <file name>')) 'the SHA-256 table pairs the five files with their hashes and explains the .sha256 format'
+    $downloads = Get-Section 'Installation and downloads'
     $base = 'https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v@VERSION@/'
     Check (@('@WINDOWS_ASSET@', '@LINUX_ASSET@', '@ANDROID_ASSET@' | Where-Object { -not ($downloads.Contains("($base$_)") -and $downloads.Contains("($base$_.sha256)")) }).Count -eq 0 -and $downloads.Contains('**sons_of_sparta.exe**')) 'the downloads point at this repository and version'
     Check ($composed -notmatch '(?i)\b\d+\s+(malicious|suspicious|detections?|engines?)\b|no detections|virus.free|malware.free|100% safe|guaranteed|\bclean\b') 'it gives no detection count and no safety claim'
     Check ($composed -notmatch '(?i)dragon|DragonsCrown') 'nothing in it names another port'
     $retired = '(?i)each PC runs its own game|no picture or sound is streamed|host-authoritative|state synchroni[sz]ation'
     Check ($composed -notmatch $retired -and $composed -notmatch '(?i)campaign[^.\r\n]*(local|online) co-?op(?! only)') 'the notes do not describe the retired online play and announce no co-op in the campaign'
-    foreach ($name in 'RELEASE_NOTES', 'VERSION', 'RECOMPLAUNCHER_UPGRADE', 'WINDOWS_ASSET', 'WINDOWS_SHA256', 'WINDOWS_EXE_SHA256', 'UPDATER_EXE_SHA256', 'LINUX_ASSET', 'LINUX_SHA256', 'ANDROID_ASSET', 'ANDROID_SHA256', 'VIRUSTOTAL_STATUS', 'WINDOWS_VIRUSTOTAL', 'WINDOWS_EXE_VIRUSTOTAL', 'UPDATER_EXE_VIRUSTOTAL', 'LINUX_VIRUSTOTAL', 'ANDROID_VIRUSTOTAL') {
+    foreach ($name in 'RELEASE_NOTES', 'VERSION', 'RECOMPLAUNCHER_UPGRADE', 'WINDOWS_ASSET', 'WINDOWS_SHA256', 'WINDOWS_EXE_SHA256', 'UPDATER_EXE_SHA256', 'LINUX_ASSET', 'LINUX_SHA256', 'ANDROID_ASSET', 'ANDROID_SHA256', 'WINDOWS_VIRUSTOTAL', 'LINUX_VIRUSTOTAL') {
         Check ($template.Contains("@$name@")) "it takes @$name@ from the release run"
     }
     $upgradeDoc = Join-Path $root "docs\release-$released.md"
@@ -349,6 +353,30 @@ try {
     Add-Content -LiteralPath (Join-Path $dist "$stem\trg-updater.exe") -Value 'changed after the ZIP'
     $run = Invoke-Release $project 0 0 @('-NotesOnly')
     Check ($run.Code -ne 0 -and $run.Output -match 'no longer matches' -and (Test-Path -LiteralPath (Join-Path $dist $zip)) -and (Get-Content -LiteralPath (Join-Path $dist "release-notes-v$version.md") -Raw) -eq $notesBefore) 'a stage that no longer matches the ZIP fails -NotesOnly without moving or rewriting anything'
+
+    Write-Step 'The published notes and manifests carry only the scans the real template asks for'
+    $project = New-Project 'published'
+    $dist = Join-Path $project 'dist'
+    New-Item -ItemType Directory -Force -Path $dist, (Join-Path $project 'docs') | Out-Null
+    Copy-Item -LiteralPath (Join-Path $root 'packaging\release-notes.md') -Destination (Join-Path $project 'packaging\release-notes.md') -Force
+    Set-Content -LiteralPath (Join-Path $project "docs\RELEASE_NOTES_v$version.md") -Value 'Body'
+    foreach ($asset in $apk, $appImage) {
+        Set-Content -LiteralPath (Join-Path $dist $asset) -Value $asset
+        Set-Content -LiteralPath (Join-Path $dist "$asset.sha256") -Value "$((Get-FileHash -LiteralPath (Join-Path $dist $asset) -Algorithm SHA256).Hash.ToLowerInvariant())  $asset"
+    }
+    $run = Invoke-Release $project 0 0 @('-SkipLinux')
+    $scans = @(Get-Scans)
+    $published = @("dist\$zip", "dist\$appImage")
+    Check ($run.Code -eq 0 -and (@($scans.path) -join '|') -eq ($published -join '|') -and @($scans | Where-Object { $_.virustotal -ne 'PENDING' }).Count -eq 0) "a full run lists the ZIP and the AppImage, both PENDING ($($run.Output.Trim().Split("`n")[-1]))"
+    foreach ($scan in $scans) { $scan.virustotal = "https://www.virustotal.com/gui/file/$($scan.sha256)?nocache=1" }
+    [IO.File]::WriteAllText((Join-Path $dist "virustotal-v$version.json"), (ConvertTo-Json -InputObject $scans -Depth 3))
+    $run = Invoke-Release $project 0 0 @('-NotesOnly')
+    $notes = Get-Content -LiteralPath (Join-Path $dist "release-notes-v$version.md") -Raw
+    $recordedScans = @(Get-Scans)
+    $links = @([regex]::Matches($notes, 'https://www\.virustotal\.com/[^)\s]+') | ForEach-Object { $_.Value })
+    Check ($run.Code -eq 0 -and $links.Count -eq 2 -and ($links -join '|') -eq (@($scans.virustotal) -join '|') -and $notes -notmatch 'PENDING') 'the notes link exactly the two scans and hold no PENDING'
+    $text = @(Get-Content -LiteralPath (Join-Path $dist "virustotal-v$version.txt"))
+    Check ($recordedScans.Count -eq 2 -and $text.Count -eq 2 -and @($recordedScans | Where-Object { $_.virustotal -eq 'PENDING' }).Count -eq 0 -and ($text -join "`n") -notmatch 'PENDING|\.exe|\.apk') 'the JSON and TXT hold the two scans and nothing else'
 
     Write-Step 'A staged program that is missing is a failure and leaves dist empty'
     $project = New-Project 'no-programs'
