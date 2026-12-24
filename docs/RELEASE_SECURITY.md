@@ -21,7 +21,7 @@ and the ZIP, and are not part of the scan.
 
 `tools\package-release.ps1` writes the SHA-256 of the packages and programs into `dist\release-notes-v<version>.md`.
 The notes, `dist\virustotal-v<version>.json` and `dist\virustotal-v<version>.txt` carry a scan link only for the files
-the template `packaging\release-notes.md` asks one for: the Windows ZIP and the AppImage. A full run writes those as
+the template `packaging\release-notes.md` asks one for: the Windows ZIP, the AppImage and the Android APK. A full run writes those as
 PENDING, and such notes must not be published. Keep the scans of the two programs with the release report below. After
 the scans:
 

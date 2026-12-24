@@ -44,6 +44,7 @@ The `.sha256` files attached to the release contain the ZIP, AppImage and APK ha
 
 - Windows ZIP: @WINDOWS_VIRUSTOTAL@
 - Linux AppImage: @LINUX_VIRUSTOTAL@
+- Android APK: @ANDROID_VIRUSTOTAL@
 
 ## Credits
 

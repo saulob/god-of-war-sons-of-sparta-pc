@@ -235,8 +235,8 @@ try {
         Check ($validation.Contains("**$groups/$groups** test groups passed") -and $validation -match 'Windows x64\*\* package validated' -and $validation -match 'Linux x86_64\*\* AppImage validated' -and $validation -match 'Android ARM64\*\* release APK signed and validated' -and $validation -notmatch 'PENDING' -and $validation -match 'tested by hand') "the recorded validation names the $groups release gate groups and the three packages, and leaves play to hand testing"
     }
     $scan = Get-Section 'VirusTotal'
-    Check ($scan.Trim() -ceq "- Windows ZIP: @WINDOWS_VIRUSTOTAL@`n- Linux AppImage: @LINUX_VIRUSTOTAL@") 'the VirusTotal section is the Windows ZIP and Linux AppImage scans and nothing else'
-    Check ([regex]::Matches($composed, '@[A-Z_]*VIRUSTOTAL[A-Z_]*@').Count -eq 2 -and $composed -notmatch '(?i)virustotal\.com|checked with VirusTotal' -and $validation -and $composed.Replace($validation, '') -notmatch 'PENDING') 'no other scan is asked for and the scan URLs come from the release run, never from the sources'
+    Check ($scan.Trim() -ceq "- Windows ZIP: @WINDOWS_VIRUSTOTAL@`n- Linux AppImage: @LINUX_VIRUSTOTAL@`n- Android APK: @ANDROID_VIRUSTOTAL@") 'the VirusTotal section is the Windows ZIP, Linux AppImage and Android APK scans and nothing else'
+    Check ([regex]::Matches($composed, '@[A-Z_]*VIRUSTOTAL[A-Z_]*@').Count -eq 3 -and $composed -notmatch '(?i)virustotal\.com|checked with VirusTotal' -and $validation -and $composed.Replace($validation, '') -notmatch 'PENDING') 'no other scan is asked for and the scan URLs come from the release run, never from the sources'
     $sha = [regex]::Match($composed, '(?ms)^### SHA-256\r?\n(.*?)(?=^## |\z)').Groups[1].Value
     Check (@(@(@('@WINDOWS_ASSET@', 'WINDOWS'), @('@LINUX_ASSET@', 'LINUX'), @('@ANDROID_ASSET@', 'ANDROID'), @('sons_of_sparta.exe', 'WINDOWS_EXE'), @('trg-updater.exe', 'UPDATER_EXE')) | Where-Object { -not $sha.Contains("| ``$($_[0])`` | ``@$($_[1])_SHA256@`` |") }).Count -eq 0 -and $sha.Contains('<sha256> <file name>')) 'the SHA-256 table pairs the five files with their hashes and explains the .sha256 format'
     $downloads = Get-Section 'Installation and downloads'
@@ -366,17 +366,17 @@ try {
     }
     $run = Invoke-Release $project 0 0 @('-SkipLinux')
     $scans = @(Get-Scans)
-    $published = @("dist\$zip", "dist\$appImage")
-    Check ($run.Code -eq 0 -and (@($scans.path) -join '|') -eq ($published -join '|') -and @($scans | Where-Object { $_.virustotal -ne 'PENDING' }).Count -eq 0) "a full run lists the ZIP and the AppImage, both PENDING ($($run.Output.Trim().Split("`n")[-1]))"
+    $published = @("dist\$zip", "dist\$appImage", "dist\$apk")
+    Check ($run.Code -eq 0 -and (@($scans.path) -join '|') -eq ($published -join '|') -and @($scans | Where-Object { $_.virustotal -ne 'PENDING' }).Count -eq 0) "a full run lists the ZIP, the AppImage and the APK, all PENDING ($($run.Output.Trim().Split("`n")[-1]))"
     foreach ($scan in $scans) { $scan.virustotal = "https://www.virustotal.com/gui/file/$($scan.sha256)?nocache=1" }
     [IO.File]::WriteAllText((Join-Path $dist "virustotal-v$version.json"), (ConvertTo-Json -InputObject $scans -Depth 3))
     $run = Invoke-Release $project 0 0 @('-NotesOnly')
     $notes = Get-Content -LiteralPath (Join-Path $dist "release-notes-v$version.md") -Raw
     $recordedScans = @(Get-Scans)
     $links = @([regex]::Matches($notes, 'https://www\.virustotal\.com/[^)\s]+') | ForEach-Object { $_.Value })
-    Check ($run.Code -eq 0 -and $links.Count -eq 2 -and ($links -join '|') -eq (@($scans.virustotal) -join '|') -and $notes -notmatch 'PENDING') 'the notes link exactly the two scans and hold no PENDING'
+    Check ($run.Code -eq 0 -and $links.Count -eq 3 -and ($links -join '|') -eq (@($scans.virustotal) -join '|') -and $notes -notmatch 'PENDING') 'the notes link exactly the three scans and hold no PENDING'
     $text = @(Get-Content -LiteralPath (Join-Path $dist "virustotal-v$version.txt"))
-    Check ($recordedScans.Count -eq 2 -and $text.Count -eq 2 -and @($recordedScans | Where-Object { $_.virustotal -eq 'PENDING' }).Count -eq 0 -and ($text -join "`n") -notmatch 'PENDING|\.exe|\.apk') 'the JSON and TXT hold the two scans and nothing else'
+    Check ($recordedScans.Count -eq 3 -and $text.Count -eq 3 -and @($recordedScans | Where-Object { $_.virustotal -eq 'PENDING' }).Count -eq 0 -and ($text -join "`n") -notmatch 'PENDING|\.exe') 'the JSON and TXT hold the three scans and nothing else'
 
     Write-Step 'A staged program that is missing is a failure and leaves dist empty'
     $project = New-Project 'no-programs'

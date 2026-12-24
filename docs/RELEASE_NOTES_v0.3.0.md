@@ -96,10 +96,14 @@ Both `CUSA57767` USA **1.00** and **1.01** are supported. Windows and Linux need
 
 ## Validation
 
-Final validation of commit `c70e9633` (run `run_882`):
+Full validation run `run_882`, on commit `c70e9633`:
 
 - **151/151** test groups passed
 - **112/112** interoperability cases passed between Windows, Linux and Android
+
+Release packages, built from commit `bda9e526`:
+
+- After the full run, only names and descriptions in interface text and documentation changed. The affected test groups were run again and passed; the full run was not repeated
 - **Windows x64** package validated
 - **Linux x86_64** AppImage validated
 - **Android ARM64** release APK signed and validated
