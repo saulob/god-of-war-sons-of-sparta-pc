@@ -928,6 +928,11 @@ JNIEXPORT jstring JNICALL Java_io_github_sonsofspartapc_NativeBridge_nativeLaunc
     return sos_launcher_android_take_link(link.data(), link.size()) ? Java(env, link.data()) : nullptr;
 }
 
+JNIEXPORT jstring JNICALL Java_io_github_sonsofspartapc_NativeBridge_nativeLauncherTakeCopy(JNIEnv* env, jclass) {
+    std::vector<char> text(SOS_LAUNCHER_ANDROID_TEXT_MAX + 1);
+    return sos_launcher_android_take_copy(text.data(), text.size()) ? Java(env, text.data()) : nullptr;
+}
+
 JNIEXPORT jstring JNICALL Java_io_github_sonsofspartapc_NativeBridge_nativeLauncherTakeDriverCommand(JNIEnv* env, jclass) {
     std::vector<char> command(SOS_LAUNCHER_ANDROID_TEXT_MAX + 1);
     return sos_launcher_android_take_driver_command(command.data(), command.size()) ? Java(env, command.data()) : nullptr;

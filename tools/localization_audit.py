@@ -16,7 +16,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 CPP_SOURCES = [
     'launcher/*.cpp', 'launcher/*.h', 'launcher/trophies/*.cpp', 'launcher/trophies/*.h',
     'gpu/shim/dcp_overlay_generic.cpp', 'gpu/shim/dcp_trophy_overlay.cpp', 'gpu/shim/dcp_options_menu.h',
-    'src/trophies/*.h', 'src/trophies/*.cpp',
+    'src/trophies/*.h', 'src/trophies/*.cpp', 'src/runtime_online.cpp', 'src/online/*.cpp', 'src/online/*.h',
     # The parts of trg-launcher this launcher draws; its shader pack and Xbox 360 pages are not used.
     'third_party/trg-launcher/src/launcher.cpp', 'third_party/trg-launcher/src/platform.cpp',
     'third_party/trg-launcher/src/download.cpp',
@@ -30,10 +30,12 @@ ALLOWLIST = 'tools/localization_allowlist.txt'
 
 LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 SEQUENCE = re.compile(r'(?:(?:u8)?"(?:[^"\\\n]|\\.)*"\s*)+')
+# Online sources build sentences around a value, translated whole where they are drawn.
+COMPOSED_SOURCES = ('src/online/', 'src/runtime_online.cpp')
 # Calls whose text arguments are drawn translated: Tr, the trg::Ui rows and cards (trg-launcher translates them), and any
 # helper that takes the Ui first, as WarningText(ui, "...") does.
 UI_CALL = re.compile(
-    r'(?:\b(?:sos::)?(?:Tr|T|Translate)\s*\(|\bui(?:\.|->)(?:Heading|Paragraph|Help|ButtonRow|ConfirmRow|FolderRow|KeyBindRow|Row|'
+    r'(?:\b(?:sos::)?(?:Tr|T|Translate|Notice)\s*\(|\bui(?:\.|->)(?:Heading|Paragraph|Help|ButtonRow|ConfirmRow|FolderRow|KeyBindRow|Row|'
     r'RowEmphasized|RowLeft|Info|Choice|Combo|Toggle|SliderInt|SliderFloat|InputText|StatusCard|Section|SetStatus|'
     r'AccentButton|ActionButton|Link|SponsorCard|Centered)\s*\(|\b[A-Z]\w*\s*\(\s*\*?ui\s*,)')
 # ImGui widgets given English directly, without Tr.
@@ -326,7 +328,7 @@ def corpus_text():
     parts = []
     patterns = ['launcher/**/*.cpp', 'launcher/**/*.h', 'gpu/shim/*.cpp', 'gpu/shim/*.h', 'src/*.c', 'src/*.cpp',
                 'third_party/trg-launcher/src/*.cpp',
-                'src/*.h', 'src/trophies/*.h', 'src/trophies/*.cpp', 'android/native/*.c', 'android/native/*.cpp', 'android/native/*.h', JAVA_DIR + '/*.java']
+                'src/*.h', 'src/online/*.h', 'src/online/*.cpp', 'src/trophies/*.h', 'src/trophies/*.cpp', 'android/native/*.c', 'android/native/*.cpp', 'android/native/*.h', JAVA_DIR + '/*.java']
     for pattern in patterns:
         for path in glob.glob(os.path.join(ROOT, pattern), recursive=True):
             norm = path.replace('\\', '/')
@@ -352,7 +354,8 @@ def audit():
 
     translated, raw = cpp_findings()
     for english, where in sorted(translated.items()):
-        if english not in rows and english not in allowed:
+        composed = where.startswith(COMPOSED_SOURCES) and any(english in row for row in rows)
+        if english not in rows and english not in allowed and not composed:
             problem('launcher/overlay text without a Portuguese row', english, where)
     for english, where in sorted(raw.items()):
         if english not in allowed:
@@ -408,6 +411,8 @@ MUTATIONS = [
     ('Android row nothing uses', JAVA_TABLE, 'm.put("Run anyway",',
      'm.put("A sentence no screen shows", "Uma frase");\n        m.put("Run anyway",', 'Android row no source uses'),
     ('launcher row removed', CPP_TABLE, 'Detecting graphics cards...\tDetectando placas de vídeo...\n', '',
+     'launcher/overlay text without a Portuguese row'),
+    ('online notice row removed', CPP_TABLE, '%s wants to be your friend.\t%s quer ser seu amigo.\n', '',
      'launcher/overlay text without a Portuguese row'),
     ('overlay text drawn without Tr', OVERLAY, 'ImGui::TextUnformatted(sos::Tr(',
      'ImGui::Text("Waiting for the other player");\n    ImGui::TextUnformatted(sos::Tr(',

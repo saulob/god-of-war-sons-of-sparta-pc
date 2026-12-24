@@ -228,6 +228,18 @@ int main(int argc, char** argv) {
 
     CHECK(ConnectionTestNeeded(settings, EffectiveOnlineConfig(settings), false));
     ClearOnlineEnvironment();
+
+    // Android's game process inherits nothing, and the launcher outlives it: PLAY must leave the player's choice changeable.
+    LauncherSettings phone(file);
+    phone.Set(kOnlineEnabledKey, "0");
+    HandOnlineToGame(EffectiveOnlineConfig(phone), false);
+    const char* inherited = std::getenv("SOS_ONLINE");
+    CHECK(!inherited || !*inherited);
+    phone.Set(kOnlineEnabledKey, "1");
+    CHECK(OnlinePlayRequested(phone));
+    HandOnlineToGame(EffectiveOnlineConfig(phone), true);
+    CHECK(std::string(std::getenv("SOS_ONLINE")) == "1");
+    ClearOnlineEnvironment();
     CHECK(OnlinePlayRequested(LauncherSettings(file)));
     settings.Set(kLeaderboardParticipationKey, "0");
     CHECK(PersistOnlineChoices(settings));

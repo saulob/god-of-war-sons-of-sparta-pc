@@ -665,6 +665,8 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         if (storage != null) storageRequest(storage);
         screenOn(copying != null || NativeBridge.nativeLauncherBusy());
         openRequestedLink();
+        String copied = NativeBridge.nativeLauncherTakeCopy();
+        if (copied != null) ExternalLink.copy(this, copied);
         String driver = NativeBridge.nativeLauncherTakeDriverCommand();
         if (driver != null) driverCommand(driver);
     }

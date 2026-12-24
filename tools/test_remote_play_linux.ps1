@@ -31,7 +31,8 @@ $cxx -DSOS_SOURCE_ROOT="\"$repo\"" $repo/tests/stream_tests.cpp $repo/src/online
 $cxx -I $repo/launcher $repo/tests/peer_channel_tests.cpp $repo/src/peer_channel.cpp $repo/src/online/random.cpp \
     $repo/launcher/crypto_openssl.cpp $ssl -o peer_channel_tests || exit 97
 $cxx -DSOS_SOURCE_ROOT="\"$repo\"" $repo/tests/online_tests.cpp $repo/src/online/pit_sync.cpp $repo/src/online/protocol.cpp \
-    $repo/src/online/json.cpp $repo/src/online/identity.cpp $repo/src/online/random.cpp $repo/src/online/sha256.cpp -o online_tests || exit 97
+    $repo/src/online/json.cpp $repo/src/online/identity.cpp $repo/src/online/random.cpp $repo/src/online/sha256.cpp \
+    $repo/src/online/rendezvous.cpp $repo/src/online/net_addr.cpp $repo/src/online/stun.cpp $repo/src/online/udp_transport.cpp -o online_tests || exit 97
 $cxx -c $repo/src/online/websocket_posix.cpp -o websocket_posix.o || exit 97
 timeout 120 "$out/stream_tests"
 timeout 60 "$out/peer_channel_tests"

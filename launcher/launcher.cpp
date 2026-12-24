@@ -655,12 +655,12 @@ private:
         }
         if (play_.starting() && ImGui::GetTime() - play_started_ >= kPlayFeedbackSeconds) {
             if (!SeparateGameProcess(config_, settings_)) {
-                ApplyOnlineEnvironment(EffectiveOnlineConfig(settings_));
+                HandOnlineToGame(EffectiveOnlineConfig(settings_));
                 return Outcome::kPlay;
             }
             SavePlacement(placement_.Flush());
             std::string error;
-            ApplyOnlineEnvironment(EffectiveOnlineConfig(settings_));
+            HandOnlineToGame(EffectiveOnlineConfig(settings_));
             if (StartGameProcess(config_, error)) {
                 skip_finish_save_ = true;
                 game_process_started_ = true;
@@ -2557,7 +2557,7 @@ SosLauncherResult PlayOrExplain(const SosLauncherConfig& config, const LauncherS
     if (config.check_graphics && !config.check_graphics(cause, sizeof(cause), advice, sizeof(advice))) {
         return ExplainInWindow("System", cause, advice);
     }
-    ApplyOnlineEnvironment(EffectiveOnlineConfig(settings));
+    HandOnlineToGame(EffectiveOnlineConfig(settings));
     if (!SeparateGameProcess(config, settings)) {
         return SOS_LAUNCHER_PLAY;
     }

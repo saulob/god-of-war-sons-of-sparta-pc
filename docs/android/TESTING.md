@@ -45,6 +45,7 @@ development focus, `-AndroidTests` the Android groups and `-Full` every group; `
 .\tools\test.ps1 -Filter 'android-fex','native-hooks','skip-dialogue','feature-coverage'
 .\tools\test.ps1 -AndroidTests -Filter native-hooks      # only the hook programs of android-fex, on the device
 .\tools\test.ps1 -AndroidTests -Filter android-fex -Serial SERIAL
+.\tools\test.ps1 -Filter crossplay                         # Windows, Linux and the connected device, host and guest
 .\tools\test.ps1 -Linux -Filter avplayer                 # the Linux suite, started from PowerShell (UbuntuBuild)
 ```
 
@@ -75,6 +76,31 @@ a real Ctrl+C has not been tested.
 
 Only `android-fex` uses a real device; `android-device` and `android-logs` script a simulated `adb`.
 
+## Crossplay
+
+`.\tools\test.ps1 -Filter crossplay` (`tools\test_crossplay.ps1`, sources in `tests\crossplay\`) builds the online side of
+the game process and the launcher's online settings from the production sources for Windows, Linux (WSL `UbuntuBuild`)
+and ARM64, and runs them as simultaneous processes against the lobby server of `server\lobby` on this PC. The device is
+used through `adb shell` in a new folder under `/data/local/tmp`, removed afterwards: no Activity, install or launch. No
+window, audio device or production service is used. It is part of the default run, of `-AndroidTests` and of `-Full`.
+
+| Area | What it proves |
+|---|---|
+| `settings` | On each platform: a clean install is Off, On reaches the game process (on Android with no inherited environment), Off stays Off, and an update keeps the identity and the choices |
+| `session` | The nine host and guest combinations on 1.00 and 1.01: public lobby, friend request, declined and accepted invitation, direct UDP, H.264 picture, sound, buttons, stick and trigger, the on-screen controller and a gamepad on the phone, a Pit run on the Leaderboards of both players, a dropped lobby connection, the end of the run and a second session |
+| `versions` | Players on different game builds are refused |
+| `network` | A relay-only path is refused with its notice, x264 hosting, 3% packet loss, three seconds without a network, a host without Leaderboard participation, a guest that crashes |
+| `crash` | A guest that leaves, a host that crashes |
+| `codec` | `tests\stream_codec_tests.cpp` on the device with MediaCodec and with x264 |
+| `mutation` | Seven Android copies that lost one thing (the saved Online play ignored, the launcher's lock after PLAY, no encoder, no key frame at the start, no accepted invitation, no controls, another protocol build) must fail for that reason |
+
+What it does not prove: the game is not running, so its picture capture, its native Pit hooks and real play are outside
+it, and every machine is on one local network. Android with Android is two independent processes on the same device. A
+Windows peer listens on the loopback address only and reaches the others through a small UDP bridge in the test, so no
+firewall rule is needed. Without a device, WSL or a current ARM64 FFmpeg the affected cases are `BLOCKED` and the group
+is reported as SKIPPED, never as passed. `tools\test_crossplay.ps1 -Only 'android>windows'` runs matching cases only,
+`-NoMutations` leaves the mutated copies out and `-RequireAll` fails when anything was blocked.
+
 ## Manual device checklist
 
 Use a physical arm64 phone with a 4 KiB-page kernel. Collect logs with `tools\android-logs.ps1` (Release or Debug package) or
@@ -104,7 +130,8 @@ Use a physical arm64 phone with a 4 KiB-page kernel. Collect logs with `tools\an
    the hook ran (`hook never ran while On` is a defect). **Recovery tools > Run CPU self-test** must pass
    `code change, other thread` and `cheat detour, other thread`.
 8. Background and return, screen rotation, lock screen, low-memory pressure, exit from the Game menu during a save.
-9. Online: friend request with a desktop player; join a desktop host's Pit as guest; host a Pit session from Android
+9. Online: turn Online play On, press PLAY, leave the game and check that the page still offers the choice; friend
+   request with a desktop player; join a desktop host's Pit as guest; host a Pit session from Android
    for a desktop guest and for another phone (note which encoder the log names: `h264_mediacodec` or `libx264`);
    disconnect and return.
 10. Vulkan: note the profile, missing capabilities and fallbacks the log prints (the realme 10's system driver is

@@ -56,6 +56,14 @@ bool ClearConnectionTest(LauncherSettings& settings);
 
 // The same effective values, in the process environment the game inherits.
 void ApplyOnlineEnvironment(const OnlineConfig& config);
+// Android's launcher process outlives the game and is not its parent: the game reads the saved settings, and a value set
+// here would only lock the next Online page.
+#ifdef __ANDROID__
+inline constexpr bool kGameInheritsEnvironment = false;
+#else
+inline constexpr bool kGameInheritsEnvironment = true;
+#endif
+void HandOnlineToGame(const OnlineConfig& config, bool inherits = kGameInheritsEnvironment);
 void ClearOnlineEnvironment();
 
 }  // namespace sos

@@ -38,7 +38,8 @@ The Android package is a **preview for testers**. It has been run on **one phone
 - **Language selector**: **Settings > Language** offers English, Português (Brasil) and System language, with a much wider Portuguese translation of the launcher and the port's in-game menus. The game's own text is not changed
 - New installations start in **English**; a language you saved earlier is kept. **System language** follows your system only when you choose it
 - **Loading indicator** (SOS-L2MHVS): now also shown with Skip Intro off. It stays hidden while the intro video plays and keeps moving while the game loads
-- **Online co-op**: Android players can join and host Pit sessions. Crossplay with Windows, Linux and other phones is **untested**
+- **Online co-op**: Android players can join and host Pit sessions, also with players on Windows and Linux. The connections pass automated tests between the three platforms, but **no Pit run has been played with a phone yet**
+- **Online fixes on every platform**: the latency shown for the other player is now correct between two computers, a direct connection no longer fails when the other player answers first, and the picture comes back faster after a reconnection
 - Both players need **the same port version**, so both must update to v0.3.0
 
 ## Bug fixes and diagnostics
@@ -81,10 +82,14 @@ Both `CUSA57767` USA **1.00** and **1.01** are supported. Windows and Linux need
 
 ## Validation
 
-- **149/149** test groups passed
-- **Windows x64** package validated
-- **Linux x86_64** AppImage validated
-- **Android ARM64** release APK signed and validated
+Validation: PENDING
+
+Do not publish these notes while this line says PENDING
+
+- Test groups: PENDING
+- **Windows x64** package: PENDING
+- **Linux x86_64** AppImage: PENDING
+- **Android ARM64** release APK: PENDING
 
 Automated checks do not replace playing: gameplay, controller, audio and interface behaviour are tested by hand
 

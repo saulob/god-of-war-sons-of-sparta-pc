@@ -222,7 +222,7 @@ try {
     Check (@($issueLinks | Where-Object { $_.Groups[2].Value -ne "$issues$($_.Groups[1].Value)" }).Count -eq 0 -and @('2', '3', '4', '9', '10', '13' | Where-Object { @($issueLinks | ForEach-Object { $_.Groups[1].Value }) -notcontains $_ }).Count -eq 0) 'every issue link matches its number and the issues of this version are linked'
     Check (@('SOS-SYM9S8', 'SOS-CAKPCQ', 'SOS-T4JUYZ', 'issues/2)' | Where-Object { (Get-ReportRow $_) -notmatch 'awaiting player confirmation' }).Count -eq 0) 'the candidate fixes await player confirmation'
     Check ((Get-ReportRow 'SOS-L2MHVS') -match 'cause of the slow load is not known.*Diagnostics improved' -and (Get-ReportRow 'issues/4)') -match 'Not fixed' -and (Get-ReportRow 'issues/13)') -match 'Under investigation' -and (Get-ReportRow 'issues/10)') -match 'Awaiting information') 'what has no fix says so'
-    Check ($highlights -match 'Crossplay with Windows, Linux and other phones is \*\*untested\*\*' -and $highlights -match 'same port version') 'it states the crossplay gap and the version requirement'
+    Check ($highlights -match 'pass automated tests between the three platforms, but \*\*no Pit run has been played with a phone yet\*\*' -and $highlights -match 'same port version') 'it states the crossplay gap and the version requirement'
     $limitations = Get-Section 'Known limitations'
     Check ($limitations -match 'one tested phone' -and $limitations -match 'two instances on one Windows PC and the 1\.01 build' -and $limitations -match 'issues/3\)' -and $limitations -match 'need confirmation on real hardware') 'the limitations keep Android, online, Intel and DLSS'
 
@@ -236,7 +236,7 @@ try {
     }
     $scan = Get-Section 'VirusTotal'
     Check ($scan.Trim() -ceq "- Windows ZIP: @WINDOWS_VIRUSTOTAL@`n- Linux AppImage: @LINUX_VIRUSTOTAL@") 'the VirusTotal section is the Windows ZIP and Linux AppImage scans and nothing else'
-    Check ([regex]::Matches($composed, '@[A-Z_]*VIRUSTOTAL[A-Z_]*@').Count -eq 2 -and $composed -notmatch '(?i)virustotal\.com|checked with VirusTotal|PENDING') 'no other scan is asked for and the scan URLs come from the release run, never from the sources'
+    Check ([regex]::Matches($composed, '@[A-Z_]*VIRUSTOTAL[A-Z_]*@').Count -eq 2 -and $composed -notmatch '(?i)virustotal\.com|checked with VirusTotal' -and $validation -and $composed.Replace($validation, '') -notmatch 'PENDING') 'no other scan is asked for and the scan URLs come from the release run, never from the sources'
     $sha = [regex]::Match($composed, '(?ms)^### SHA-256\r?\n(.*?)(?=^## |\z)').Groups[1].Value
     Check (@(@(@('@WINDOWS_ASSET@', 'WINDOWS'), @('@LINUX_ASSET@', 'LINUX'), @('@ANDROID_ASSET@', 'ANDROID'), @('sons_of_sparta.exe', 'WINDOWS_EXE'), @('trg-updater.exe', 'UPDATER_EXE')) | Where-Object { -not $sha.Contains("| ``$($_[0])`` | ``@$($_[1])_SHA256@`` |") }).Count -eq 0 -and $sha.Contains('<sha256> <file name>')) 'the SHA-256 table pairs the five files with their hashes and explains the .sha256 format'
     $downloads = Get-Section 'Installation and downloads'

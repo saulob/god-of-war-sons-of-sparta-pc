@@ -199,6 +199,10 @@ void ApplyOnlineEnvironment(const OnlineConfig& config) {
     SetEnv("SOS_STUN", config.stun);
 }
 
+void HandOnlineToGame(const OnlineConfig& config, bool inherits) {
+    if (inherits) ApplyOnlineEnvironment(config);
+}
+
 void ClearOnlineEnvironment() {
     for (const char* name : {"SOS_ONLINE", "SOS_ONLINE_NAME", "SOS_LOBBY", "SOS_UPNP", "SOS_ONLINE_PORT", "SOS_STUN"}) {
         SetEnv(name, "");

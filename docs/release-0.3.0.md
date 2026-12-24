@@ -15,8 +15,9 @@ outside the repository ([docs/android/SIGNING.md](android/SIGNING.md)).
 
 Release builds of 0.3.0 ran the game, with its videos, in sessions of several minutes on one motorola edge 30 (Adreno 642L, Android 14, Turnip, game build 1.00).
 The final package must be tried again before it is published. Still untested on any device: Mali GPUs past the first
-start, the Vulkan 1.1/1.2 compatibility profiles, SD card and USB storage, hosting from a phone (MediaCodec or x264)
-and crossplay with Android.
+start, the Vulkan 1.1/1.2 compatibility profiles, SD card and USB storage, and a Pit run played between a phone and
+another machine. The online runtimes of Windows, Linux and Android pass the headless `crossplay` group on that phone, in
+every host and guest combination; the game is not part of it.
 
 ## Vulkan compatibility on PC
 
@@ -39,6 +40,10 @@ carry their own name and owner mark, and only those are cleaned up.
 
 The Android client uses the existing lobby protocol with the platform label `Android`, which the published Worker
 accepts. The Worker's admin statistics count Android clients as `Other`.
+
+Android packages built before the Online play correction ignored the saved choice and never started the online client.
+Only an APK built after it may be tested or published: compare the build fingerprint of the game log with the one in
+`build\android\apk\*.build.txt`.
 
 A Worker deployment is not required for this release. The only Worker change since v0.2.0 lets the dashboard say that
 a session was closed while the game was still loading; deploy it to see that detail, with `.\tools\worker.ps1 -DryRun`

@@ -336,6 +336,7 @@ static void *cancel_after_save(void *arg) {
     dcp_log("game boot: save shutdown: waited %llu ms, %s", (unsigned long long)(mono_ms() - started),
             runtime_savedata_writing() ? "save still busy; stopping anyway (the previous save survives)"
                                        : "no save in progress");
+    runtime_online_leave();
     record_stop(STOP_CANCELLED,
                 __atomic_load_n(&g_exit_game, __ATOMIC_ACQUIRE) ? "Exit Game chosen" : "cancelled by the user", -1);
     __atomic_store_n(&g_cancel_pending, 0, __ATOMIC_RELEASE);

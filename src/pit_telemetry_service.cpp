@@ -257,6 +257,8 @@ extern "C" void pit_telemetry_service_start(const char* settings_file, const cha
     hello.version = SOS_PORT_VERSION;
 #ifdef _WIN32
     hello.platform = "Windows";
+#elif defined(__ANDROID__)
+    hello.platform = "Android";
 #else
     hello.platform = "Linux";
 #endif

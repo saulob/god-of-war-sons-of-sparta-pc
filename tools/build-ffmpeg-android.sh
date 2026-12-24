@@ -48,7 +48,7 @@ options=(--prefix=/ffmpeg --enable-cross-compile --target-os=android --arch=$arc
     --disable-everything --disable-autodetect --disable-programs --disable-doc --disable-network --disable-avdevice
     --disable-avfilter --disable-debug --enable-pthreads --enable-decoder=h264,hevc,aac --enable-parser=h264,hevc,aac
     --enable-demuxer=mov --enable-protocol=file --extra-cflags=-fPIC --enable-gpl --enable-libx264 --enable-jni
-    --enable-mediacodec --enable-encoder=libx264,h264_mediacodec --pkg-config-flags=--static)
+    --enable-mediacodec --enable-encoder=libx264,h264_mediacodec --enable-bsf=h264_metadata --pkg-config-flags=--static)
 x264_options=(--host=$triple --enable-static --enable-pic --disable-cli --disable-opencl --bit-depth=8 --chroma-format=420
     --disable-avs --disable-swscale --disable-lavf --disable-ffms --disable-gpac --disable-lsmash)
 # Assembly for x86_64 needs nasm; the development ABI goes without it.
@@ -108,6 +108,8 @@ grep -qxF 'License: GPL version 2 or later' configure.log || die 'FFmpeg was not
 for encoder in libx264 h264_mediacodec; do
     grep -q "^#define CONFIG_$(echo "$encoder" | tr a-z A-Z)_ENCODER 1" config_components.h || die "FFmpeg left out the $encoder encoder"
 done
+# MediaCodec encodes multiples of 16 and crops with this filter (1080 lines are 1088), which configure does not select itself.
+grep -q '^#define CONFIG_H264_METADATA_BSF 1' config_components.h || die 'FFmpeg left out the h264_metadata filter of h264_mediacodec'
 make -j"$jobs" > make.log 2>&1 || { tail -40 make.log >&2; die 'FFmpeg build failed'; }
 make install DESTDIR="$work/install-$abi" > install.log 2>&1 || { tail -20 install.log >&2; die 'FFmpeg install failed'; }
 staged=$work/install-$abi/ffmpeg

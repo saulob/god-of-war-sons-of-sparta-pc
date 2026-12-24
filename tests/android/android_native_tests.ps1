@@ -227,6 +227,7 @@ Test-Case (@(Get-ChildItem -LiteralPath (Join-Path $root 'android\fex\patches') 
 Test-Case ($ffmpeg.Contains('pin=$root/gpu/ffmpeg.txt')) 'ffmpeg: the Android build uses the desktop pin'
 Test-Case ($ffmpeg.Contains('--disable-everything') -and -not ($ffmpeg -match '--enable-(nvenc|network|vaapi|amf)')) 'ffmpeg: everything off except what Android needs'
 Test-Case ($ffmpeg.Contains('--enable-encoder=libx264,h264_mediacodec') -and $ffmpeg.Contains('--enable-mediacodec') -and $ffmpeg.Contains('--enable-jni')) 'ffmpeg: the MediaCodec and x264 host encoders are built'
+Test-Case ($ffmpeg.Contains('--enable-bsf=h264_metadata') -and $ffmpeg.Contains("|| die 'FFmpeg left out the h264_metadata filter")) 'ffmpeg: the filter MediaCodec needs for sizes that are no multiple of 16 is built, and the build stops without it'
 Test-Case ($ffmpeg.Contains('$1 == "dep" && $2 == "x264"') -and $ffmpeg.Contains('--disable-cli')) 'ffmpeg: x264 is the pinned desktop dependency, library only'
 Test-Case ($ffmpeg.Contains("grep -qxF 'License: GPL version 2 or later' configure.log")) 'ffmpeg: the build stops unless FFmpeg is GPL version 2 or later (never GPL-3.0)'
 Test-Case ($ffmpeg.Contains('die "FFmpeg left out the $encoder encoder"')) 'ffmpeg: the build stops when an encoder was left out'

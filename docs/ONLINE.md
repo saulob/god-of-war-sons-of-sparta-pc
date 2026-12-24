@@ -456,7 +456,9 @@ covers Online Play turning toggles and multipliers Off, dropping pending one-sho
 loss with and without parity, key frame recovery, bounded queues, decoder start order, send pacing on a virtual clock, A/V playout, audio mixing and rate control, and, once `tools\build.ps1` has built the pinned
 FFmpeg, encodes and decodes synthetic 1080p60 frames with measured latency. Its last step runs the two stream engines in real
 time and needs an unloaded PC; `-DeterministicOnly` (Linux: `SOS_STREAM_DETERMINISTIC=1`) leaves that benchmark out. The pit-online-native group runs the real
-detours on both builds and the host/guest session logic. No game, launcher, window, GPU, audio device or production
+detours on both builds and the host/guest session logic. The `crossplay` group runs the online runtimes of Windows, Linux
+and a connected Android device against each other, in every host and guest combination, on the lobby server run locally
+([android/TESTING.md](android/TESTING.md#crossplay)). No game, launcher, window, GPU, audio device or production
 service is started.
 
 The `leaderboards` group (`tools\test_leaderboards.ps1`) tests the integrity store, Pit run telemetry and eligibility, the

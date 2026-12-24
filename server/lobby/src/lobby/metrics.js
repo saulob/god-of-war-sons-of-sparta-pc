@@ -17,7 +17,7 @@ export const DIAGNOSTICS = new Set(['ws_upgrade_accepted', 'ws_upgrade_limited',
   'hello_reconnect_deduped', 'hello_limited', 'room_host_accepted', 'room_host_limited', 'room_join_limited', 'invite_limited',
   'room_resume_limited', 'relay_abuse_closed', 'relay_backpressure_drop', 'race_limited', 'lobby_abuse_closed', 'leaderboard_limited',
   'ws_preauth_closed']);
-export const PLATFORMS = ['Windows', 'Linux', 'Steam Deck'];
+export const PLATFORMS = ['Windows', 'Linux', 'Steam Deck', 'Android'];
 
 const DAY_MS = 24 * 3600 * 1000;
 // Bounds what a client can add to the table: further new versions in a day count as Other.

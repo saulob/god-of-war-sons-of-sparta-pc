@@ -281,7 +281,7 @@ void TestSurfaceWithoutArea() {
     Check(guard != std::string::npos && guard < body.find("Destroy();") && guard < body.find("health.Recreated();"),
           "an empty surface keeps the old swapchain and leaves the recreation pending");
     const std::string presenter = Source("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp");
-    const std::string skip = "if (!RecreateSwapchain()) {\n            free_frame();\n            return;";
+    const std::string skip = "if (!RecreateSwapchain()) {\n            skip_frame();\n            return;";
     size_t skips = 0;
     for (size_t at = presenter.find(skip); at != std::string::npos; at = presenter.find(skip, at + 1)) {
         ++skips;
@@ -786,9 +786,11 @@ void TestPresentHonoursPendingRecreation() {
 void TestPresenterGateWiring() {
     const std::string presenter = Source("gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp");
     const std::string present = Body(presenter, "void Presenter::Present(Frame* frame", "\n}\n");
-    Check(InOrder(present, "if (!CanPresent()) {\n        free_frame();\n        return;\n    }", "swapchain.UpdateVsync();") &&
+    Check(InOrder(present, "if (!CanPresent()) {\n        skip_frame();\n        return;\n    }", "swapchain.UpdateVsync();") &&
               InOrder(present, "swapchain.UpdateVsync();", "acquired = swapchain.AcquireNextImage();"),
           "Present asks the gate before it recreates or acquires, and frees the frame when it may not present");
+    Check(Contains(present, "const auto skip_frame = [&] {\n        if (pumps_online) runtime_online_pump();\n        free_frame();\n    };"),
+          "a frame that is not shown is freed and the online session goes on");
     Check(InOrder(present, "if (!CanPresent()) {", "std::scoped_lock submit_lock{Scheduler::submit_mutex};"),
           "no present under the submit lock on a gated window");
     Check(Contains(present, "window.GetHeight() != swapchain.GetHeight() ||\n        swapchain.NeedsRecreation()) {\n"

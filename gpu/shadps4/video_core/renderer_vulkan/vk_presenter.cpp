@@ -27,6 +27,7 @@
 #include "dcp_ultrawide_sides.h"
 #include "dcp_water_diag.h"
 #include "local_game.h"
+#include "runtime_online.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -1128,8 +1129,15 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // A minimized or hidden window, or a surface without area (a minimized window on Windows is 0x0 while SDL keeps its
     // last size), gets no acquire, no commands and no present: the frame goes back to the free queue and the guest's
     // flips and vblanks go on. A FIFO present to a hidden window may block, and it would block under the submit lock.
-    if (!CanPresent()) {
+    // The online session goes on while nothing is shown: Android's game screen in the background, a minimized window.
+    // A paced local game flips rarely; the online pump keeps the display's rate on the redraws.
+    const bool pumps_online = is_game_frame && (!is_reusing_frame || sos::local_game::paced.load());
+    const auto skip_frame = [&] {
+        if (pumps_online) runtime_online_pump();
         free_frame();
+    };
+    if (!CanPresent()) {
+        skip_frame();
         return;
     }
 
@@ -1139,7 +1147,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     if (window.GetWidth() != swapchain.GetWidth() || window.GetHeight() != swapchain.GetHeight() ||
         swapchain.NeedsRecreation()) {
         if (!RecreateSwapchain()) {
-            free_frame();
+            skip_frame();
             return;
         }
     }
@@ -1151,13 +1159,13 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
     if (!acquired) {
         if (!RecreateSwapchain()) {
-            free_frame();
+            skip_frame();
             return;
         }
         if (!swapchain.AcquireNextImage()) {
             // User resizes the window too fast and GPU can't keep up. Skip this frame.
             LOG_WARNING(Render_Vulkan, "Skipping frame!");
-            free_frame();
+            skip_frame();
             return;
         }
     }
@@ -1336,8 +1344,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         PresentUltrawideSideMask(cmdbuf, swapchain.ImageView(), blit.dstOffsets[1].x - blit.dstOffsets[0].x,
                                  blit.dstOffsets[1].y - blit.dstOffsets[0].y, blit.dstOffsets[0].x,
                                  blit.dstOffsets[0].y, extent, swap_extent, transform);
-        // A paced local game flips rarely; the online pump keeps the display's rate on the redraws.
-        if (is_game_frame && (!is_reusing_frame || sos::local_game::paced.load())) {
+        if (pumps_online) {
             DcpOverlay::LogPresent();
             PublishLocalGame(instance.GetAllocator());
         }

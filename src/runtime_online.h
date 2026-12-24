@@ -19,7 +19,7 @@ int runtime_online_play_enabled(void);
 void runtime_online_leave(void);
 int runtime_online_status(void);
 uintptr_t runtime_online_resolve(const char *name);
-// Once per presented frame: lobby link, presence, invitations and the peer path.
+// Once per game frame, shown or not: lobby link, presence, invitations and the peer path.
 void runtime_online_pump(void);
 
 // The host may invite only from an eligible Pit preparation screen.

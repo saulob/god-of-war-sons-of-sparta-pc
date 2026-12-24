@@ -638,3 +638,13 @@ test('online co-op deaths: a guest who left is credited with none of the later D
   assert.equal(host.call('leaderboards.me').pit.deaths, 0);
   assert.equal(host.call('leaderboards.community').pit.deimos_deaths, 3, 'the character-level observation is kept');
 });
+
+test('a player on Android is counted as Android, not as an unknown platform', () => {
+  const env = makeHub();
+  env.player('Phone', { platform: 'Android' });
+  env.player('Desktop', { platform: 'Windows' });
+  env.player('Unknown', { platform: 'Android 14' });
+  const count = (rows) => Object.fromEntries(rows.map((row) => [row.value, row.count]));
+  assert.deepEqual(count(env.hub.metricsSummary().live.platform), { Android: 1, Other: 1, Windows: 1 });
+  assert.deepEqual(count(env.sql.all("SELECT value, count FROM metrics_daily_dimensions WHERE dimension = 'platform'")), { Android: 1, Other: 1, Windows: 1 });
+});

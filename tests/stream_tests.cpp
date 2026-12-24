@@ -728,6 +728,11 @@ static void TestKeyFramePolicy() {
     Check(!policy.Take(0.15), "requests are spaced");
     Check(policy.Take(0.31, &reason) && reason == stream::KeyReason::kDecoderError, "a request is honoured once");
     Check(!policy.Take(0.5), "and not again");
+    policy.Request(stream::KeyReason::kLoss);
+    policy.Sent(0.6);
+    Check(!policy.Take(0.9), "a key frame the encoder made by itself answers what was asked before it");
+    policy = stream::KeyFramePolicy{};
+    policy.Take(0.31);
     Check(policy.Take(0.31 + stream::KeyFramePolicy::kIntervalSeconds + 0.01), "a periodic key frame repairs silent damage");
 }
 
@@ -1099,12 +1104,12 @@ static void TestSelfContained() {
 
 // The reported failure: the decoder was still opening while the key frame and what followed it arrived.
 static void TestDecoderStartBacklog() {
-    const uint32_t kArrived = uint32_t(stream::kMaxReadyFrames) + 3;
+    const uint32_t kArrived = uint32_t(stream::kMaxDecodeBacklog) + 3;
     {
         std::deque<stream::AccessUnit> trimmed;
         for (uint32_t frame = 0; frame < kArrived; ++frame) {
             trimmed.push_back(Picture(frame, frame == 0));
-            while (trimmed.size() > stream::kMaxReadyFrames) trimmed.pop_front();
+            while (trimmed.size() > stream::kMaxDecodeBacklog) trimmed.pop_front();
         }
         OrderedDecoder decoder;
         for (const auto& unit : trimmed) decoder.Decode(unit);
@@ -1150,8 +1155,26 @@ static void TestDecoderStartBacklog() {
           "the next key frame starts the picture, with no decoder error at all");
 
     stream::DecodeQueue full;
-    for (uint32_t frame = 0; frame < stream::kMaxReadyFrames; ++frame) Check(full.Push(Picture(frame, false)), "up to the bound");
+    for (uint32_t frame = 0; frame < stream::kMaxDecodeBacklog; ++frame) Check(full.Push(Picture(frame, false)), "up to the bound");
     Check(full.Push(Picture(99, true)) && full.size() == 1 && full.HasKey(), "a key frame arriving at a full queue replaces the backlog");
+}
+
+// A GPU decoder that starts in a third of a second at 60 fps: a host that cannot send another key frame at once must not be
+// asked for one.
+static void TestSlowDecoderStartKeepsTheChain() {
+    stream::DecodeQueue queue;
+    stream::DecoderGate gate;
+    OrderedDecoder decoder;
+    constexpr uint32_t kWaiting = 21;
+    for (uint32_t frame = 0; frame < kWaiting; ++frame) Check(queue.Push(Picture(frame, frame == 0)), "350 ms of frames wait for the decoder");
+    stream::AccessUnit unit;
+    while (queue.Pop(unit)) {
+        Check(gate.Admit(unit), "every one is still decodable");
+        gate.Fed(unit, decoder.Decode(unit));
+    }
+    Check(decoder.pictures == int(kWaiting), "and no picture is lost");
+    const stream::PlayoutConfig playout;
+    Check(double(stream::kMaxDecodeBacklog) / 60.0 <= playout.max_delay + playout.max_late, "nothing waits longer than it could be shown");
 }
 
 static void TestDecoderFailuresAreTheDecodersOwn() {
@@ -1288,6 +1311,7 @@ static void TestGuestWiring() {
 int main() {
     TestSelfContained();
     TestDecoderStartBacklog();
+    TestSlowDecoderStartKeepsTheChain();
     TestDecoderFailuresAreTheDecodersOwn();
     TestSenderPacing();
     TestGuestWiring();

@@ -217,6 +217,11 @@ class KeyFramePolicy {
     last_ = now;
     return true;
   }
+  // Every key frame that leaves answers what was asked before it, also one the encoder made by itself.
+  void Sent(double now) {
+    last_ = now;
+    wanted_ = false;
+  }
 
  private:
   bool wanted_ = true;

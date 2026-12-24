@@ -1150,7 +1150,7 @@ int main(int argc, char **argv) {
         if (sos_game_build(paths.image_dir, &compat_build))
             snprintf(compat_key, sizeof(compat_key), "%s-%s", compat_build.title_id, compat_build.version);
     }
-    runtime_online_configure(settings_file, user_dir, compat_key[0] ? compat_key : NULL);
+    if (!cpu_only && !check_imports) runtime_online_configure(settings_file, user_dir, compat_key[0] ? compat_key : NULL);
     const CpuCompatPlan compat = cpu_compat_plan(CPU_COMPAT_BOOT_IMAGE, compat_key, isa_host_features(), cpu_compat_forced());
     const size_t compat_area = round_page(compat.stub_bytes);
     image = allocate(round_page(size) + stub_area + compat_area);

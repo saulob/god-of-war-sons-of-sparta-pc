@@ -369,10 +369,19 @@ std::string KeyLabel(int scancode) {
 
 const SosPadChord& OnlineCombo() { return *sos_online_chord(DcpSettings::Get().online_chord); }
 
+// The online menu's key, or the entry of the on-screen Game menu on a phone.
+std::string OnlineMenuLabel() {
+#ifdef __ANDROID__
+    return sos::Tr("Game menu");
+#else
+    return KeyLabel(DcpSettings::Get().online_menu_key);
+#endif
+}
+
 // "F9 or L3 + R3", as configured.
 std::string OnlineShortcutText() {
-    std::string text = KeyLabel(DcpSettings::Get().online_menu_key);
-    if (OnlineCombo().first >= 0) text += std::string(" or ") + OnlineCombo().label;
+    std::string text = OnlineMenuLabel();
+    if (OnlineCombo().first >= 0) text += std::string(sos::Tr(" or ")) + OnlineCombo().label;
     return text;
 }
 
@@ -380,7 +389,9 @@ std::string OnlineShortcutText() {
 std::string GuestHintText() {
     char host[128] = {};
     if (!runtime_online_guest_awaiting_challenge(host, sizeof(host))) return {};
-    return std::string(host) + "'s game. " + OnlineShortcutText() + " opens the online menu.";
+    char text[320];
+    std::snprintf(text, sizeof(text), sos::Tr("%s's game. %s opens the online menu."), host, OnlineShortcutText().c_str());
+    return text;
 }
 
 sos::cheats::Box FpsBox() {
@@ -883,7 +894,7 @@ Modal BuildModal(const sos::online::Snapshot& snapshot, const std::vector<sos::o
                                                                                        : menu::DepartureKind::Ended;
         const menu::DepartureText text = menu::DepartureLines(kind, departure_host);
         modal.title = sos::Tr(text.title);
-        modal.subtitle = text.line1;
+        modal.subtitle = sos::TrValue(text.line1);
         modal.notes.push_back(sos::Tr(text.line2));
         modal.rows = {{sos::Tr("OK"), "", true}};
         modal.hints = {{menu::ConfirmName(device), sos::Tr("OK")}};
@@ -1034,7 +1045,7 @@ void OnlineBanners() {
     if (!online_open && GuestReadyShown() && sos_pit_online_state() == SOS_PIT_SELECTING) {
         text = sos::TrValue(guest_ready_name + " connected. Select Two Challengers to begin");
     } else if (!online_open && runtime_online_can_invite()) {
-        text = menu::InviteHintText(InviteGlyph(), KeyLabel(DcpSettings::Get().online_menu_key));
+        text = menu::InviteHintText(InviteGlyph(), OnlineMenuLabel(), sos::Tr("Invite Friend"));
     }
     if (!text.empty() && (!online_open || online_dialog == OnlineDialog::Session)) DrawBanner(text);
 }
@@ -1382,7 +1393,7 @@ void LogPresent() {
     char online_notice[192];
     if (runtime_online_take_notice(online_notice, sizeof(online_notice))) {
         std::scoped_lock lock{imgui_mutex};
-        SetNotice(online_notice, std::chrono::seconds(3));
+        SetNotice(sos::TrValue(online_notice), std::chrono::seconds(3));
     }
     char guest_name[96];
     if (runtime_online_take_guest_ready(guest_name, sizeof(guest_name))) {

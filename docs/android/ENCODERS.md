@@ -32,12 +32,12 @@ system API and ships nothing.
 
 | FFmpeg behaviour | Handling |
 |---|---|
-| Forced key frames are not honoured; key frames come only from `i-frame-interval` (whole seconds, at least 1) | GOP set to one second (`gop_size = fps`). A lost key frame is repaired by the next one, at most one second later. On the desktop a key frame is forced at once |
+| Forced key frames are not honoured; key frames come only from `i-frame-interval` (whole seconds, at least 1) | A new codec always begins with a key frame, so the encoder is opened again when one is asked for (a guest that joins or lost a picture), at most every 20 frames. The start-up proof uses up the first key frame, so the codec is also renewed after it. A one-second GOP remains as a second recovery point |
 | SPS/PPS are handed over once, before the first packet | The host keeps the first SPS/PPS and puts them in front of every later key frame, so a guest that joins late can decode |
 | The bit rate is applied only when the codec opens | A bit-rate change reopens the encoder (the stream path already does this for encoders that cannot change it live) |
 | Output is polled without waiting | Each frame waits up to one frame interval for its packet, so the start-up proof does not reject a working encoder |
 | Rate control | VBR (`bitrate_mode=vbr`), `operating_rate` = the stream frame rate |
-| Input | NV12 from memory; FFmpeg aligns to 16 and crops with `h264_metadata` |
+| Input | NV12 from memory; FFmpeg aligns to 16 and crops with the `h264_metadata` bitstream filter, which its configure does not select: `--enable-bsf=h264_metadata` is required, or MediaCodec refuses every size that is not a multiple of 16, such as 1080 lines |
 
 ## Real availability, latency, memory, temperature
 
@@ -46,14 +46,23 @@ system API and ships nothing.
 - Latency: MediaCodec adds its own pipeline depth (typically one to a few frames); x264 is configured as on the desktop
   (zero latency, no B-frames).
 - Memory: MediaCodec buffers are owned by the system codec; x264 at 1080p60 needs tens of MiB.
-- Temperature: x264 at 1080p60 on a mid-range phone is expected to heat it and may not hold 60 fps. MediaCodec is far
-  cheaper.
+- Temperature: x264 at 1080p60 on a mid-range phone is expected to heat it. MediaCodec is far cheaper.
 
-**None of this is measured.** No Android build has run, so availability, latency, memory and temperature on real
-phones are unknown. The realme 10 has not hosted a session.
+Measured on one motorola edge 30 (Snapdragon 778G+, Android 14) by the headless codec test, on synthetic 1080p pictures
+at a 20 Mbit/s target, converting and encoding included:
+
+| Encoder | Median per picture | p95 | At 1080p60 |
+|---|---|---|---|
+| `h264_mediacodec` | 14 to 15 ms | 20 to 27 ms | Holds 60 fps on average, not for every picture |
+| `libx264` | about 50 ms | 54 to 59 ms | About 20 fps: a fallback for smaller pictures, not for 1080p60 |
+
+The game was not running, so the cost of hosting while playing, memory and temperature are not measured. Other phones
+are unknown.
 
 ## Tests
 
 `tests\android\android_native_tests.ps1` (group `android-native`) checks the FFmpeg build options, the GPL check, the
 x264 pin, the link order, the candidate order, the MediaCodec options, the frame wait, the SPS/PPS repetition and that
-hosting is still refused only by an empty candidate list. The stream engine tests of the desktop cover the shared code.
+hosting is still refused only by an empty candidate list. The `crossplay` group runs the desktop's codec test
+(`tests\stream_codec_tests.cpp`) with both encoders on a connected device, and streams from the device to Windows, Linux
+and Android guests ([TESTING.md](TESTING.md#crossplay)).

@@ -139,7 +139,7 @@ std::atomic<bool> g_guest_reads{false};
 pit::RemotePad g_remote_pad;
 pit::InputGate g_input_gate;
 uint32_t g_ping_seq;
-double g_next_ping;
+double g_next_ping, g_ping_sent;
 bool g_stream_started;
 bool g_relay_refused;
 bool g_pad_registered;
@@ -812,7 +812,8 @@ void Handle(double now, const sos::online::Snapshot& snapshot, int seat, const u
     }
     if (pit::DecodePong(data, size, &session, &seq, &tick)) {
         if (g_service && session == WireSession(snapshot) && seq == g_ping_seq) {
-            const double rtt = now * 1000.0 - double(tick & 0xffffffffu);
+            // The echoed tick is the other player's clock, which only means something on that computer.
+            const double rtt = (now - g_ping_sent) * 1000.0;
             if (rtt >= 0 && rtt < 2000) g_service->SetPeerRtt(host ? 1 : 0, int(rtt));
         }
         return;
@@ -863,6 +864,7 @@ void SendPing(double now, const sos::online::Snapshot& snapshot) {
     }
     if (now < g_next_ping) return;
     g_next_ping = now + kPingSeconds;
+    g_ping_sent = now;
     SendControl(snapshot, pit::EncodePing(WireSession(snapshot), ++g_ping_seq, Milliseconds(now)));
 }
 
@@ -1150,7 +1152,7 @@ void runtime_online_configure(const char *settings_file, const char *user_dir, c
     g_user_dir = user_dir ? user_dir : "user";
     g_build = ReadBuildKey(build);
     g_configured = true;
-    g_enabled = EnvBool("SOS_ONLINE", false);
+    g_enabled = EnvBool("SOS_ONLINE", IniBool("online_enabled", false));
     g_name = EnvValue("SOS_ONLINE_NAME") ? EnvValue("SOS_ONLINE_NAME") : IniValue("online_name", "Player");
     g_lobby_visible = IniBool("online_lobby_visible", IniBool("show_in_lobby", false));
     g_lb_participation = IniBool("leaderboard_participation", true);

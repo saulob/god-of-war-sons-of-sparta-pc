@@ -194,8 +194,8 @@ inline std::vector<Hint> FooterHints(Device device, const std::string& confirm_a
 }
 
 // The invite shortcut as the hint above the challenger title shows it: "Y  Invite Friend  (F9)".
-inline std::string InviteHintText(const std::string& glyph, const std::string& key) {
-    return glyph + "  Invite Friend  (" + key + ")";
+inline std::string InviteHintText(const std::string& glyph, const std::string& key, const std::string& action = "Invite Friend") {
+    return glyph + "  " + action + "  (" + key + ")";
 }
 
 using Measure = std::function<float(const std::string&)>;

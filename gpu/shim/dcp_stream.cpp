@@ -389,7 +389,8 @@ private:
             const double encode_started = Now();
             if (!encoder_.Encode(local.data(), int(width) * 4, key, packets, &why, rgba)) {
                 std::printf("[ONLINE-STREAM] host encoder error: %s\n", why.c_str());
-                SetFailure(why);
+                if (encoder_.is_open()) SetFailure(why);
+                else last_open_ = 0;
                 continue;
             }
             const double busy = (Now() - encode_started) * 1000.0;
@@ -399,6 +400,10 @@ private:
             window_.max_ms = std::max(window_.max_ms, busy);
             ++window_.encoded;
             for (const auto& packet : packets) {
+                if (packet.key) {
+                    std::lock_guard lock(state_mutex_);
+                    keys_.Sent(Now());
+                }
                 stream::AccessUnit unit;
                 unit.stream = stream_id_;
                 unit.frame = frame_number_++;
@@ -622,7 +627,10 @@ private:
                         if (!ready.empty()) {
                             std::lock_guard lock(decode_mutex_);
                             for (auto& unit : ready) {
-                                if (!decode_queue_.Push(std::move(unit))) reassembler_->DecoderFailed();
+                                const uint32_t frame = unit.frame;
+                                if (decode_queue_.Push(std::move(unit))) continue;
+                                std::printf("[ONLINE-STREAM] guest decoder fell behind at frame %u\n", frame);
+                                reassembler_->DecoderFailed();
                             }
                             decode_wake_.notify_one();
                         }
@@ -733,6 +741,7 @@ private:
         decoder_ready_ = true;
         stream::DecoderGate gate;
         std::optional<uint16_t> current;
+        double stream_started = 0;
         bool waiting = false;
         while (running_) {
             stream::AccessUnit unit;
@@ -741,8 +750,9 @@ private:
                 decode_wake_.wait_for(lock, std::chrono::milliseconds(50), [&] { return !decode_queue_.empty() || !running_; });
                 if (!decode_queue_.Pop(unit)) continue;
             }
-            if (current && *current != unit.stream) {
-                decoder.Close();
+            const bool new_stream = current != unit.stream;
+            if (new_stream) stream_started = Now();
+            if (current && new_stream) {
                 if (!decoder.Open(&why, preference)) {
                     Fail("H.264 decoding is not available: " + why);
                     return;
@@ -785,6 +795,10 @@ private:
             picture->bgra = std::move(decoded.bgra);
             picture->serial = ++serial_;
             ++stats_.decoded;
+            if (stream_started > 0) {
+                std::printf("[ONLINE-STREAM] guest stream=%u decoder started in %.0f ms\n", unit.stream, (Now() - stream_started) * 1000.0);
+                stream_started = 0;
+            }
             {
                 std::lock_guard lock(playout_mutex_);
                 playout_.PushVideo(unit.capture_ms, std::move(picture), Now());

@@ -350,8 +350,9 @@ void TestFramePacing() {
           "the vblank is 60 Hz until the driver sets it");
     Check(Contains(driver, "vblank %u Hz, frame rate %s, new frames up to %u a second"), "the run log states the vblank and the new frames");
     const std::string presenter = Source(kPresenter);
-    Check(InOrder(presenter, "if (is_game_frame && (!is_reusing_frame || sos::local_game::paced.load())) {",
-                  "DcpOverlay::LogPresent();") &&
+    Check(InOrder(presenter, "const bool pumps_online = is_game_frame && (!is_reusing_frame || sos::local_game::paced.load());",
+                  "if (pumps_online) runtime_online_pump();") &&
+              InOrder(presenter, "if (pumps_online) {", "DcpOverlay::LogPresent();") &&
               InOrder(presenter, "DcpOverlay::LogPresent();", "DcpOverlay::Render(cmdbuf"),
           "only a new game frame counts for the title and the counter, except while the local game is paced");
 }

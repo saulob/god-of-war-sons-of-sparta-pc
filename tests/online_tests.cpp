@@ -12,6 +12,7 @@
 #include "online/pit_gate.h"
 #include "online/pit_sync.h"
 #include "online/protocol.h"
+#include "online/rendezvous.h"
 #include "online/run_end.h"
 #include "dcp_title.h"
 #include "sos_instance.h"
@@ -313,6 +314,47 @@ static void TestRunEnd() {
           "the end of the session travels as a host state");
 }
 
+struct Wire final : sos::online::Transport {
+    std::vector<std::pair<sos::online::Endpoint, std::vector<uint8_t>>> sent;
+    bool Send(const sos::online::Endpoint& to, const uint8_t* data, size_t size) override {
+        sent.emplace_back(to, std::vector<uint8_t>(data, data + size));
+        return true;
+    }
+    size_t Receive(uint8_t*, size_t, sos::online::Endpoint&) override { return 0; }
+    // What was sent to `at` reaches `side`, which sees it come from `from`.
+    void Deliver(const sos::online::Endpoint& at, const sos::online::Endpoint& from, sos::online::Rendezvous& side, Wire& reply) {
+        const auto packets = std::move(sent);
+        sent.clear();
+        for (const auto& [to, data] : packets) {
+            if (to == at) side.Take(from, data.data(), data.size(), reply);
+        }
+    }
+};
+
+// A guest whose address the network rewrites punches before the host starts: it is answered and stops, and the host must
+// still reach it where it was heard.
+static void TestPeerPunchesFirst() {
+    using namespace sos::online;
+    const Endpoint host_at{0x0a000001, 7201}, guest_told{0x0a000002, 7201}, guest_seen{0x0a000003, 40000};
+    Rendezvous host, guest;
+    Wire from_host, from_guest;
+    host.BeginRoom(PunchKey("room"), 0);
+    guest.BeginRoom(PunchKey("room"), 1);
+    guest.StartPunch(0, {{CandidateType::kLan, host_at}}, 1000, from_guest);
+    from_guest.Deliver(host_at, guest_seen, host, from_host);
+    from_host.Deliver(guest_seen, host_at, guest, from_guest);
+    Check(guest.punch_stage(0) == Rendezvous::Stage::kDone, "the guest's punch is answered before the host starts");
+    host.StartPunch(1, {{CandidateType::kLan, guest_told}}, 1200, from_host);
+    from_host.Deliver(guest_seen, host_at, guest, from_guest);
+    from_guest.Deliver(host_at, guest_seen, host, from_host);
+    Check(host.punch_stage(1) == Rendezvous::Stage::kDone && host.selected(1).endpoint == guest_seen,
+          "the host reaches a guest it heard before it started");
+    host.StopSeat(1);
+    host.StartPunch(1, {{CandidateType::kLan, guest_told}}, 1400, from_host);
+    Check(std::none_of(from_host.sent.begin(), from_host.sent.end(), [&](const auto& packet) { return packet.first == guest_seen; }),
+          "a seat that emptied forgets where its player was heard");
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     TestInputRoundTrip();
@@ -325,6 +367,7 @@ int main(int argc, char** argv) {
     TestInstanceTitle();
     TestRunEnd();
     TestStreamTitle();
+    TestPeerPunchesFirst();
     std::printf("online: %d checks passed\n", checks);
     return 0;
 }

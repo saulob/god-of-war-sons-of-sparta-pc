@@ -330,7 +330,7 @@ void TestVersion() {
     Check(!Contains(notes, "v" + declared) && !Contains(notes, "`" + declared + "`") && !Contains(notes, "version " + declared),
           "the release notes template never hardcodes the project version");
     Check(Contains(notes, "@WINDOWS_ASSET@") && Contains(notes, "@LINUX_ASSET@") && Contains(notes, "@WINDOWS_SHA256@") &&
-              Contains(notes, "@LINUX_SHA256@") && Contains(notes, "@VIRUSTOTAL_STATUS@") && Contains(notes, "@RECOMPLAUNCHER_UPGRADE@"),
+              Contains(notes, "@LINUX_SHA256@") && Contains(notes, "@WINDOWS_VIRUSTOTAL@") && Contains(notes, "@LINUX_VIRUSTOTAL@") && Contains(notes, "@RECOMPLAUNCHER_UPGRADE@"),
           "release notes take asset names and hashes from the release run");
     Check(Contains(ReadFile(kRoot / "docs" / ("release-" + declared + ".md")), "**Windows users upgrading from"),
           "the manual upgrade warning of this version exists");
@@ -1283,7 +1283,7 @@ void TestOnlineBackend() {
               Contains(launcher_source, "cheats::kOnlineLockoutText") &&
               Contains(launcher_source, "KeepCheatsOffOnline();"),
           "Online Play locks the launcher Cheats page and turns cheats off");
-    Check(Contains(launcher_source, "ApplyOnlineEnvironment(EffectiveOnlineConfig(settings))"),
+    Check(Contains(launcher_source, "HandOnlineToGame(EffectiveOnlineConfig(settings))"),
           "direct startup hands the same Online configuration to the game");
 }
 void TestNoAlienationLeftovers() {

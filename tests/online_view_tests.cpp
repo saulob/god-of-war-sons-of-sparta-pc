@@ -2,12 +2,16 @@
 // Connection test, the stored test result, friends, Pit invitations and the Lobby rows.
 #include <algorithm>
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 
+#include "localization/ui_text.h"
 #include "online/connection_test.h"
 #include "online/pit_gate.h"
+#include "online/protocol.h"
 #include "online_view.h"
+#include "sos_online_menu.h"
 
 using namespace sos;
 
@@ -217,6 +221,46 @@ void Lobby() {
     CHECK(refresh.Due(11.0));
 }
 
+// Every online sentence a Portuguese player meets, built by the code that builds it in the port.
+void PortugueseTexts() {
+    std::set<std::string> texts;
+    for (int bits = 0; bits < 1 << 8; ++bits) {
+        for (const auto router : {online::ConnectionFacts::Router::kNone, online::ConnectionFacts::Router::kMapped,
+                                  online::ConnectionFacts::Router::kMappedBehindNat}) {
+            online::ConnectionFacts f;
+            f.identity_ok = bits & 1;
+            f.lobby_ok = bits & 2;
+            f.lobby_latency_ms = bits & 4 ? 42 : -1;
+            f.udp_ok = bits & 8;
+            f.second_answer = bits & 16;
+            f.same_mapping = f.second_answer && (bits & 32);
+            f.relay_ok = bits & 64;
+            f.udp_port = bits & 128 ? 7201 : 0;
+            f.closed_ports = (bits & 128) && !f.udp_ok ? "7101-7110" : "";
+            f.router = router;
+            for (const auto& line : online::SummarizeConnection(f).lines) texts.insert(line.text);
+        }
+    }
+    for (const char* code : {"version_mismatch", "not_found", "not_friends", "offline", "busy", "room_full", "room_not_open",
+                             "need_players", "bad_request", "limit", "proto", "unauthorized", "unreachable", "relay_unavailable",
+                             "internal"}) {
+        texts.insert(online::DescribeServiceError(code));
+    }
+    for (const auto kind : {online_menu::DepartureKind::Left, online_menu::DepartureKind::Lost, online_menu::DepartureKind::Ended}) {
+        const auto lines = online_menu::DepartureLines(kind, "Deimos");
+        texts.insert({lines.title, lines.line1, lines.line2});
+    }
+    SetUiLanguage(kUiLanguagePortugueseBrazil, "", "");
+    for (const std::string& text : texts) {
+        if (TrValue(text) != text) continue;
+        std::printf("FAIL no Portuguese text: %s\n", text.c_str());
+        ++g_failures;
+    }
+    CHECK(TrValue("Deimos left the session") == "Deimos saiu da sessão");
+    SetUiLanguage(kUiLanguageEnglish, "", "");
+    CHECK(TrValue(*texts.begin()) == *texts.begin());
+}
+
 }  // namespace
 
 int main() {
@@ -230,6 +274,7 @@ int main() {
     Friends();
     Invitations();
     Lobby();
+    PortugueseTexts();
     std::printf("%s (%d failures)\n", g_failures ? "FAILED" : "online view tests OK", g_failures);
     return g_failures ? 1 : 0;
 }

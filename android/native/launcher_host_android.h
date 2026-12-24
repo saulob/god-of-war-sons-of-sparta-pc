@@ -40,9 +40,10 @@ int sos_launcher_android_wants_text(void);
 void sos_launcher_android_hide_keyboard(void);
 /* The screen the launcher asked for, once (0 none, 1 import package, 2 import folder, 3 recovery tools). */
 int sos_launcher_android_action(void);
-/* The next link to open or GPU Driver command, once: 1 with it in `out` (size at least
+/* The next link to open, text to copy to the system clipboard or GPU Driver command, once: 1 with it in `out` (size at least
  * SOS_LAUNCHER_ANDROID_TEXT_MAX + 1), 0 when there is none or `out` is too small (it stays queued). */
 int sos_launcher_android_take_link(char *out, size_t size);
+int sos_launcher_android_take_copy(char *out, size_t size);
 int sos_launcher_android_take_driver_command(char *out, size_t size);
 /* The activity's answer to a driver command; `catalog` NULL or empty keeps the last catalog. */
 void sos_launcher_android_driver_result(int ok, const char *message, const char *catalog);

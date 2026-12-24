@@ -105,8 +105,8 @@ change, build again.
 `tools\build-ffmpeg-android.sh` builds the FFmpeg release and the x264 revision pinned in `gpu\ffmpeg.txt` (same
 versions, URLs and SHA-256 as the desktop) as static libraries: the H.264, HEVC and AAC decoders, the MP4 demuxer, the
 file protocol, and the `h264_mediacodec` and `libx264` encoders (`--enable-gpl --enable-libx264 --enable-jni
---enable-mediacodec`). No network, no other hardware back end. The script stops unless FFmpeg reports "GPL version 2 or
-later" and both encoders are configured. Game videos (AvPlayer), the Remote Play guest's decoding and the host's
+--enable-mediacodec`) with the `h264_metadata` filter MediaCodec needs for 1080 lines. No network, no other hardware
+back end. The script stops unless FFmpeg reports "GPL version 2 or later" and both encoders and the filter are configured. Game videos (AvPlayer), the Remote Play guest's decoding and the host's
 encoding use it ([ENCODERS.md](ENCODERS.md)). `libsos_android.so` links x264 after libavcodec, plus `libmediandk`. The
 FFmpeg and x264 licenses are copied into the APK.
 

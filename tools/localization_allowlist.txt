@@ -35,3 +35,14 @@ built: Platinum Trophy (Preview)
 built: Gold Trophy (Preview)
 built: Silver Trophy (Preview)
 built: Bronze Trophy (Preview)
+# Rows whose English the online service builds from parts (connection_test.cpp, online_service.cpp); launcher_tests.cpp checks them
+built: May be blocked by your network or firewall on UDP port %s.
+built: May be blocked by your network or firewall.
+built: Player left: %s
+built: UDP endpoint available on UDP port %s, but your network's NAT type could not be confirmed (only one STUN server answered). Direct peer connectivity will be verified when joining a Pit session.
+built: UDP endpoint available on UDP port %s. Direct peer connectivity will be verified when joining a Pit session.
+built: UDP endpoint available through your router on UDP port %s. Direct peer connectivity will be verified when joining a Pit session.
+built: UDP endpoint available through your router. Direct peer connectivity will be verified when joining a Pit session.
+built: UDP endpoint available, but your network's NAT type could not be confirmed (only one STUN server answered). Direct peer connectivity will be verified when joining a Pit session.
+built: UDP endpoint available. Direct peer connectivity will be verified when joining a Pit session.
+built: Unable to connect: %s

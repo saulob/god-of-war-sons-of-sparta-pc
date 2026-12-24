@@ -17,9 +17,9 @@ What is not possible, not done or not proven, as of v0.3.0.
 | Swapchain pre-rotation | Seen on one phone | Ported from Dragon: the swapchain follows the display's `currentTransform` and the frame, overlay, ultrawide mask and Remote Play picture are drawn turned ([VULKAN.md](VULKAN.md#swapchain-pre-rotation)); the motorola edge 30 ran the game with a turned swapchain. Ultrawide masks and Remote Play turned are unproven |
 | GPU shader harness | Not run | `vulkan-compat-gpu` needs the product build's sirit and a Vulkan device; it has not been compiled or run on this tree |
 | Game Storage (storage volumes, moving the game files) | Implemented, not built, not validated on a device | SD card and USB behaviour depends on the device and file system ([STORAGE.md](STORAGE.md#game-storage-where-the-game-is-installed)) |
-| Hosting performance | Not measured | MediaCodec latency, x264 speed and phone temperature while hosting are unknown ([ENCODERS.md](ENCODERS.md)) |
-| MediaCodec key frames | FFmpeg behaviour | A lost key frame is repaired within one second instead of at once |
-| Crossplay | Not tested | Android with Windows, Linux or Android, as host or guest, is allowed by the code and untested ([ONLINE.md](ONLINE.md)) |
+| Hosting performance | Encoders measured on one phone, without the game | On the motorola edge 30 MediaCodec holds 1080p60 on average and x264 about 20 fps; hosting while the game runs, and temperature, are not measured ([ENCODERS.md](ENCODERS.md)) |
+| Key frames on request | Costs a codec restart | MediaCodec through FFmpeg cannot be asked for a key frame, so the encoder is opened again; a guest that loses a picture waits a few frames longer than with a PC host |
+| Crossplay | Network proven, not played | Every host and guest combination of Windows, Linux and Android passes with real processes and a test picture on one local network; no Pit run between a phone and another machine has been played ([ONLINE.md](ONLINE.md)) |
 | Controller family | Not implemented | Automatic prompts stay PlayStation on Android; Xbox prompts can be chosen by hand ([INPUT.md](INPUT.md)) |
 | Light bar | No Android equivalent | Ignored; does not block the release |
 | Keyboard player, mouse, window modes | Desktop-only | Keyboard only types in text fields |

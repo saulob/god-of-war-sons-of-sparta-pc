@@ -13,6 +13,8 @@
 namespace sos::online::stream {
 
 inline constexpr int kMaxDecoderFailures = 3;
+// 400 ms at 60 fps, enough for a decoder that starts: the playout would drop anything older (max_delay + max_late).
+inline constexpr size_t kMaxDecodeBacklog = 24;
 
 // SPS and PPS ahead of an IDR slice in one Annex B unit: decodable by a decoder that has seen nothing else.
 inline bool SelfContained(const std::vector<uint8_t>& data) {
@@ -33,7 +35,7 @@ class DecodeQueue {
   // False when the decoder fell too far behind and the chain is broken. The whole backlog goes, because every frame in it
   // hangs on the oldest one; only a key frame survives its own arrival.
   bool Push(AccessUnit unit) {
-    if (units_.size() >= kMaxReadyFrames) {
+    if (units_.size() >= kMaxDecodeBacklog) {
       units_.clear();
       if (!unit.key) return false;
     }

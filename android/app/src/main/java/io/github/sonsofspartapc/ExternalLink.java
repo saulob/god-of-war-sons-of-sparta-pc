@@ -18,6 +18,14 @@ import android.widget.Toast;
 final class ExternalLink {
     private ExternalLink() {}
 
+    /** Puts {@code target} on the system clipboard; false when the device has none. */
+    static boolean copy(Context context, String target) {
+        ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) return false;
+        clipboard.setPrimaryClip(ClipData.newPlainText("Sons of Sparta PC", target));
+        return true;
+    }
+
     static Intent viewIntent(String target) {
         return new Intent(Intent.ACTION_VIEW, Uri.parse(target)).addCategory(Intent.CATEGORY_BROWSABLE);
     }
@@ -44,10 +52,7 @@ final class ExternalLink {
                 .setMessage(reason + "\n\n" + target)
                 .setNegativeButton(text.t("Close"), null)
                 .setPositiveButton(text.t("Copy link"), (dialog, which) -> {
-                    ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                    if (clipboard == null) return;
-                    clipboard.setPrimaryClip(ClipData.newPlainText("link", target));
-                    Toast.makeText(activity, text.t("Link copied"), Toast.LENGTH_SHORT).show();
+                    if (copy(activity, target)) Toast.makeText(activity, text.t("Link copied"), Toast.LENGTH_SHORT).show();
                 }).show();
     }
 }

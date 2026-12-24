@@ -41,7 +41,8 @@ public:
     // delay. `only` restricts the choice to one backend name (SOS_STREAM_ENCODER). False with the reasons otherwise.
     bool Open(int width, int height, int fps, int kbps, std::string* why, Preference preference = Preference::Automatic,
               const std::string& only = {});
-    // `bgra` is a tightly or loosely packed B8G8R8A8 picture of the open size, or R8G8B8A8 when `rgba`.
+    // `bgra` is a tightly or loosely packed B8G8R8A8 picture of the open size, or R8G8B8A8 when `rgba`. MediaCodec takes a
+    // `force_key` too soon after its last key frame as no request. After a failure with !is_open() Open may find another.
     bool Encode(const uint8_t* bgra, int stride, bool force_key, std::vector<EncodedPacket>& out, std::string* why,
                 bool rgba = false);
     // True when the open session took the new rate without restarting (NVENC, x264); otherwise the caller reopens.

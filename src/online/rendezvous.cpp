@@ -145,9 +145,15 @@ void Rendezvous::BeginRoom(uint64_t key, int my_seat) {
 void Rendezvous::StartPunch(int seat, const std::vector<Candidate>& candidates, uint64_t now_ms, Transport& out) {
   if (!SeatIndexOk(seat) || seat == my_seat_ || !key_) return;
   SeatPunch& punch = seats_[size_t(seat)];
+  // The peer may have started first; it stops once answered, so where it was heard is not announced again.
+  const std::vector<Endpoint> early = punch.stage == Stage::kIdle ? std::move(punch.heard) : std::vector<Endpoint>{};
   punch = {};
+  punch.heard = early;
   for (const Candidate& candidate : candidates) {
     if (!Known(punch, candidate.endpoint)) punch.targets.push_back({candidate});
+  }
+  for (const Endpoint& from : early) {
+    if (!Known(punch, from)) punch.targets.push_back({{CandidateType::kPeer, from}});
   }
   if (punch.targets.empty()) {
     punch.stage = Stage::kFailed;

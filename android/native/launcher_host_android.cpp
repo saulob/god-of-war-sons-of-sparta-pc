@@ -79,6 +79,7 @@ struct Shared {
     int android_action = 0; // sos::AndroidAction, taken by the activity's poll
     sos::AndroidPick pick;
     std::deque<std::string> links;           // trg::OpenUrl, taken by the activity's poll
+    std::deque<std::string> copies;          // ImGui::SetClipboardText, taken by the activity's poll
     std::deque<std::string> driver_commands; // sos::SendDriverCommand, taken by the activity's poll
     sos::DriverAnswer driver_answer;
     bool cancel_pick = false;
@@ -137,6 +138,15 @@ float Scale() {
 void KeepImeData(ImGuiContext*, ImGuiViewport*, ImGuiPlatformImeData* data) {
     gl.caret_shown = data->WantVisible;
     gl.caret_bottom = data->InputPos.y + data->InputLineHeight;
+}
+
+// The activity owns the system clipboard; ImGui's own copy still serves a paste inside the launcher.
+void (*imgui_set_clipboard)(ImGuiContext*, const char*) = nullptr;
+void CopyToSystem(ImGuiContext* context, const char* text) {
+    if (imgui_set_clipboard) imgui_set_clipboard(context, text);
+    if (!text || !*text) return;
+    std::scoped_lock lock(g.lock);
+    g.copies.assign(1, text);
 }
 
 // Logical units the frame moves up so the edited line sits above the keyboard; 0 without one.
@@ -404,6 +414,8 @@ bool LauncherHost::Open(const HostOptions& options) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
     ImGui::GetPlatformIO().Platform_SetImeDataFn = KeepImeData;
+    imgui_set_clipboard = ImGui::GetPlatformIO().Platform_SetClipboardTextFn;
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn = CopyToSystem;
     if (!ImGui_ImplOpenGL3_Init("#version 300 es")) {
         dcp_log("launcher: the OpenGL ES 3 renderer did not start");
         Close();
@@ -697,6 +709,10 @@ int sos_launcher_android_action(void) {
 
 int sos_launcher_android_take_link(char* out, size_t size) {
     return Take(g.links, out, size);
+}
+
+int sos_launcher_android_take_copy(char* out, size_t size) {
+    return Take(g.copies, out, size);
 }
 
 int sos_launcher_android_take_driver_command(char* out, size_t size) {

@@ -104,7 +104,7 @@ void LowLatencyOptions(AVCodecContext* context, const Backend& backend) {
         SetOption(context, "ndk_codec", "1");
         SetOption(context, "bitrate_mode", "vbr");
         SetOption(context, "operating_rate", std::to_string(context->framerate.num).c_str());
-        // FFmpeg's MediaCodec encoder ignores forced key frames; the interval (whole seconds) is the recovery point.
+        // Whole seconds only: the recovery point when no key frame is asked for.
         context->gop_size = context->framerate.num;
     } else if (name == "libx264") {
         // zerolatency: no lookahead, no B-frames, sliced threads that add no frame of delay.
@@ -152,7 +152,14 @@ std::vector<std::string> EncoderCandidates() {
     return names;
 }
 
+// FFmpeg's MediaCodec encoder ignores a requested key frame; only a new codec is certain to begin with one.
+bool RenewsForKey(const Backend& backend) {
+    return std::string_view(backend.name) == "h264_mediacodec";
+}
+constexpr int kRenewGapFrames = 20;
+
 struct Encoder::Impl {
+    const Backend* backend = nullptr;
     AVCodecContext* context = nullptr;
     AVBufferRef* device = nullptr;
     AVBufferRef* frames = nullptr;
@@ -164,6 +171,7 @@ struct Encoder::Impl {
     std::string name;
     bool hardware = false;
     bool pending_key = false;
+    int since_key = 0;
     // How long Run waits for this frame's packet: MediaCodec output is only polled, never awaited, by FFmpeg.
     double output_wait_ms = 0;
     std::vector<uint8_t> parameter_sets;
@@ -192,26 +200,29 @@ struct Encoder::Impl {
         name.clear();
         hardware = false;
         pending_key = false;
+        since_key = 0;
         output_wait_ms = 0;
     }
 
-    bool Start(const Backend& backend, std::string* why);
+    bool Start(const Backend& chosen, std::string* why);
+    bool OpenCodec(std::string* why);
+    bool Renew(std::string* why);
     bool Run(const uint8_t* bgra, int stride, bool force_key, std::vector<EncodedPacket>& out, std::string* why,
              bool rgba = false);
     bool Prove(Attempt& attempt);
     SwsContext* Converter(AVPixelFormat source);
 };
 
-bool Encoder::Impl::Start(const Backend& backend, std::string* why) {
-    const AVCodec* codec = avcodec_find_encoder_by_name(backend.name);
-    if (!codec) {
+bool Encoder::Impl::Start(const Backend& chosen, std::string* why) {
+    backend = &chosen;
+    if (!avcodec_find_encoder_by_name(chosen.name)) {
         *why = "not in this FFmpeg";
         return false;
     }
-    if (backend.upload != AV_HWDEVICE_TYPE_NONE) {
-        int result = av_hwdevice_ctx_create(&device, backend.upload, nullptr, nullptr, 0);
+    if (chosen.upload != AV_HWDEVICE_TYPE_NONE) {
+        int result = av_hwdevice_ctx_create(&device, chosen.upload, nullptr, nullptr, 0);
         if (result < 0) {
-            *why = "no " + std::string(av_hwdevice_get_type_name(backend.upload)) + " device: " + ErrorText(result);
+            *why = "no " + std::string(av_hwdevice_get_type_name(chosen.upload)) + " device: " + ErrorText(result);
             return false;
         }
         frames = av_hwframe_ctx_alloc(device);
@@ -231,6 +242,33 @@ bool Encoder::Impl::Start(const Backend& backend, std::string* why) {
             return false;
         }
     }
+    if (!OpenCodec(why)) return false;
+    frame = av_frame_alloc();
+    packet = av_packet_alloc();
+    if (frames) upload = av_frame_alloc();
+    if (!frame || !packet || (frames && !upload)) {
+        *why = "out of memory";
+        return false;
+    }
+    frame->format = AV_PIX_FMT_NV12;
+    frame->width = width;
+    frame->height = height;
+    if (av_frame_get_buffer(frame, 32) < 0) {
+        *why = "out of memory";
+        return false;
+    }
+    if (!Converter(AV_PIX_FMT_BGRA)) {
+        *why = "pixel conversion is unavailable";
+        return false;
+    }
+    name = chosen.name;
+    hardware = !IsSoftware(chosen);
+    output_wait_ms = name == "h264_mediacodec" ? 1000.0 / fps : 0.0;
+    return true;
+}
+
+bool Encoder::Impl::OpenCodec(std::string* why) {
+    const AVCodec* codec = avcodec_find_encoder_by_name(backend->name);
     context = avcodec_alloc_context3(codec);
     if (!context) {
         *why = "out of memory";
@@ -254,35 +292,26 @@ bool Encoder::Impl::Start(const Backend& backend, std::string* why) {
     context->color_primaries = AVCOL_PRI_BT709;
     context->color_trc = AVCOL_TRC_BT709;
     context->color_range = AVCOL_RANGE_MPEG;
-    LowLatencyOptions(context, backend);
+    LowLatencyOptions(context, *backend);
     const int result = avcodec_open2(context, codec, nullptr);
     if (result < 0) {
         *why = ErrorText(result);
         return false;
     }
-    frame = av_frame_alloc();
-    packet = av_packet_alloc();
-    if (frames) upload = av_frame_alloc();
-    if (!frame || !packet || (frames && !upload)) {
-        *why = "out of memory";
-        return false;
-    }
-    frame->format = AV_PIX_FMT_NV12;
-    frame->width = width;
-    frame->height = height;
-    if (av_frame_get_buffer(frame, 32) < 0) {
-        *why = "out of memory";
-        return false;
-    }
-    if (!Converter(AV_PIX_FMT_BGRA)) {
-        *why = "pixel conversion is unavailable";
-        return false;
-    }
     if (context->extradata_size > 0) parameter_sets.assign(context->extradata, context->extradata + context->extradata_size);
-    name = backend.name;
-    hardware = !IsSoftware(backend);
-    output_wait_ms = name == "h264_mediacodec" ? 1000.0 / fps : 0.0;
     return true;
+}
+
+bool Encoder::Impl::Renew(std::string* why) {
+    avcodec_free_context(&context);
+    parameter_sets.clear();
+    pts = 0;
+    since_key = 0;
+    std::string reason;
+    if (OpenCodec(&reason)) return true;
+    if (why) *why = "the encoder does not start again: " + reason;
+    avcodec_free_context(&context);
+    return false;
 }
 
 // Full-range RGB to BT.709 limited-range NV12 at the picture's own size; bilinear keeps the chroma of text and edges.
@@ -299,6 +328,8 @@ SwsContext* Encoder::Impl::Converter(AVPixelFormat source) {
 
 bool Encoder::Impl::Run(const uint8_t* bgra, int stride, bool force_key, std::vector<EncodedPacket>& out,
                         std::string* why, bool rgba) {
+    if (force_key && RenewsForKey(*backend) && since_key >= kRenewGapFrames && !Renew(why)) return false;
+    ++since_key;
     if (av_frame_make_writable(frame) < 0) {
         if (why) *why = "frame buffer is busy";
         return false;
@@ -359,6 +390,7 @@ bool Encoder::Impl::Run(const uint8_t* bgra, int stride, bool force_key, std::ve
             encoded.data.insert(encoded.data.begin(), parameter_sets.begin(), parameter_sets.end());
         }
         av_packet_unref(packet);
+        if (encoded.key) since_key = 0;
         out.push_back(std::move(encoded));
     }
     codec_ms = Millis(uploaded, Clock::now());
@@ -374,6 +406,7 @@ bool Encoder::Impl::Prove(Attempt& attempt) {
         if (!Run(grey.data(), width * 4, i == 0, out, &attempt.why)) return false;
         if (!out.empty()) {
             attempt.delay_frames = i;
+            if (RenewsForKey(*backend)) return Renew(&attempt.why);
             pending_key = true;
             return true;
         }
@@ -480,9 +513,10 @@ struct Decoder::Impl {
     double download_ms = 0;
     double codec_ms = 0;
 
-    void Release() {
+    // A GPU device takes longer to create than a stream may wait: a decoder that is only opened again keeps it.
+    void Release(bool keep_device = false) {
         avcodec_free_context(&context);
-        av_buffer_unref(&device);
+        if (!keep_device) av_buffer_unref(&device);
         hw_format = AV_PIX_FMT_NONE;
         sws_freeContext(scaler);
         scaler = nullptr;
@@ -533,7 +567,7 @@ bool Decoder::Impl::Start(bool hardware, std::string* why) {
             *why = "not in this FFmpeg";
             return false;
         }
-        const int result = av_hwdevice_ctx_create(&device, kDecodeDevice, nullptr, nullptr, 0);
+        const int result = device ? 0 : av_hwdevice_ctx_create(&device, kDecodeDevice, nullptr, nullptr, 0);
         if (result < 0) {
             *why = "no device: " + ErrorText(result);
             return false;
@@ -585,8 +619,8 @@ double Decoder::last_download_ms() const { return impl_->download_ms; }
 double Decoder::last_codec_ms() const { return impl_->codec_ms; }
 
 bool Decoder::Open(std::string* why, Preference preference) {
-    Close();
     Impl& impl = *impl_;
+    impl.Release(preference != Preference::SoftwareOnly);
     impl.attempts.clear();
     for (const bool hardware : {true, false}) {
         if (hardware && preference == Preference::SoftwareOnly) continue;

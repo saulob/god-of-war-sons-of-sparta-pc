@@ -209,6 +209,8 @@ final class NativeBridge {
     static native int nativeLauncherAndroidAction();
     /** The address the launcher asked to open (trg::OpenUrl), once; null when none. */
     static native String nativeLauncherTakeLink();
+    /** The text the launcher copied (ImGui::SetClipboardText), once; null when none. */
+    static native String nativeLauncherTakeCopy();
     /** The system picker's answer for the launcher (sos::AndroidPick): a package descriptor it then owns. */
     static native void nativeLauncherPickPackage(int fd);
     /** A chosen folder's copy in the app, which the launcher installs from. */

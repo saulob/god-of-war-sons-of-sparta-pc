@@ -263,7 +263,8 @@ testers, and nothing about performance or compatibility is claimed.
   Android can adjust CPU clocks to the game's frame work; other phones run the game without them, and the game log says
   which case applies. The effect is not measured on a device yet
 - **Online**: an Android player can join a Pit session and host one, using the phone's hardware H.264 encoder or x264
-  as the fallback. Crossplay with Windows, Linux and other phones is untested
+  as the fallback, and crossplay with Windows, Linux and other phones. The connections pass automated tests between real
+  Windows, Linux and Android processes; no Pit run has been played between a phone and another machine yet
 - **Diagnostics**: **Recovery tools > Share device diagnostics** opens the share sheet with a device report that leaves out
   paths and addresses; the app sends nothing by itself
 
@@ -406,7 +407,7 @@ from the `logs` folder.
 - **Android** is a preview run on one phone only. Mali GPUs are unproven, The Pit runs below 30 FPS on that phone, and
   SD card and USB storage, hosting an online session and leaving and returning to the game are not fully validated.
 - **Online co-op** exists only in The Pit of Agonies and has been played only with two instances on one Windows PC and
-  the 1.01 build. Play between two separate computers, the 1.00 build, Linux and Steam Deck is not validated. It needs a
+  the 1.01 build. Runs played between two separate computers, the 1.00 build, Linux, Steam Deck and Android are not validated. It needs a
   direct UDP path between the players, an encoder or enough CPU for x264 on the host, and the online service published
   with this release.
 - **Leaderboards** are tracked by the official client and are not anti-cheat: a modified client or an external editor that

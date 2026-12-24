@@ -1192,4 +1192,75 @@ Crash dump available	Despejo de falha disponível
 Crash dump included	Despejo de falha incluído
 Session outcome	Resultado da sessão
 Vulkan device lost	Perda do dispositivo Vulkan
+%s's game. %s opens the online menu.	Jogo de %s. %s abre o menu online.
+Game menu	Menu do jogo
+\sor\s	\sou\s
+Invite Friend	Convidar amigo
+HOST DISCONNECTED	ANFITRIÃO DESCONECTADO
+SESSION ENDED	SESSÃO ENCERRADA
+Your own game is back, and you can accept a new invitation	Seu próprio jogo voltou, e você pode aceitar um novo convite
+%s left the session	%s saiu da sessão
+The connection to %s was lost	A conexão com %s foi perdida
+The session with %s ended	A sessão com %s terminou
+The session ended.	A sessão terminou.
+Lost contact with %s	O contato com %s foi perdido
+Accepting the invitation	Aceitando o convite
+The invitation expired	O convite expirou
+Could not join The Pit session.	Não foi possível entrar na sessão do Poço.
+Could not show the host's game.	Não foi possível mostrar o jogo do anfitrião.
+Only a relayed connection is available. Watching a game needs a direct connection.	Só há uma conexão pelo relay disponível. Assistir a um jogo exige uma conexão direta.
+The game stream could not start: %s	Não foi possível iniciar a transmissão do jogo: %s
+The host's game could not be shown: %s	Não foi possível mostrar o jogo do anfitrião: %s
+The lobby service did not deliver a session key. Update the lobby service to play online.	O serviço de lobby não entregou uma chave de sessão. Atualize o serviço de lobby para jogar online.
+Unable to connect	Não foi possível conectar
+Unable to connect: %s	Não foi possível conectar: %s
+Player left: %s	Jogador saiu: %s
+%s joined.	%s entrou.
+%s invited you to The Pit.	%s convidou você para o Poço.
+%s wants to be your friend.	%s quer ser seu amigo.
+%s is now your friend.	%s agora é seu amigo.
+Invitation expired	Convite expirado
+Invitation declined	Convite recusado
+The invitation is no longer available.	O convite não está mais disponível.
+Could not return to the title screen. The invitation was not accepted.	Não foi possível voltar à tela de título. O convite não foi aceito.
+Invitation could not be delivered	Não foi possível entregar o convite
+Connection lost	Conexão perdida
+Reconnecting	Reconectando
+Cannot reach the online service. Check your internet connection.	Não é possível acessar o serviço online. Verifique sua conexão com a internet.
+The host left The Pit.	O anfitrião saiu do Poço.
+The Pit session expired.	A sessão do Poço expirou.
+You are now friends.	Agora vocês são amigos.
+Already friends.	Vocês já são amigos.
+Friend request already pending.	Já há um pedido de amizade pendente.
+Not connected to the online service.	Sem conexão com o serviço online.
+Online identity is unavailable.	A identidade online está indisponível.
+Version mismatch	Versões incompatíveis
+No player has that friend code.	Nenhum jogador tem esse código de amigo.
+That player is not your friend.	Esse jogador não é seu amigo.
+Your friend is not online.	Seu amigo não está online.
+One of you is already in a session.	Um de vocês já está em uma sessão.
+Session full	Sessão cheia
+The challenge has already started.	O desafio já começou.
+Waiting for players	Aguardando jogadores
+Too many requests. Try again in a moment.	Muitos pedidos. Tente de novo em instantes.
+The online service needs a different version of the game.	O serviço online exige outra versão do jogo.
+The online service did not accept this game.	O serviço online não aceitou este jogo.
+The connection through the online service is not available.	A conexão pelo serviço online não está disponível.
+The online service refused the request (%s).	O serviço online recusou o pedido (%s).
+The online service answered unexpectedly.	O serviço online respondeu de forma inesperada.
+Your online identity could not be created.	Não foi possível criar sua identidade online.
+Connected.	Conectado.
+Connected · %s ms	Conectado · %s ms
+Cannot open UDP port %s. Another program may already be using it, or network security may be blocking it.	Não foi possível abrir a porta UDP %s. Outro programa pode estar usando essa porta, ou a segurança da rede pode estar bloqueando.
+May be blocked by your network or firewall.	Pode estar bloqueado pela sua rede ou firewall.
+May be blocked by your network or firewall on UDP port %s.	Pode estar bloqueado pela sua rede ou firewall na porta UDP %s.
+UDP endpoint available. Direct peer connectivity will be verified when joining a Pit session.	Endereço UDP disponível. A conexão direta com outros jogadores será verificada ao entrar em uma sessão do Poço.
+UDP endpoint available on UDP port %s. Direct peer connectivity will be verified when joining a Pit session.	Endereço UDP disponível na porta UDP %s. A conexão direta com outros jogadores será verificada ao entrar em uma sessão do Poço.
+UDP endpoint available, but your network's NAT type could not be confirmed (only one STUN server answered). Direct peer connectivity will be verified when joining a Pit session.	Endereço UDP disponível, mas não foi possível confirmar o tipo de NAT da sua rede (só um servidor STUN respondeu). A conexão direta com outros jogadores será verificada ao entrar em uma sessão do Poço.
+UDP endpoint available on UDP port %s, but your network's NAT type could not be confirmed (only one STUN server answered). Direct peer connectivity will be verified when joining a Pit session.	Endereço UDP disponível na porta UDP %s, mas não foi possível confirmar o tipo de NAT da sua rede (só um servidor STUN respondeu). A conexão direta com outros jogadores será verificada ao entrar em uma sessão do Poço.
+UDP endpoint available through your router. Direct peer connectivity will be verified when joining a Pit session.	Endereço UDP disponível pelo seu roteador. A conexão direta com outros jogadores será verificada ao entrar em uma sessão do Poço.
+UDP endpoint available through your router on UDP port %s. Direct peer connectivity will be verified when joining a Pit session.	Endereço UDP disponível pelo seu roteador na porta UDP %s. A conexão direta com outros jogadores será verificada ao entrar em uma sessão do Poço.
+Your router may stop some players from connecting to you.	Seu roteador pode impedir que alguns jogadores se conectem a você.
+Automatic setup is not available on your router.	A configuração automática não está disponível no seu roteador.
+Available. A Pit session that cannot connect directly connects through the online service.	Disponível. Uma sessão do Poço que não consegue se conectar diretamente se conecta pelo serviço online.
 )PTBR";

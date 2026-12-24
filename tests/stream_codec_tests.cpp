@@ -298,7 +298,7 @@ int main(int argc, char** argv) {
         stream::KeyFramePolicy policy;
         uint32_t frame = 0;
         uint64_t pictures = 0, bad_pictures = 0;
-        bool resumed_on_key = false;
+        int resumed_at = 0;
         double now = 0;
         for (int i = 0; i < 90; ++i) {
             now = i / 60.0;
@@ -316,14 +316,14 @@ int main(int argc, char** argv) {
                 DcpStreamCodec::DecodedPicture picture;
                 if (follower.Decode(unit.data.data(), unit.data.size(), picture, &why)) {
                     ++pictures;
-                    if (i > 40 && unit.key) resumed_on_key = true;
+                    if (i > 40 && unit.key && !resumed_at) resumed_at = i;
                     if (MeanAbsoluteError(source, picture.bgra) > 20.0) ++bad_pictures;
                 }
             }
         }
         Check(lossy.stats().frames_recovered >= 1, "a single lost fragment was rebuilt from parity");
         Check(lossy.stats().frames_lost >= 1, "a frame that lost more than its parity was noticed");
-        Check(resumed_on_key, "the stream resumed on a requested key frame");
+        Check(resumed_at > 0 && resumed_at < 55, "the stream resumed on a requested key frame, not on the next periodic one");
         Check(bad_pictures == 0, "no corrupted picture was ever delivered to the display");
         Check(pictures > 45, "most pictures still arrived");
         std::printf("  loss recovery: %llu pictures, %llu frames lost, %llu delta frames held back for the key frame\n",
@@ -417,16 +417,21 @@ int main(int argc, char** argv) {
                 units.push_back(std::move(unit));
             }
         };
-        for (int i = 0; i < 24; ++i) encode(i, i == 0 || i == 12);
+        constexpr int kKeyAsked = int(stream::kMaxDecodeBacklog) + 6;
+        for (int i = 0; i < 52; ++i) encode(i, i == 0 || i == kKeyAsked);
         live.SetBitrate(kKbps / 2);
-        encode(24, true);
+        for (int i = 0; i <= DcpStreamCodec::Encoder::kMaxDelayFrames; ++i) encode(52 + i, i == 0);
         int keys = 0;
         for (const auto& unit : units) {
             if (!unit.key) continue;
             ++keys;
             Check(stream::SelfContained(unit.data), "every key frame carries SPS and PPS ahead of its IDR slice");
         }
-        Check(keys >= 3 && units.front().key, "the first unit after the proof picture, forced keys and a rate change are covered");
+        Check(!units.empty() && units.front().key, "the first unit after the proof picture is a key frame");
+        Check(keys >= 3, "and so is every requested one, also after a rate change");
+        size_t second_key = 1;
+        while (!units[second_key].key) ++second_key;
+        Check(second_key > stream::kMaxDecodeBacklog, "the first chain is longer than the queue");
 
         DcpStreamCodec::Decoder cold;
         Check(cold.Open(&why, decoder_preference), "a cold decoder opens");
@@ -449,16 +454,26 @@ int main(int argc, char** argv) {
                 if (out) ++pictures;
             }
         };
-        for (size_t i = 0; i + 1 < 12; ++i) queue.Push(units[i]);
+        for (size_t i = 0; i < second_key; ++i) queue.Push(units[i]);
         drain();
         Check(errors == 0 && pictures == 0, "after a backlog that cost the key frame nothing reaches the decoder");
-        for (size_t i = 12; i < units.size(); ++i) {
+        for (size_t i = second_key; i < units.size(); ++i) {
             queue.Push(units[i]);
             drain();
         }
-        Check(errors == 0 && pictures >= int(units.size()) - 12 - 2, "the next key frame starts the picture with no error");
+        Check(errors == 0 && pictures >= int(units.size() - second_key) - 2, "the next key frame starts the picture with no error");
         Check(decoder_preference != DcpStreamCodec::Preference::HardwareOnly || decoder_under_test.hardware(),
               "and hardware decoding is kept");
+
+        const bool hardware = decoder_under_test.hardware();
+        const auto reopening = Clock::now();
+        Check(decoder_under_test.Open(&why, decoder_preference), "the decoder opens again for a new stream");
+        Check(decoder_under_test.Decode(units[0].data.data(), units[0].data.size(), picture, &why) || why.empty(), "and takes its key frame");
+        std::printf("  decoder opened again and fed in %.0f ms\n", Millis(reopening, Clock::now()));
+        Check(decoder_under_test.hardware() == hardware, "on the same kind of decoder");
+        Check(decoder_under_test.Open(&why, DcpStreamCodec::Preference::SoftwareOnly) && !decoder_under_test.hardware(),
+              "the software decoder replaces it when asked");
+        Check(decoder_under_test.Decode(units[0].data.data(), units[0].data.size(), picture, &why) || why.empty(), "and decodes too");
     }
 
     // Garbage never crashes the decoder, and the next key frame still works.
