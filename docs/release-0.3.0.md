@@ -16,7 +16,7 @@ outside the repository ([docs/android/SIGNING.md](android/SIGNING.md)).
 Release builds of 0.3.0 ran the game, with its videos, in sessions of several minutes on one motorola edge 30 (Adreno 642L, Android 14, Turnip, game build 1.00).
 The final package must be tried again before it is published. Still untested on any device: Mali GPUs past the first
 start, the Vulkan 1.1/1.2 compatibility profiles, SD card and USB storage. Co-op was played between a Windows PC and that
-phone with game version 1.00 on both; a session between 1.00 and 1.01 has not been played. The `crossplay` group runs the
+phone with game version 1.00 on both, and with 1.00 on the phone and 1.01 on the PC. The `crossplay` group runs the
 online runtimes of Windows, Linux and Android on that phone in every combination of host, guest and game version; the game
 is not part of it.
 

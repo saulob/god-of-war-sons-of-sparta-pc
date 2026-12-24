@@ -198,16 +198,16 @@ try {
     Check ($template.StartsWith('@RELEASE_NOTES@')) 'the template starts with the notes of this version'
     $composed = $template.Replace('@RELEASE_NOTES@', $body)
     function Get-Section([string]$Title) { return [regex]::Match($composed, '(?ms)^## ' + [regex]::Escape($Title) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value }
-    Check ($body.StartsWith("# God of War: Sons of Sparta PC v$released - Android Preview")) 'the title is the port name, the version and the headline'
+    Check ($body.StartsWith("# God of War: Sons of Sparta PC v$released - Official Android Release")) 'the title is the port name, the version and the headline'
     Check ($body -match 'unofficial PC port' -and $body -match 'not affiliated with or endorsed by Sony Interactive Entertainment, Santa Monica Studio') 'it calls the port unofficial and names who it is not affiliated with'
-    Check ($released -ne '' -and $composed -notmatch '(?i)first release|first PC release|\bofficial\b') 'it reads neither as the first release nor as an official one'
+    Check ($released -ne '' -and ($composed -replace '(?i)official( Android)?( \(ARM64\))? release') -notmatch '(?i)first release|first PC release|\bofficial\b') 'only the Android release is called official, and nothing reads as the first release of the port'
     Check ($body -match '\*\*No game files are included\.\*\*' -and $body -match 'CUSA57767` USA \*\*1\.00\*\*' -and $body -match 'CUSA57767` USA \*\*1\.01\*\*') 'the no-game-files notice names both supported builds'
     $sections = @([regex]::Matches($composed, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
     Check (($sections -join '|') -eq 'Android debut|Graphics and compatibility|Performance and stability|Gameplay fixes|Launcher and quality of life|Bug fixes and diagnostics|Supported platforms|Known limitations|Validation|Installation and downloads|VirusTotal|Credits') "the sections are in order ($($sections -join ', '))"
     Check ($template.Contains('@RECOMPLAUNCHER_UPGRADE@')) 'the notes take the manual upgrade warning from the release run'
 
     $android = Get-Section 'Android debut'
-    Check ($android -match 'preview' -and $android -match 'one phone only' -and $android -match '4 KiB' -and $android -match 'Uninstalling the app deletes them') 'Android is a preview tried on one phone, with its page size and save warnings'
+    Check ($body -match 'first official Android \(ARM64\) release' -and $android -match 'Motorola Edge 30 running Android 14' -and $android -match 'Device coverage is still limited' -and $android -match '4 KiB' -and $android -match 'Uninstalling the app deletes them') 'Android is official, with its tested phone, limited coverage, page size and save warnings'
     $highlights = $composed.Substring(0, [Math]::Max(0, $composed.IndexOf('## Supported platforms')))
     Check ($highlights -match '## Android debut' -and $highlights -notmatch '(?i)leaderboard|troph|remote play|recomplauncher') 'features of the previous release are not announced as new'
     $graphics = Get-Section 'Graphics and compatibility'
@@ -222,7 +222,7 @@ try {
     Check (@($issueLinks | Where-Object { $_.Groups[2].Value -ne "$issues$($_.Groups[1].Value)" }).Count -eq 0 -and @('2', '3', '4', '9', '10', '13' | Where-Object { @($issueLinks | ForEach-Object { $_.Groups[1].Value }) -notcontains $_ }).Count -eq 0) 'every issue link matches its number and the issues of this version are linked'
     Check (@('SOS-SYM9S8', 'SOS-CAKPCQ', 'SOS-T4JUYZ', 'issues/2)' | Where-Object { (Get-ReportRow $_) -notmatch 'awaiting player confirmation' }).Count -eq 0) 'the candidate fixes await player confirmation'
     Check ((Get-ReportRow 'SOS-L2MHVS') -match 'cause of the slow load is not known.*Diagnostics improved' -and (Get-ReportRow 'issues/4)') -match 'Not fixed' -and (Get-ReportRow 'issues/13)') -match 'Under investigation' -and (Get-ReportRow 'issues/10)') -match 'Awaiting information') 'what has no fix says so'
-    Check ($highlights -match 'pass automated tests between the three platforms, and co-op was played by hand between Windows and Android with game version 1\.00 on both' -and $highlights -match 'mix the two versions have passed \*\*automated tests only\*\*' -and $highlights -match 'same port version') 'it states what crossplay was played, the untested mix of game versions and the port version requirement'
+    Check ($highlights -match 'pass automated tests between the three platforms' -and $highlights -match 'played in the real game between an Android phone on 1\.00 and a Windows PC on 1\.01' -and $highlights -match 'other mixed combinations have passed \*\*automated tests only\*\*' -and $highlights -match 'same port version') 'it states what crossplay was played, what only automated tests cover and the port version requirement'
     $limitations = Get-Section 'Known limitations'
     Check ($limitations -match 'one tested phone' -and $limitations -match 'two instances on one Windows PC and the 1\.01 build' -and $limitations -match 'issues/3\)' -and $limitations -match 'need confirmation on real hardware') 'the limitations keep Android, online, Intel and DLSS'
 
@@ -254,7 +254,7 @@ try {
 
     Write-Step 'The README'
     $readme = Get-Content -LiteralPath (Join-Path $root 'README.md') -Raw -Encoding UTF8
-    foreach ($badge in 'https://img.shields.io/github/v/release/saulob/god-of-war-sons-of-sparta-pc?', 'https://img.shields.io/github/downloads/saulob/god-of-war-sons-of-sparta-pc/total?', 'platforms-Windows%20%7C%20Linux%20experimental%20%7C%20Steam%20Deck%20experimental') {
+    foreach ($badge in 'https://img.shields.io/github/v/release/saulob/god-of-war-sons-of-sparta-pc?', 'https://img.shields.io/github/downloads/saulob/god-of-war-sons-of-sparta-pc/total?', 'platforms-Windows%20%7C%20Linux%20%7C%20Steam%20Deck%20%7C%20Android') {
         Check ($readme.Contains($badge)) "the README has the badge $badge"
     }
     Check ($readme -notmatch '(?i)dragons-crown-pro-pc|DragonsCrownProPC|OpenCrown|Boss Battle|dragons_crown') 'the README links no other port and copies none of its features'
@@ -264,8 +264,8 @@ try {
     $sectionNames = @([regex]::Matches($readme, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
     Check ($sectionNames.IndexOf("What's new in v$released") -eq 0 -and $sectionNames.IndexOf('Features') -eq 1 -and $sectionNames.IndexOf('Online play') -eq 2 -and $sectionNames.IndexOf('Leaderboards and statistics') -eq 3) "the README opens with what is new in v$released, the features, Online play and the leaderboards ($($sectionNames[0..3] -join ', '))"
     $new = [regex]::Match($readme, '(?ms)^## What''s new in v' + [regex]::Escape($released) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value
-    $newItems = @('Android (preview)', 'Language selector', 'Automatic aspect ratio', 'Loading indicator', 'Graphics and compatibility', 'Performance and stability', 'Gameplay fixes')
-    Check (@($newItems | Where-Object { -not $new.Contains("- **$_**") }).Count -eq 0 -and $new -match 'one phone only' -and $new -match 'not yet confirmed on real Intel hardware' -and $new -notmatch '(?i)leaderboard|troph|remote play|recomplauncher') 'the README lists what this version adds, Android first, and repeats no feature of the previous release as new'
+    $newItems = @('Android', 'Language selector', 'Automatic aspect ratio', 'Loading indicator', 'Graphics and compatibility', 'Performance and stability', 'Gameplay fixes')
+    Check (@($newItems | Where-Object { -not $new.Contains("- **$_**") }).Count -eq 0 -and $new -match 'Motorola Edge 30' -and $new -match 'not yet confirmed on real Intel hardware' -and $new -notmatch '(?i)leaderboard|troph|remote play|recomplauncher') 'the README lists what this version adds, Android first, and repeats no feature of the previous release as new'
     $featureTitles = @([regex]::Matches($readme, '(?m)^### (Online and community|Gameplay|Graphics and display|Controllers|Launcher and platforms)\s*$') | ForEach-Object { $_.Groups[1].Value })
     Check ($featureTitles.Count -eq 5) 'the features are grouped under online and community, gameplay, graphics, controllers and the launcher'
     $online = [regex]::Match($readme, '(?ms)^## Online play\r?\n(.*?)(?=^## |\z)').Groups[1].Value -replace '\s+', ' '
@@ -273,7 +273,7 @@ try {
     Check ($online -match 'Kratos' -and $online -match 'Deimos' -and $online -match 'friend codes' -and $online -match 'Invite Friend' -and $online -match 'Connection test' -and $online -match 'Disconnect' -and $online -match 'SESSION ENDED' -and $online -match 'HOST DISCONNECTED') 'it explains the characters, friends, invitations, the connection test and how a session is left or ends'
     Check ($online -match 'direct UDP' -and $online -match 'AES-256-GCM' -and $online -match 'there is no relayed play' -and $online -match 'H\.264' -and $online -match 'Remote control of the second player') 'it explains the encrypted peer-to-peer stream and the remote second controller'
     Check ($online -match "The guest's saves are protected" -and $online -match 'Cheats are disabled while Online play is On' -and $online -match '\(docs/ONLINE\.md\)') 'it states the guest save protection, the cheat lock and links the online documentation'
-    Check ($online -match 'two instances on one Windows PC with the 1\.01 build' -and $online -match 'a Windows PC with an Android phone, both on 1\.00' -and $online -match 'mix 1\.00 and 1\.01 have passed automated tests only' -and $online -match 'two separate PCs, Linux and Steam Deck has \*\*not\*\* been validated') 'it states what was validated and what was not'
+    Check ($online -match 'two instances on one Windows PC with the 1\.01 build' -and $online -match 'a Windows PC with an Android phone, both on 1\.00 and with 1\.00 on the phone and 1\.01 on the PC' -and $online -match 'Other mixes of 1\.00 and 1\.01 have passed automated tests only' -and $online -match 'two separate PCs, Linux and Steam Deck has \*\*not\*\* been validated') 'it states what was validated and what was not'
     $boardsReadme = [regex]::Match($readme, '(?ms)^## Leaderboards and statistics\r?\n(.*?)(?=^## |\z)').Groups[1].Value -replace '\s+', ' '
     Check ($boardsReadme -match 'Players' -and $boardsReadme -match 'My Records' -and $boardsReadme -match 'Participation is optional' -and $boardsReadme -match 'never cleared' -and $boardsReadme -match 'not anti-cheat') 'the README documents the leaderboards, optional participation and the integrity rules'
     Check ($readme -notmatch '(?i)starting with the next release|pending confirmation after submission' -and $readme -notmatch $retired) 'the README has no obsolete next-release wording and no retired online play'

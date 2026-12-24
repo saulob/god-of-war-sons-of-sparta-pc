@@ -307,7 +307,7 @@ struct ModelVerdict {
 };
 
 /// How a package's declared GPUs match this GPU. Only Declared is a model its upstream lists; Unknown is shown as such
-/// and stays an experimental choice; Incompatible is a GPU the driver cannot run on.
+/// and stays a choice with limited testing; Incompatible is a GPU the driver cannot run on.
 inline ModelVerdict ModelFit(const Package& package, const Facts& facts) {
     switch (package.family) {
     case Family::Turnip:
@@ -321,7 +321,7 @@ inline ModelVerdict ModelFit(const Package& package, const Facts& facts) {
         }
         const int model = AdrenoModel(facts.chip_id);
         if (model && DeclaresModel(package.experimental_gpus, std::to_string(model))) {
-            return {Fit::Unknown, "Adreno " + std::to_string(model) + " is experimental or unstable in this driver"};
+            return {Fit::Unknown, "Adreno " + std::to_string(model) + " has limited testing or is unstable in this driver"};
         }
         return {Fit::Declared, adreno + " is a declared GPU"};
     }
@@ -585,8 +585,8 @@ inline const char* Compatibility(const Facts& facts) {
         }
         return "Adreno without bundled Turnip: system or imported driver";
     }
-    if (facts.mali_device) return "experimental (Arm Mali: system driver, or a bundled or imported PanVK by choice)";
-    return "experimental (not an Adreno or Mali GPU)";
+    if (facts.mali_device) return "limited device testing (Arm Mali: system driver, or a bundled or imported PanVK by choice)";
+    return "limited device testing (not an Adreno or Mali GPU)";
 }
 
 /// An ELF64 little-endian AArch64 shared object; empty when it is one, else why not.

@@ -22,7 +22,7 @@ constexpr char kAutomaticTopic[] =
 constexpr char kSystemTopic[] = "The Vulkan driver of your phone's own Android system.";
 constexpr char kTurnipTopic[] = "Mesa's driver for Qualcomm Adreno GPUs. It does not run on Mali.";
 constexpr char kPanVkTopic[] =
-    "Mesa's experimental driver for Arm Mali GPUs, used when you choose it or on a phone where Automatic recommends it. "
+    "Mesa's driver for Arm Mali GPUs, with limited device testing, used when you choose it or on a phone where Automatic recommends it. "
     "Results differ between builds and phones: one can work while another shows a broken picture or stops.";
 constexpr char kCompatibilityTopic[] =
     "Only drivers for your GPU family are offered. A GPU its authors declare is not a GPU tested with this game. The "
@@ -280,7 +280,7 @@ void AndroidDriverPage::Suggestion(trg::Ui& ui) {
             android_driver::AutoUses(catalog, next, entry)) {
             continue;
         }
-        const std::string text = std::string(Tr("Suggested for this GPU (experimental, chosen by you):")) + " " +
+        const std::string text = std::string(Tr("Suggested for this GPU (limited testing, chosen by you):")) + " " +
                                  entry.Label();
         ImGui::PushStyleColor(ImGuiCol_Text, ui.theme().dim);
         ImGui::TextWrapped("%s", text.c_str());
@@ -363,7 +363,7 @@ std::string AndroidDriverPage::Technical(const android_driver::Entry& entry, con
     line("Vendor:", entry.vendor);
     line("Author:", entry.author);
     if (entry.min_api > 0) line("Android API", std::to_string(entry.min_api) + "+");
-    if (entry.experimental) text += "\n" + std::string(Tr("Experimental"));
+    if (entry.experimental) text += "\n" + std::string(Tr("Limited testing"));
     line("GPUs:", entry.gpus);
     line("GPU memory modes:", entry.memory_modes);
     if (android_driver::NamesGpu(entry.sysmem_gpus, device)) text += "\n" + std::string(Tr("This driver uses SYSMEM on this GPU."));

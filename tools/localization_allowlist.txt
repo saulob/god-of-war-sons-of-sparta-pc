@@ -2,15 +2,14 @@
 # Names of the game, products, systems and drivers
 God of War: Sons of Sparta
 Sons of Sparta PC\n
-(experimental)
 Windows
 Linux
 Vulkan
 Direct3D 11 (experimental)
 OpenGL (experimental)
-Android ARM64 (experimental)
-Android x86-64 (experimental)
-Linux x86-64 (experimental)
+Android ARM64
+Android x86-64
+Linux x86-64
 Mesa Turnip
 Mesa Turnip Legacy
 Turnip (Mesa)

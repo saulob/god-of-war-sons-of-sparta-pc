@@ -188,12 +188,12 @@ Identical to Dragon's Crown Pro PC: same packages, versions, SHA-256 of the pack
 licenses (`android\drivers\*.txt`, `android\licenses\drivers\`). `tests\android\android_package_tests.ps1` pins every
 hash.
 
-| Id | Name | Version | GPU | Min. Android API | Experimental |
+| Id | Name | Version | GPU | Min. Android API | Limited testing |
 |---|---|---|---|---|---|
 | `turnip` | Turnip (Mesa) | 26.3.1 | Adreno 6xx/7xx | 34 | no |
 | `turnip-legacy` | Turnip Legacy (Mesa) | 26.3.1 | Adreno 6xx/7xx | 29 | no |
 | `turnip-faux123` | Turnip Faux123 | 1.3.1 | Adreno 6xx/7xx/8xx | 30 | no |
-| `turnip-stable-v2` | Stable Turnip v2 | 26.2.3 | Adreno 6xx/7xx/8xx (812 experimental; 710, 720, 722 unstable) | 34 | yes |
+| `turnip-stable-v2` | Stable Turnip v2 | 26.2.3 | Adreno 6xx/7xx/8xx (812 limited testing; 710, 720, 722 unstable) | 34 | yes |
 | `panvk-faux123` | PanVK Faux123 | 2.0.0 | Mali G57 G77 G610 G615 G710 (4 KiB pages only) | 29 | yes |
 | `panvk-jimvulkan` | PanVK JimVulkan | r10 | Mali G31 G51 G52 G71 G72 G76 G57 G68 G77 G78 G610 G615 G710 G715 G720 G925 G1-Ultra | 31 | yes |
 | `panvk-kbase` | PanVK Kbase | 26.3.1 | Mali G72 G52 G57 G78 G710 G615 G715 G720 G925 G1-Ultra | 29 | yes |
@@ -205,7 +205,7 @@ downloaded on the phone.
 ### Stable Turnip v2 and GPU Memory Mode
 
 **Stable Turnip v2** is whitebelyash's community build of Mesa 26.2.3 (`fbc44a3bcc`, the plain `stu_v2` package, not the
-*sync* variant), taken from Dragon's Crown Pro PC 2.1.0. It is experimental. Its `meta.json` states API 28, but the
+*sync* variant), taken from Dragon's Crown Pro PC 2.1.0. It has had limited device testing. Its `meta.json` states API 28, but the
 library needs Android 14 (API 34), so the app requires that. Its author reports a broken picture on Adreno 830 with GMEM
 (tile memory) rendering and advises `TU_DEBUG=sysmem`; a Dragon's Crown Pro PC player reported its Issue #84 layer
 corruption gone on one Adreno 830 phone with this driver and SYSMEM. As with the realme recommendation above, that
@@ -242,7 +242,7 @@ Both come from Dragon's Crown Pro PC 2.1.0:
 
 - **Quad Rendering** (a **Display** row, Android only, applied at the next game start; `quad_list_route` in
   `sons_of_sparta.ini`): **Default** keeps the proven tessellation route. **Tessellation** names it explicitly.
-  **Geometry Shader** and **Indexed Triangles (Experimental)** are experimental routes for GPUs that draw some quads
+  **Geometry Shader** and **Indexed Triangles** are alternative routes with limited device testing for GPUs that draw some quads
   as flat triangles; the triangles route expands direct quad list draws into an index list (indirect draws stay on
   tessellation). Neither is confirmed on a device. The log shows `quad lists: ... route` and the video core's `Quad
   lists: ... route requested, using ...` line.

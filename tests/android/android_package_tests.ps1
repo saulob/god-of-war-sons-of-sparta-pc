@@ -926,7 +926,7 @@ Test-Case ($bootSource -match '(?s)dcp_adpf_configure\(\);\s*dcp_adpf_register_c
     $hostStart -match 'release_guest_state\(t\);\s*#ifdef __ANDROID__\s*dcp_adpf_unregister_current_thread\(\);' -and $threadSource.Contains('dcp_adpf_guest_thread_named(name);') -and
     $swapSource.Contains('DcpAdpf::OnFlip();') -and (Get-Content -LiteralPath (Join-Path $root 'android\native\gpu_window_android.cpp') -Raw).Contains('dcp_adpf_set_background(background);')) 'Android Performance Hints: each run configures, registers the game thread, leaves exited guest threads, follows the background, logs its state during the run and at its end, and shuts down'
 Test-Case ($bootSource.Contains('setenv("SOS_QUAD_LIST_ROUTE", route, 1);') -and $bootSource.Contains('unsetenv("SOS_QUAD_LIST_ROUTE");') -and
-    $bootSource.Contains('strcmp(value, "triangles") == 0 ? "triangles"') -and $launcherSource.Contains('{"triangles", "Indexed Triangles (Experimental)"}')) 'Display: Quad Rendering reaches the video core'
+    $bootSource.Contains('strcmp(value, "triangles") == 0 ? "triangles"') -and $launcherSource.Contains('{"triangles", "Indexed Triangles"}')) 'Display: Quad Rendering reaches the video core'
 $hintOption = 'Performance ?Hints|android_performance_hints'
 $optionSources = @(Get-ChildItem -LiteralPath (Join-Path $root 'launcher') -Recurse -File -Include '*.cpp', '*.h', '*.c', '*.inc' | Where-Object { $_.Name -ne 'bug_report.cpp' }) +
     @(Get-ChildItem -LiteralPath (Join-Path $root 'android\app\src\main') -Recurse -File -Include '*.java', '*.xml')

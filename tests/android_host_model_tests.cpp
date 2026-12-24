@@ -349,7 +349,7 @@ static void driver_cases() {
               !MapsName(maps, "/y-1/libvulkan_panfrost.so") && !MapsName(maps, ""),
           "driver: the package library is found in the process maps by its whole path");
     check(std::string(Compatibility(adreno)).find("bundled Turnip (not validated") != std::string::npos &&
-              std::string(Compatibility(mali)).rfind("experimental", 0) == 0,
+              std::string(Compatibility(mali)).rfind("limited device testing", 0) == 0,
           "driver: compatibility wording");
     unsigned char elf[64] = {0x7f, 'E', 'L', 'F', 2, 1};
     elf[16] = 3;
@@ -413,7 +413,7 @@ static void driver_fit_cases() {
     const Facts g715 = mali_device("Mali-G715-Immortalis MC11", 34);
     const ModelVerdict faux715 = ModelFit(faux, g715);
     check(faux715.fit == Fit::Unknown && faux715.why.find("G715") != std::string::npos && Incompatibility(faux, g715).empty(),
-          "fit: G715 is not declared by PanVK faux123: unknown, still an experimental choice");
+          "fit: G715 is not declared by PanVK faux123: unknown, still a choice with limited testing");
     check(ModelFit(jim, g715).fit == Fit::Declared && ModelFit(kbase, g715).fit == Fit::Declared,
           "fit: G715 is declared by PanVK JimVulkan and PanVK Kbase");
     check(ModelFit(kbase, mali_device("Immortalis-G720 MC12", 34)).fit == Fit::Declared &&
@@ -439,7 +439,7 @@ static void driver_fit_cases() {
     check(Choose(Request::Extra, chosen).Custom(), "fit: a declared PanVK chosen by hand loads");
     chosen.extra = kbase;
     check(Choose(Request::Extra, chosen).Custom() && ModelFit(kbase, chosen).fit == Fit::Unknown,
-          "fit: an undeclared model keeps the experimental choice by hand");
+          "fit: an undeclared model stays a choice by hand");
     check(!Choose(Request::Auto, chosen).Custom(), "fit: Automatic never loads PanVK on Mali");
 
     // Android API: PanVK JimVulkan needs API 31 (Android 12).
@@ -586,7 +586,7 @@ static void driver_memory_cases() {
         Facts device = phone;
         device.chip_id = chip;
         check(ModelFit(device.extra, device).fit == Fit::Unknown && Incompatibility(device.extra, device).empty(),
-              "memory: Adreno 812, 710, 720 and 722 are offered as experimental");
+              "memory: Adreno 812, 710, 720 and 722 are offered with limited testing");
     }
     for (const std::uint32_t chip : {0x06030500u, 0x07030001u}) {
         Facts device = phone;

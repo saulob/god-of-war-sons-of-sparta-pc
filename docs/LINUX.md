@@ -2,7 +2,7 @@
 
 God of War: Sons of Sparta PC targets **Linux x86_64** with a minimum baseline of **Ubuntu 20.04 (`glibc 2.31`)** so the AppImage runs across Ubuntu 20.04+, modern desktop distributions, and SteamOS / Steam Deck.
 
-> **Runtime status (v0.3.0):** Experimental. Linux builds, headless tests, ELF/glibc checks, and AppImage extraction checks are verified automatically. The release includes fixes based on reports from real Linux and Steam Deck systems, but runtime coverage is still more limited than on Windows. Online co-op has not been played on Linux or Steam Deck (see [ONLINE.md](ONLINE.md)).
+> **Runtime status (v0.3.0):** Compatibility may vary. Linux builds, headless tests, ELF/glibc checks, and AppImage extraction checks are verified automatically. The release includes fixes based on reports from real Linux and Steam Deck systems, but runtime coverage is still more limited than on Windows. Online co-op has not been played on Linux or Steam Deck (see [ONLINE.md](ONLINE.md)).
 
 `tools/package-linux.sh` inspects the Release executable and every bundled library after packaging and refuses any
 imported `GLIBC_` version above **2.31**, the baseline. The highest `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions of

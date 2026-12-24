@@ -414,7 +414,7 @@ static void note_quad_list_route(const char *key, const char *value, void *user)
     *route = strcmp(value, "geometry") == 0 ? "geometry" : strcmp(value, "triangles") == 0 ? "triangles" : NULL;
 }
 
-/* The desktop's SOS_QUAD_LIST_ROUTE: an experimental Vulkan route for quad lists, tessellation unless
+/* The desktop's SOS_QUAD_LIST_ROUTE: an alternative Vulkan route for quad lists, tessellation unless
  * sons_of_sparta.ini names geometry or triangles. */
 static void apply_render_settings(Out *o, const char *user_dir) {
     char settings[4200];
@@ -423,7 +423,7 @@ static void apply_render_settings(Out *o, const char *user_dir) {
     dcp_ini_visit(settings, note_quad_list_route, &route);
     if (route) {
         setenv("SOS_QUAD_LIST_ROUTE", route, 1);
-        say(o, "quad lists: %s route (quad_list_route = %s in sons_of_sparta.ini, experimental)\n", route, route);
+        say(o, "quad lists: %s route (quad_list_route = %s in sons_of_sparta.ini, limited device testing)\n", route, route);
     } else {
         unsetenv("SOS_QUAD_LIST_ROUTE");
     }

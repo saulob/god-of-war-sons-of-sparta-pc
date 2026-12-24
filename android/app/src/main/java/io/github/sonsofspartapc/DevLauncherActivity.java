@@ -97,7 +97,7 @@ public final class DevLauncherActivity extends Activity {
         String vmArch = System.getProperty("os.arch");
         int exeMachine = ExecutionEnvironment.elfMachine(new File("/proc/self/exe"));
         environment = ExecutionEnvironment.classify(abi, vmArch, exeMachine);
-        facts = "Sons of Sparta PC " + BuildConfig.VERSION_NAME + " (Android " + abi + ", experimental)\n"
+        facts = "Sons of Sparta PC " + BuildConfig.VERSION_NAME + " (Android " + abi + ")\n"
                 + "build: " + BuildConfig.SOS_BUILD_FINGERPRINT + "\n"
                 + "package: " + getPackageName() + "\n"
                 + "session log: " + (sessionLog != null ? sessionLog.getName() : logError) + "\n"
@@ -180,7 +180,7 @@ public final class DevLauncherActivity extends Activity {
     /** Packages without the video core: the development screen, the only one they have. */
     private void developmentControls(LinearLayout column) {
         TextView title = new TextView(this);
-        title.setText("Sons of Sparta PC\n" + text.t("Android development build (experimental)"));
+        title.setText("Sons of Sparta PC\n" + text.t("Android development build"));
         title.setTextSize(20);
         column.addView(title);
         if (environment == ExecutionEnvironment.Kind.ARM64_TRANSLATED) {
@@ -242,7 +242,7 @@ public final class DevLauncherActivity extends Activity {
             keys.add(DriverSelection.EXTRA);
             ids.add(pin.id);
             names.add(String.format(Locale.ROOT, text.t("Bundled %s (no fallback)"),
-                    pin.name + " " + pin.version + (pin.experimental ? " " + text.t("(experimental)") : "")));
+                    pin.name + " " + pin.version + (pin.experimental ? " " + text.t("(limited testing)") : "")));
         }
         String[] labels = names.toArray(new String[0]);
         new AlertDialog.Builder(this).setTitle(text.t("Vulkan driver")).setItems(labels, (dialog, which) -> {

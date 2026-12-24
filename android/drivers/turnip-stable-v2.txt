@@ -9,7 +9,7 @@ family          turnip
 vendor          Mesa
 author          whitebelyash
 experimental    yes
-gpus            Adreno 6xx, 7xx and 8xx (812 experimental; 710, 720 and 722 unstable)
+gpus            Adreno 6xx, 7xx and 8xx (812 limited testing; 710, 720 and 722 unstable)
 mesa-commit     fbc44a3bcc21f8a503fde9cca99d8a7a8e3fb956
 source          https://github.com/whitebelyash/AdrenoToolsDrivers
 corresponding-source https://github.com/whitebelyash/mesa-unified/tree/fbc44a3bcc21f8a503fde9cca99d8a7a8e3fb956

@@ -10,7 +10,7 @@
 
 Extract the ZIP into a writable folder and run **sons_of_sparta.exe**
 
-### Linux x86-64 / Steam Deck (experimental)
+### Linux x86-64 / Steam Deck
 
 [Download @LINUX_ASSET@](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v@VERSION@/@LINUX_ASSET@)
 
@@ -18,7 +18,7 @@ Extract the ZIP into a writable folder and run **sons_of_sparta.exe**
 
 Make the AppImage executable and run it. It falls back to extract-and-run automatically where FUSE is not available
 
-### Android ARM64 (preview)
+### Android ARM64
 
 [Download @ANDROID_ASSET@](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/download/v@VERSION@/@ANDROID_ASSET@)
 

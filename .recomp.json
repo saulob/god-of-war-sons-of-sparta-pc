@@ -20,10 +20,11 @@
   "targets": [
     "Windows",
     "Linux",
-    "Steam Deck"
+    "Steam Deck",
+    "Android"
   ],
   "toolchain": "shadPS4-derived runtime",
-  "approach": "Original PS4 x86-64 game code running natively on Windows and Linux through replacement PS4 system libraries and a Vulkan renderer derived from shadPS4",
+  "approach": "Original PS4 x86-64 game code running natively on Windows and Linux, and through the FEXCore translator on Android ARM64, with replacement PS4 system libraries and a Vulkan renderer derived from shadPS4",
   "maintainers": [
     {
       "name": "saulob",
@@ -53,5 +54,5 @@
     "FSR",
     "AppImage"
   ],
-  "notes": "Public native PC release v0.3.0, with Exclusive Online Co-op in The Pit of Agonies: Kratos and Deimos with one invited friend through an integrated Remote Play of the original local co-op (the host runs the game and streams picture and sound peer to peer, the guest's controller plays the second character), plus Worldwide Leaderboards, trophy unlocking and notifications, friends and invitations, RecompLauncher integration, and changes for legacy Intel Gen9 graphics that are not yet confirmed on real hardware. Online co-op is exclusive to The Pit of Agonies and has been played only with two instances on one Windows PC and the 1.01 build; the story campaign stays single-player. Optional cheats with a rebindable in-game menu (all Off by default and disabled while Online play is On). Reveal Full Map, Skip Dialogue with configurable shortcuts and Cutscene Fast Forward, Skip Intro, Unlock The Pit Early and Unlock Hermes Mode. Windows x64 is the primary target. Experimental Linux and Steam Deck AppImage: runtime coverage is still more limited than on Windows. True Ultrawide Hor+ for 21:9 and 32:9. Rendering up to 4K. Frame rates up to 240 FPS and Unlimited. Original local two-player co-op with Kratos and Deimos in The Pit. Xbox and PlayStation controller support. TRG launcher with direct installation from the user's own compatible PS4 package. No game files are included."
+  "notes": "Public native PC release v0.3.0, with the first official Android (ARM64) release. Android support has been tested on a Motorola Edge 30 running Android 14, including online co-op with Windows. Compatibility and performance may vary across devices. Includes Exclusive Online Co-op in The Pit of Agonies: Kratos and Deimos with one invited friend through an integrated Remote Play of the original local co-op (the host runs the game and streams picture and sound peer to peer, the guest's controller plays the second character), plus Worldwide Leaderboards, trophy unlocking and notifications, friends and invitations, RecompLauncher integration, and changes for legacy Intel Gen9 graphics that are not yet confirmed on real hardware. Online co-op is exclusive to The Pit of Agonies and has been played with two instances on one Windows PC and between a Windows PC and an Android phone; the story campaign stays single-player. Optional cheats with a rebindable in-game menu (all Off by default and disabled while Online play is On). Reveal Full Map, Skip Dialogue with configurable shortcuts and Cutscene Fast Forward, Skip Intro, Unlock The Pit Early and Unlock Hermes Mode. Windows x64 is the primary target. Linux and Steam Deck AppImage, compatibility may vary: runtime coverage is still more limited than on Windows. True Ultrawide Hor+ for 21:9 and 32:9. Rendering up to 4K. Frame rates up to 240 FPS and Unlimited. Original local two-player co-op with Kratos and Deimos in The Pit. Xbox and PlayStation controller support. TRG launcher with direct installation from the user's own compatible PS4 package. No game files are included."
 }

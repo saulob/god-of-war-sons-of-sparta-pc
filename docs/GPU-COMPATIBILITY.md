@@ -163,14 +163,14 @@ None of these changes has been checked on a GPU yet.
   `GENERAL` layout. Devices with the extension keep the feedback loop layout.
 - Without per-pipeline provoking vertex mode, a change between first and last provoking vertex
   ends the render pass.
-- `SOS_QUAD_LIST_ROUTE=geometry` is an experimental route: quad lists drawn by a vertex shader
+- `SOS_QUAD_LIST_ROUTE=geometry` is an alternative route with limited device testing: quad lists drawn by a vertex shader
   alone become four-vertex primitives that a generated geometry shader turns into two triangles
   (corners 0, 1, 3, 2), and a flat input takes the quad's provoking vertex on both triangles. On
   Android, `quad_list_route = geometry` in `sons_of_sparta.ini` sets it. It is off by default and
   needs geometry shaders; without them, for rect lists, and for draws with guest tessellation or
   geometry stages, tessellation stays.
-- `SOS_QUAD_LIST_ROUTE=triangles` (Android: **Quad Rendering > Indexed Triangles (Experimental)**)
-  is another experimental route from Dragon's Crown Pro PC 2.1.0: a direct quad list draw is
+- `SOS_QUAD_LIST_ROUTE=triangles` (Android: **Quad Rendering > Indexed Triangles**)
+  is another alternative route, from Dragon's Crown Pro PC 2.1.0: a direct quad list draw is
   expanded into an index list of two triangles per quad (keeping the provoking vertex and the
   winding, primitive restart resolved during the expansion), without tessellation or geometry
   shaders. Indirect draws stay on tessellation. Off by default.

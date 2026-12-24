@@ -82,7 +82,7 @@ vk::AccessFlags2 ShaderAccess(bool is_written) {
 void InitAmdWaterFix(const Instance& instance) {
     const u32 vendor = instance.GetVendorID();
     DcpAmdWaterFix::State().Init(vendor);
-    std::printf("GPU: experimental AMD water workaround %s (vendor %#06x, %s)\n",
+    std::printf("GPU: AMD water workaround (not a proven fix) %s (vendor %#06x, %s)\n",
                 DcpAmdWaterFix::State().On() ? "on" : "off", vendor,
                 instance.IsAttachmentFeedbackLoopLayoutSupported() ? "feedback loop layout"
                                                                    : "snapshot fallback");

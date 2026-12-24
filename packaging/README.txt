@@ -20,7 +20,7 @@ Both 1.00 and 1.01 expose equivalent features.
 Requirements
 ------------
 - Windows x64 (Windows 10/11) or Linux x86_64 (glibc 2.31+ / Ubuntu 20.04+;
-  Linux and Steam Deck remain experimental: the release includes fixes from
+  On Linux and Steam Deck compatibility may vary: the release includes fixes from
   real Linux and Steam Deck reports, but runtime coverage is still more limited
   than on Windows)
 - Vulkan 1.3-capable GPU with current graphics drivers (Vulkan 1.1 and 1.2

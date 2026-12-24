@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Builds the experimental Android package (android\, libsos_android.so + development launcher) with Gradle and the NDK.
+  Builds the Android package (android\, libsos_android.so + development launcher) with Gradle and the NDK.
 .DESCRIPTION
   Incremental: Gradle and CMake reuse what is current. Everything is discovered or read from android\gradle.properties:
   the Android SDK (ANDROID_HOME, ANDROID_SDK_ROOT or %LOCALAPPDATA%\Android\Sdk), its SDK Manager, a JDK 17 or newer and

@@ -286,7 +286,7 @@ final class VulkanDriverStore {
         }
         StringBuilder bundled = new StringBuilder();
         for (DriverPackage.Pin pin : pins) {
-            bundled.append("\n  ").append(pin.name).append(' ').append(pin.version).append(pin.experimental ? " (experimental)" : "")
+            bundled.append("\n  ").append(pin.name).append(' ').append(pin.version).append(pin.experimental ? " (limited testing)" : "")
                     .append(": Android API ").append(pin.minApi).append(" or newer, ").append(pin.gpus);
         }
         if (pins.isEmpty()) bundled.append(" none in this build");

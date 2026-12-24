@@ -52,8 +52,8 @@ reconnection. The same 36 combinations pass with the invitation accepted on the 
 the game started afterwards. The phone is a motorola edge 30; Android with Android is two independent processes on that
 same phone.
 
-**Played by hand:** co-op between a Windows PC and the phone, both on 1.00. The game itself is not part of the automated
-tests: the picture is a test pattern. A session between 1.00 and 1.01 with the real game, Linux with a phone, latency over
+**Played by hand:** co-op between a Windows PC and the phone, both on 1.00, and with 1.00 on the phone and 1.01 on the PC. The game itself is not part of the automated
+tests: the picture is a test pattern. Other mixes of 1.00 and 1.01 with the real game, Linux with a phone, latency over
 the internet, mobile networks and phone temperature are not validated.
 
 ## Mobile considerations

@@ -217,7 +217,7 @@ constexpr char kVSyncHelp[] = "On prevents tearing. Off allows it, for the lowes
 #ifdef __ANDROID__
 constexpr char kQuadRenderingHelp[] =
     "How Vulkan draws the game's four-cornered shapes. Default uses tessellation. Geometry Shader and Indexed Triangles "
-    "are experimental routes for GPUs that draw some sprites or overlays wrong. Applies at the next game start.";
+    "are alternative routes for GPUs that draw some sprites or overlays wrong; compatibility may vary. Applies at the next game start.";
 #endif
 constexpr char kPresentationHelp[] =
     "Controls how the rendered image fits a window or display with a different aspect ratio.";
@@ -231,7 +231,7 @@ constexpr char kAspectRatioHelp[] =
     "Sets the shape of the render target and the Window size choices. Automatic (Match Display) picks the listed "
     "shape closest to the selected monitor. 21:9 and 32:9 show more of the world at the sides with the same "
     "vertical view; some 2D scenes may show visual edges of the original backgrounds. The HUD and menus keep their "
-    "proportions. Shapes other than 16:9 are experimental.";
+    "proportions. Shapes other than 16:9 have known compatibility limitations.";
 constexpr char kRenderResolutionHelp[] =
     "The resolution the game renders at. It is separate from the window size: the picture is scaled to the window. "
     "Above 1080p the game runs in its PlayStation 4 Pro mode and needs a powerful graphics card.";
@@ -1851,11 +1851,11 @@ private:
 #ifdef _WIN32
         const char* platform = "Windows x64";
 #elif defined(__ANDROID__) && defined(__aarch64__)
-        const char* platform = "Android ARM64 (experimental)";
+        const char* platform = "Android ARM64";
 #elif defined(__ANDROID__)
-        const char* platform = "Android x86-64 (experimental)";
+        const char* platform = "Android x86-64";
 #else
-        const char* platform = "Linux x86-64 (experimental)";
+        const char* platform = "Linux x86-64";
 #endif
 #ifdef __ANDROID__
         if (ui.Section("Device information")) {
@@ -2331,7 +2331,7 @@ private:
     void AndroidRenderingRows(trg::Ui& ui) {
         ui.Combo("Quad Rendering", kQuadRenderingHelp, kQuadListRouteKey, "default",
                  {{"default", "Default"}, {"tessellation", "Tessellation"}, {"geometry", "Geometry Shader"},
-                  {"triangles", "Indexed Triangles (Experimental)"}});
+                  {"triangles", "Indexed Triangles"}});
     }
 #endif
 

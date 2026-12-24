@@ -35,7 +35,7 @@ Select your Sons of Sparta base game package	Selecione o pacote do jogo base de 
 Select your Sons of Sparta update package	Selecione o pacote de atualização de Sons of Sparta
 Select your own legally obtained Sons of Sparta package (.pkg). Supported:\s	Selecione o seu pacote de Sons of Sparta obtido legalmente (.pkg). Suportado:\s
 Optional. Select the update package (.pkg) of the installed game: it is checked, laid over the base game and activated. The base game stays installed, and saves and settings are kept.	Opcional. Selecione o pacote de atualização (.pkg) do jogo instalado: ele é verificado, aplicado sobre o jogo base e ativado. O jogo base continua instalado, e os saves e as configurações são mantidos.
-Sets the shape of the render target and the Window size choices. Automatic (Match Display) picks the listed shape closest to the selected monitor. 21:9 and 32:9 show more of the world at the sides with the same vertical view; some 2D scenes may show visual edges of the original backgrounds. The HUD and menus keep their proportions. Shapes other than 16:9 are experimental.	Define o formato da imagem renderizada e as opções de Tamanho da janela. Automático (igual à tela) escolhe o formato da lista mais próximo do monitor selecionado. 21:9 e 32:9 mostram mais do mundo nas laterais com a mesma visão vertical; algumas cenas 2D podem mostrar as bordas dos cenários originais. O HUD e os menus mantêm suas proporções. Formatos diferentes de 16:9 são experimentais.
+Sets the shape of the render target and the Window size choices. Automatic (Match Display) picks the listed shape closest to the selected monitor. 21:9 and 32:9 show more of the world at the sides with the same vertical view; some 2D scenes may show visual edges of the original backgrounds. The HUD and menus keep their proportions. Shapes other than 16:9 have known compatibility limitations.	Define o formato da imagem renderizada e as opções de Tamanho da janela. Automático (igual à tela) escolhe o formato da lista mais próximo do monitor selecionado. 21:9 e 32:9 mostram mais do mundo nas laterais com a mesma visão vertical; algumas cenas 2D podem mostrar as bordas dos cenários originais. O HUD e os menus mantêm suas proporções. Formatos diferentes de 16:9 têm limitações de compatibilidade conhecidas.
 The resolution the game renders at. It is separate from the window size: the picture is scaled to the window. Above 1080p the game runs in its PlayStation 4 Pro mode and needs a powerful graphics card.	A resolução em que o jogo é renderizado. Ela é separada do tamanho da janela: a imagem é redimensionada para a janela. Acima de 1080p o jogo roda no modo PlayStation 4 Pro e precisa de uma placa de vídeo potente.
 Automatic shows Xbox symbols while an Xbox controller is used and PlayStation symbols otherwise. PlayStation and Xbox always show that set. Only the symbols change, not the controls. Applies at the next game start.	Automático mostra os símbolos do Xbox enquanto um controle Xbox é usado e os do PlayStation nos demais casos. PlayStation e Xbox sempre mostram esse conjunto. Só os símbolos mudam, não os controles. Aplica no próximo início do jogo.
 Shows the new game frames a second and the time between them in a corner of the game.	Mostra os quadros novos do jogo por segundo e o tempo entre eles em um canto do jogo.
@@ -77,9 +77,9 @@ Automatic: PlayStation and Xbox controllers work without setup.	Automático: con
 Always on, together with the controller.	Sempre ligado, junto com o controle.
 Puts the keyboard controls, the port hotkeys and the controller shortcuts back to their defaults.	Volta os controles do teclado, os atalhos do port e os atalhos do controle aos padrões.
 God of War: Sons of Sparta for PlayStation 4, running natively on this PC from your own Sons of Sparta package (	God of War: Sons of Sparta para PlayStation 4, rodando nativamente neste PC a partir do seu próprio pacote de Sons of Sparta (
-Android ARM64 (experimental)	Android ARM64 (experimental)
-Android x86-64 (experimental)	Android x86-64 (experimental)
-Linux x86-64 (experimental)	Linux x86-64 (experimental)
+Android ARM64	Android ARM64
+Android x86-64	Android x86-64
+Linux x86-64	Linux x86-64
 Selected package (Android picker)	Pacote selecionado (seletor do Android)
 Media	Mídia
 Failed:\s	Falhou:\s
@@ -968,7 +968,7 @@ System Driver	Driver do Sistema
 Turnip (Mesa)	Turnip (Mesa)
 Turnip Legacy (Mesa)	Turnip Legacy (Mesa)
 (suggested for this GPU)	(sugerido para esta GPU)
-Suggested for this GPU (experimental, chosen by you):	Sugerido para esta GPU (experimental, escolha sua):
+Suggested for this GPU (limited testing, chosen by you):	Sugerido para esta GPU (poucos testes, escolha sua):
 GPU memory mode	Modo de memória da GPU
 GPU memory modes:	Modos de memória da GPU:
 This driver uses SYSMEM on this GPU.	Este driver usa SYSMEM nesta GPU.
@@ -982,8 +982,8 @@ Quad Rendering	Renderização de quads
 Default	Padrão
 Tessellation	Tesselação
 Geometry Shader	Shader de geometria
-Indexed Triangles (Experimental)	Triângulos indexados (experimental)
-How Vulkan draws the game's four-cornered shapes. Default uses tessellation. Geometry Shader and Indexed Triangles are experimental routes for GPUs that draw some sprites or overlays wrong. Applies at the next game start.	Como o Vulkan desenha as formas de quatro cantos do jogo. Padrão usa tesselação. Geometry Shader e Triângulos indexados são rotas experimentais para GPUs que desenham alguns sprites ou sobreposições incorretamente. Aplica no próximo início do jogo.
+Indexed Triangles	Triângulos indexados
+How Vulkan draws the game's four-cornered shapes. Default uses tessellation. Geometry Shader and Indexed Triangles are alternative routes for GPUs that draw some sprites or overlays wrong; compatibility may vary. Applies at the next game start.	Como o Vulkan desenha as formas de quatro cantos do jogo. Padrão usa tesselação. Geometry Shader e Triângulos indexados são rotas alternativas para GPUs que desenham alguns sprites ou sobreposições incorretamente; a compatibilidade pode variar. Aplica no próximo início do jogo.
 Imported driver	Driver importado
 (incompatible)	(incompatível)
 A GPU driver failed at an earlier start	Um driver de GPU falhou em um início anterior
@@ -1034,7 +1034,7 @@ Missing features	Recursos ausentes
 Turnip Legacy	Turnip Legacy
 The Vulkan driver of your phone's own Android system.	O driver Vulkan do próprio sistema Android do seu celular.
 Mesa's driver for Qualcomm Adreno GPUs. It does not run on Mali.	Driver do Mesa para GPUs Qualcomm Adreno. Não funciona em Mali.
-Mesa's experimental driver for Arm Mali GPUs, used when you choose it or on a phone where Automatic recommends it. Results differ between builds and phones: one can work while another shows a broken picture or stops.	Driver experimental do Mesa para GPUs Arm Mali, usado quando você o escolhe ou em um celular no qual o Automático o recomenda. O resultado muda entre compilações e celulares: um pode funcionar enquanto outro mostra a imagem quebrada ou para.
+Mesa's driver for Arm Mali GPUs, with limited device testing, used when you choose it or on a phone where Automatic recommends it. Results differ between builds and phones: one can work while another shows a broken picture or stops.	Driver do Mesa para GPUs Arm Mali, com poucos testes em aparelhos, usado quando você o escolhe ou em um celular no qual o Automático o recomenda. O resultado muda entre compilações e celulares: um pode funcionar enquanto outro mostra a imagem quebrada ou para.
 Only drivers for your GPU family are offered. A GPU its authors declare is not a GPU tested with this game. The Drivers list shows each driver's details and why one cannot be used.	Só são oferecidos drivers da família da sua GPU. Uma GPU declarada pelos autores não é uma GPU testada com este jogo. A lista Drivers mostra os detalhes de cada driver e por que algum não pode ser usado.
 Packages (.zip or .adpkg.zip in the AdrenoTools layout) are third-party native code: import only from sources you trust. An import never replaces a bundled driver and is used only when you choose it.	Os pacotes (.zip ou .adpkg.zip no formato AdrenoTools) são código nativo de terceiros: importe somente de fontes em que você confia. Uma importação nunca substitui um driver incluído e só é usada quando você a escolhe.
 A driver that fails before the first frame is skipped at the next start, which uses a safe driver until you retry it or choose another. A first frame does not mean a correct picture: under Last game start you can mark its picture as correct or as a problem.	Um driver que falha antes do primeiro quadro é ignorado no início seguinte, que usa um driver seguro até você tentar de novo ou escolher outro. Um primeiro quadro não significa imagem correta: em Último início do jogo você pode marcar a imagem como correta ou com problema.
@@ -1058,7 +1058,7 @@ Use this driver	Usar este driver
 The selected driver cannot be used here, so the game will not start. Choose another one.	O driver escolhido não pode ser usado aqui, então o jogo não vai iniciar. Escolha outro.
 Screen	Tela
 Capture next start	Capturar no próximo início
-Experimental	Experimental
+Limited testing	Poucos testes
 GPUs:	GPUs:
 Bundled driver	Driver incluído
 (picture OK)	(imagem correta)

@@ -1,6 +1,7 @@
 # Android (ARM64)
 
-Status: **experimental, new in v0.3.0; it has not shown a game frame on any device yet.** The Android package runs the game's own x86-64 code
+Status: **official release since v0.3.0.** Android support has been tested on a Motorola Edge 30 running Android 14, including online co-op with Windows. Compatibility and performance may vary across devices.
+Device coverage is still limited to that phone. The Android package runs the game's own x86-64 code
 on ARM64 through FEXCore (an embedded CPU translator), with the same PS4 runtime replacement, Vulkan video core,
 launcher, settings, saves and online client as the Windows and Linux builds. It is not a PS4 emulator.
 
@@ -21,7 +22,7 @@ project, not a fork.
 | Game data | Installed on the device from the player's own `CUSA57767` 1.00 or 1.01 game; nothing is in the APK. |
 | Launcher | Dragon's mobile layout: a bottom bar with sheets in portrait, the sidebar in landscape, rotation without losing the page, the system font size, touch-sized rows and dialogs, controller navigation ([INPUT.md](INPUT.md)) |
 | Controls | Physical controllers, on-screen touch controller (same show/hide icon, scale, opacity and layout editing as Dragon), configurable Skip Dialogue button, offline cheats, keyboard only for text. |
-| Online | Pit online co-op with the existing lobby and protocol. Android can **join and host**: MediaCodec H.264 first, x264 second ([ENCODERS.md](ENCODERS.md)). Crossplay with Windows and Linux passes the headless network tests, also between game versions 1.00 and 1.01; it has been played with Windows on 1.00 only ([ONLINE.md](ONLINE.md)). |
+| Online | Pit online co-op with the existing lobby and protocol. Android can **join and host**: MediaCodec H.264 first, x264 second ([ENCODERS.md](ENCODERS.md)). Crossplay with Windows and Linux passes the headless network tests, also between game versions 1.00 and 1.01; it has been played with Windows, on 1.00 and with 1.00 against 1.01 ([ONLINE.md](ONLINE.md)). |
 | Diagnostics | **Share device diagnostics** in Recovery tools: a masked text report through the share sheet, no endpoint. **Capture next start** in the GPU Driver section samples the picture of one start ([DIAGNOSTICS.md](DIAGNOSTICS.md)). |
 | Signing | Dragon's flow; the release certificate is pinned, the key stays outside the repository ([SIGNING.md](SIGNING.md)). |
 | Tested | Host-side automated checks. Release builds ran the game and its videos in sessions of several minutes on one motorola edge 30 (Adreno 642L, Android 14, Turnip, game build 1.00). On a realme RMX3630 (Mediatek MT6789, Mali-G57, Android 14) an earlier package stopped before the first frame; the fix has not been tried there. |

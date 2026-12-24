@@ -250,7 +250,7 @@ one as incompatible.
 
 - Played: two instances on one Windows PC with CUSA57767 1.01 (co-op play, either instance hosting, return to the main
   menu and session end), and a Windows PC with an Android phone, both on 1.00.
-- Not validated by real play: 1.00 with 1.01, two separate PCs or networks, Linux and Steam Deck.
+- Real play has covered 1.00 with 1.01 only between an Android phone (1.00) and a Windows PC (1.01). Not validated by real play: other mixes of the two versions, two separate PCs or networks, Linux and Steam Deck.
 - The headless tests cover the protocol, the codec, the session logic and the native hooks, not a real game session.
 
 ## Leaderboards

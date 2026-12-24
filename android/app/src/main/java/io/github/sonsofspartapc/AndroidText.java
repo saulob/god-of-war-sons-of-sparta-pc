@@ -140,7 +140,8 @@ final class AndroidText {
         m.put("Cancelled; the previous installation is unchanged", "Cancelado; a instalação anterior não foi alterada");
         m.put("Failed; the previous installation is unchanged", "Falhou; a instalação anterior não foi alterada");
         m.put("Failed: %s; the previous installation is unchanged", "Falhou: %s; a instalação anterior não foi alterada");
-        m.put("Android development build (experimental)", "Versão de desenvolvimento para Android (experimental)");
+        m.put("Android development build", "Versão de desenvolvimento para Android");
+        m.put("(limited testing)", "(poucos testes)");
         m.put("This ARM64 package runs through the system's ARM translator on an x86-64 CPU.\n"
                 + "FEXCore inside a translator is unsupported (it crashed on BlueStacks). Install the x86-64"
                 + " development package (tools/build-android.ps1 -Abi x86_64) on this system.",

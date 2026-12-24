@@ -192,7 +192,7 @@ std::string StorageText(const StoragePlan& plan) {
 
 std::string RuntimeStatus(const GameBuild* build) {
     if (!build) return "Android runtime: no supported build is installed";
-    return std::string("Android runtime: ") + build->label + " is a supported build (experimental on Android)";
+    return std::string("Android runtime: ") + build->label + " is a supported build";
 }
 
 InstallOutcome RunInstall(const InstallRequest& request, const InstallObserver& observer, std::span<const GameBuild> builds) {

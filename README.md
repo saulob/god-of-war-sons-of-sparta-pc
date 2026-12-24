@@ -2,11 +2,11 @@
 
 # God of War: Sons of Sparta - PC Port
 
-### The PS4 version of God of War: Sons of Sparta running natively on Windows, experimentally on Linux and Steam Deck, and as an experimental Android preview, with exclusive online co-op in The Pit of Agonies, worldwide leaderboards, trophies, True Ultrawide, up to 4K, 240 fps and the TRG launcher
+### The PS4 version of God of War: Sons of Sparta running natively on Windows, on Android (ARM64), Linux and Steam Deck, with exclusive online co-op in The Pit of Agonies, worldwide leaderboards, trophies, True Ultrawide, up to 4K, 240 fps and the TRG launcher
 
 [![Latest release](https://img.shields.io/github/v/release/saulob/god-of-war-sons-of-sparta-pc?style=for-the-badge&label=release&color=e0bb32&labelColor=07101f&include_prereleases&cacheSeconds=300)](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/saulob/god-of-war-sons-of-sparta-pc/total?style=for-the-badge&color=e0bb32&labelColor=07101f&cacheSeconds=300)](https://github.com/saulob/god-of-war-sons-of-sparta-pc/releases)
-![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20experimental%20%7C%20Steam%20Deck%20experimental%20%7C%20Android%20preview-00acc1?style=for-the-badge&labelColor=07101f)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20Steam%20Deck%20%7C%20Android-00acc1?style=for-the-badge&labelColor=07101f)
 
 <a href="https://recomplauncher.com/game/god-of-war-sons-of-sparta-pc"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -18,9 +18,9 @@
 
 ## What's new in v0.3.0
 
-This release brings the **first public Android (ARM64) package**, as a preview, and fixes and compatibility work for Windows and Linux.
+This is the **first official Android (ARM64) release**, together with fixes and compatibility work for Windows and Linux.
 
-- **Android (preview)**: an ARM64 APK for Android 11 and newer with the launcher, the game, cheats, the online client, an on-screen touch controller and a GPU driver selector. It has been run on **one phone only**. See [Android (experimental)](#android-experimental)
+- **Android**: an ARM64 APK for Android 11 and newer with the launcher, the game, cheats, the online client, an on-screen touch controller and a GPU driver selector. Tested on a Motorola Edge 30; device coverage is still limited. See [Android](#android)
 - **Language selector**: **Settings > Language** offers English, Português (Brasil) and System language, with a much wider Portuguese translation of the launcher and the port's in-game menus. New installations start in English
 - **Automatic aspect ratio**: **Automatic (Match Display)** picks the listed shape closest to your monitor or phone screen
 - **Loading indicator**: it now also appears with Skip Intro off, stays hidden while the intro video plays and keeps moving while the game loads
@@ -70,8 +70,8 @@ The full list is in the [release notes](docs/RELEASE_NOTES_v0.3.0.md).
 - **Language**: the launcher, the port's in-game menus and the Android screens are in English or Portuguese (Brazil). New installations start in English; **Settings > Language** keeps your choice, and **System language** follows the system language. The game's own text keeps its language
 - **Self-updater**: the launcher can install a newer release of the port; the installed game files and the `user` and `logs` folders are kept. On Windows the update checks free space first, and an update interrupted by a crash or power loss is undone the next time the launcher starts
 - **RecompLauncher**: install and start the port from [RecompLauncher](https://recomplauncher.com). See [Installing](#installing)
-- **Native builds**: Windows x64, and an experimental native Linux x86-64 AppImage that needs no Proton or Wine
-- **Android (experimental)**: an ARM64 APK; see [Android (experimental)](#android-experimental)
+- **Native builds**: Windows x64, and a native Linux x86-64 AppImage that needs no Proton or Wine
+- **Android**: an ARM64 APK; see [Android](#android)
 
 ## Online play
 
@@ -107,7 +107,7 @@ The full list is in the [release notes](docs/RELEASE_NOTES_v0.3.0.md).
 
 - The same port version on both devices and a direct UDP connection between them (UPnP is tried by default). Sessions are private and have two seats.
 - **Game versions can be mixed**: each player may have `CUSA57767` 1.00 or 1.01, on Windows, Linux or Android. The guest only sees the host's game, so nobody has to change the installed game or its saves, and a run counts for the host's version. Friends who still use an earlier version of the port may show a player on the other game version as incompatible.
-- **Validated so far by playing**: two instances on one Windows PC with the 1.01 build, and a Windows PC with an Android phone, both on 1.00. Sessions that mix 1.00 and 1.01 have passed automated tests only. Play between two separate PCs, Linux and Steam Deck has **not** been validated.
+- **Validated so far by playing**: two instances on one Windows PC with the 1.01 build, and a Windows PC with an Android phone, both on 1.00 and with 1.00 on the phone and 1.01 on the PC. Other mixes of 1.00 and 1.01 have passed automated tests only. Play between two separate PCs, Linux and Steam Deck has **not** been validated.
 - The online service must run the version published with this release. With an older service the game says so, and online play and the Leaderboards stay unavailable until it is updated.
 
 See [docs/ONLINE.md](docs/ONLINE.md) for the full flow, the shortcuts, the session messages, the stream, the security model and the limitations.
@@ -224,12 +224,13 @@ Both CUSA57767 1.00 and 1.01 are supported. A cheat changes the game's code only
 code. See [docs/CHEATS.md](docs/CHEATS.md) for how each
 one works and its limits.
 
-## Android (experimental)
+## Android
 
 The Android package runs the game's own x86-64 code on ARM64 phones through the FEXCore translator, with the same
-Vulkan renderer, launcher, settings, saves, cheats and online client as the PC builds. **It has run on one phone only**
-(motorola edge 30, Adreno 642L, Android 14), in sessions of a few minutes; Mali phones are unproven. It is a preview for
-testers, and nothing about performance or compatibility is claimed.
+Vulkan renderer, launcher, settings, saves, cheats and online client as the PC builds.
+
+Android support has been tested on a Motorola Edge 30 running Android 14, including online co-op with Windows. Compatibility and performance may vary across devices. Device coverage is still limited: that phone (Adreno 642L) is the only one the game has been run on, in
+sessions of a few minutes, and Mali phones are unproven.
 
 - **Requirements**: a 64-bit ARM phone with Android 11 or newer, a kernel with 4 KiB memory pages (16 KiB-page
   phones install the app but cannot start the game), and a GPU driver with Vulkan 1.1 or newer. Drivers without Vulkan
@@ -254,19 +255,19 @@ testers, and nothing about performance or compatibility is claimed.
 - **Screen rotation**: the game picture, its menus and the Remote Play picture are drawn already turned to the phone's
   orientation, so Android does not rotate every frame; seen on one phone
 - **GPU Driver**: the launcher's Display page offers Automatic, the phone's System Driver and seven bundled Turnip
-  and PanVK drivers (including the experimental **Stable Turnip v2**, which Automatic loads with SYSMEM on Adreno 830
+  and PanVK drivers (including the community build **Stable Turnip v2**, which Automatic loads with SYSMEM on Adreno 830
   with Android 14 or newer, from a Dragon's Crown Pro PC report on one phone; untested with this game), a **GPU Memory Mode** (Automatic, GMEM or SYSMEM) for the bundled Turnip drivers, lets you mark the
   last start's picture as correct or as a problem, and **Capture next start** saves a few pictures of the next start
   to the logs, to diagnose a black screen
 - **Quad Rendering** (Display page, next game start): Default keeps the proven quad route, Geometry Shader and Indexed
-  Triangles are experimental and not validated on a device
+  Triangles are alternative routes with no device testing yet; compatibility may vary
 - **Android Performance Hints**: used automatically on Android 13 or newer when the phone's system supports them, so
   Android can adjust CPU clocks to the game's frame work; other phones run the game without them, and the game log says
   which case applies. The effect is not measured on a device yet
 - **Online**: an Android player can join a Pit session and host one, using the phone's hardware H.264 encoder or x264
   as the fallback, and crossplay with Windows, Linux and other phones, with game version 1.00 or 1.01 on either side. The
   connections pass automated tests between real Windows, Linux and Android processes; co-op has been played between a
-  phone and a Windows PC with 1.00 on both, and not yet between 1.00 and 1.01
+  phone and a Windows PC with 1.00 on both, and with 1.00 on the phone and 1.01 on the PC
 - **Diagnostics**: **Recovery tools > Share device diagnostics** opens the share sheet with a device report that leaves out
   paths and addresses; the app sends nothing by itself
 
@@ -275,7 +276,7 @@ Technical documentation, the build commands and the manual test list are in [doc
 ## What you need
 
 - Windows 10 or 11, 64-bit
-- **Or, experimental:** 64-bit Linux on x86-64, including the Steam Deck, with glibc 2.31 or newer; the system's VA-API library (`libva.so.2`, `libva-drm.so.2`, installed with the graphics
+- **Or:** 64-bit Linux on x86-64, including the Steam Deck, with glibc 2.31 or newer; the system's VA-API library (`libva.so.2`, `libva-drm.so.2`, installed with the graphics
   drivers on SteamOS and desktop distributions) is optional and only enables hardware video encoding and decoding for
   Online play (see [Linux and Steam Deck](#linux-and-steam-deck))
 - A graphics card and driver with **Vulkan 1.3** (tested). Drivers with only Vulkan 1.1 or 1.2 start through a
@@ -337,7 +338,7 @@ the AppImage with the new one in the same folder. On Android, install the new AP
 
 ### Linux and Steam Deck
 
-**Experimental.** This is a native Linux build, not Proton or Wine, with the same launcher and options as Windows; the only
+**Compatibility may vary: Linux has had less runtime testing than Windows.** This is a native Linux build, not Proton or Wine, with the same launcher and options as Windows; the only
 Windows-only option is **Allow overlay programs**. The AppImage is built on Ubuntu 20.04 and passes the automated Linux
 tests and packaging checks. The release includes fixes based on reports from real Linux and Steam Deck systems, but
 runtime coverage is still more limited than on Windows, and Online play has not been played on Linux or Steam Deck.
@@ -404,12 +405,12 @@ from the `logs` folder.
 
 ## Known limitations
 
-- **Linux and Steam Deck** are experimental: built and checked automatically, with fixes from real Linux and Steam Deck
+- **Linux and Steam Deck** have known compatibility limitations: built and checked automatically, with fixes from real Linux and Steam Deck
   reports, but runtime coverage is still more limited than on Windows.
-- **Android** is a preview run on one phone only. Mali GPUs are unproven, The Pit runs below 30 FPS on that phone, and
+- **Android** has been tested on one phone only. Mali GPUs are unproven, The Pit runs below 30 FPS on that phone, and
   SD card and USB storage, hosting an online session and leaving and returning to the game are not fully validated.
 - **Online co-op** exists only in The Pit of Agonies and has been played only with two instances on one Windows PC and
-  the 1.01 build, and between a Windows PC and an Android phone on 1.00. Runs played between two separate PCs, between 1.00 and 1.01, on Linux and on Steam Deck are not validated. It needs a
+  the 1.01 build, and between a Windows PC and an Android phone (on 1.00, and 1.00 with 1.01). Runs played between two separate PCs, on Linux and on Steam Deck are not validated. It needs a
   direct UDP path between the players, an encoder or enough CPU for x264 on the host, and the online service published
   with this release.
 - **Leaderboards** are tracked by the official client and are not anti-cheat: a modified client or an external editor that
@@ -417,7 +418,7 @@ from the `logs` folder.
 - **Processors without AVX2** (Intel Sandy Bridge and Ivy Bridge, AMD FX): these are covered by compatibility tests
   that check the supplied instructions one by one against the real game code, but the game has not yet been played on
   such a processor. MOVBE and BMI1 are emulated as they run there, which may cost performance.
-- **Shapes other than 16:9** are labelled experimental in the launcher: the game was authored for 16:9, so some 2D scenes
+- **Shapes other than 16:9** have known compatibility limitations: the game was authored for 16:9, so some 2D scenes
   may show the edges of their original backgrounds. The boot splash video stays 16:9.
 - **4K and the other resolutions above 1080p** need a powerful graphics card.
 - **Vulkan 1.3 is recommended**: Vulkan 1.1 and 1.2 drivers start through a compatibility profile that is untested on
