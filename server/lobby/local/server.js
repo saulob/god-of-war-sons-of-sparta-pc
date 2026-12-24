@@ -222,11 +222,10 @@ export async function startLocalServer({
     sql,
     lobbySql,
     async close() {
-      // An alarm still scheduled would fire after the databases are closed and surface as an uncaught exception.
-      if (lobbyHost.timer) {
-        clearTimeout(lobbyHost.timer);
-        lobbyHost.timer = null;
-      }
+      // An alarm, also one set by a socket closing below, would fire after the databases are closed.
+      lobbyHost.onAlarm = null;
+      clearTimeout(lobbyHost.timer);
+      lobbyHost.timer = null;
       await new Promise((resolve) => server.close(resolve));
       sql.close();
       lobbySql.close();

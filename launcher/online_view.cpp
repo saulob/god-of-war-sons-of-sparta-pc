@@ -255,14 +255,12 @@ const char* FriendPresence(const OnlinePlayer& player) {
     return player.online ? "Online" : "Offline";
 }
 
-FriendStatus FriendStatusOf(const OnlinePlayer& player, const std::string& local_build) {
+FriendStatus FriendStatusOf(const OnlinePlayer& player) {
     FriendStatus status{FriendPresence(player)};
     if (!player.online) return status;
     if (!player.platform.empty()) status.text += " \xC2\xB7 " + player.platform;
     if (!player.version.empty()) status.text += " \xC2\xB7 v" + player.version;
-    status.incompatible = !player.compatible ||
-                          (!player.build.empty() && !local_build.empty() && player.build != local_build) ||
-                          (player.in_room && player.online_protocol != online::kProtocolVersion);
+    status.incompatible = !player.compatible;
     return status;
 }
 
@@ -274,14 +272,12 @@ bool CanJoinFriend(const OnlinePlayer&, const std::string&) { return false; }
 
 bool CanAcceptInvitation(const SquadInvitation& invitation, const std::string& local_build) {
     return invitation.joinable && !invitation.invitation.empty() && !local_build.empty() &&
-           (invitation.build.empty() || invitation.build == local_build);
+           invitation.compatible;
 }
 
 std::string SquadInvitationText(const SquadInvitation& invitation, const std::string& local_build) {
     if (local_build.empty()) return "Install the game to join.";
-    if (!invitation.build.empty() && invitation.build != local_build) {
-        return "Another game version or region: " + invitation.build + ".";
-    }
+    if (!invitation.compatible) return "Version mismatch";
     if (!invitation.joinable) return "The session is full or closed.";
     return std::to_string(invitation.players) + "/" + std::to_string(invitation.slots) + " players \xC2\xB7 " +
            (invitation.minutes < 1 ? std::string("just now") : std::to_string(invitation.minutes) + " min ago");

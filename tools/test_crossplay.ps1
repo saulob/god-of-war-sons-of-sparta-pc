@@ -3,7 +3,8 @@
 # production sources for this PC, WSL (UbuntuBuild) and ARM64, and runs them as simultaneous processes against the lobby server
 # of server/lobby on this computer. The Android side runs through adb shell: nothing is installed and no Activity, launcher,
 # game, window or audio device is started. This proves the network integration, not the gameplay.
-# Mutated Android copies that cannot be online, host or join must then be rejected.
+# Every pair of platforms plays on every pair of game versions (1.00 and 1.01). Mutated Android copies and mutated copies of the
+# lobby server must then be rejected for what they do; one that crashes, hangs or does not build is a failure, not a detection.
 #   CROSSPLAY|area|case|PASS, FAIL or BLOCKED|detail
 [CmdletBinding()]
 param([string[]]$Only = @(), [string]$AndroidFFmpeg = '', [string[]]$Platforms = @('windows', 'linux', 'android'), [string]$Serial = $env:ANDROID_SERIAL, [switch]$BuildOnly,
@@ -18,7 +19,7 @@ $root = $script:RepoRoot
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $Platforms = @($Platforms | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $AdbTimeoutSeconds = 60
-$runSeconds = 420
+$runSeconds = 900
 $version = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'CMakeLists.txt')), 'project\(sons_of_sparta_pc VERSION (\d+\.\d+\.\d+)').Groups[1].Value
 
 # ---- the programs --------------------------------------------------------------------------------------------------------
@@ -27,7 +28,8 @@ $online = @(Get-ChildItem -LiteralPath (Join-Path $root 'src\online') -Filter '*
 $peer = @('tests/crossplay/crossplay_peer.cpp', 'src/pit_telemetry_sender.cpp', 'src/pit_history.cpp', 'src/pit_telemetry_service.cpp', 'src/peer_channel.cpp',
     'src/net/json.cpp', 'gpu/shim/dcp_stream.cpp', 'gpu/shim/dcp_stream_codec.cpp', 'src/runtime_users.c', 'src/pit_telemetry.c') + $online
 $codec = @('tests/stream_codec_tests.cpp', 'gpu/shim/dcp_stream_codec.cpp', 'src/online/stream_protocol.cpp')
-$launcher = @('tests/crossplay/crossplay_launcher.cpp', 'launcher/online_settings.cpp', 'launcher/online_view.cpp', 'launcher/settings.cpp', 'launcher/options.cpp',
+$hooks = @('tests/crossplay/crossplay_hooks.cpp', 'src/sos_pit_online.cpp', 'src/sos_pit_stats.cpp', 'src/sos_cheat_patch.c')
+$launcher = @('tests/crossplay/crossplay_launcher.cpp', 'launcher/online_client.cpp', 'launcher/online_settings.cpp', 'launcher/online_view.cpp', 'launcher/settings.cpp', 'launcher/options.cpp',
     'launcher/game_process.cpp', 'launcher/game_files.cpp', 'launcher/game_profile.cpp', 'launcher/resolution.cpp', 'launcher/save_integrity.cpp',
     'launcher/save_lineage.cpp', 'launcher/localization/ui_text.cpp', 'third_party/trg-launcher/src/settings.cpp', 'third_party/trg-launcher/src/platform.cpp',
     'src/net/json.cpp', 'src/sos_keys.c', 'src/sos_hermes_unlock.c', 'src/sos_pit_unlock.c', 'launcher/controller_prompts.c') + $online
@@ -67,6 +69,15 @@ function Build-Program($Kit, [string[]]$Sources, [string]$Exe, [string[]]$Librar
     if (-not (Invoke-ClangBuild $Kit.Cxx ($flags + @('-std=gnu++20') + $cpp + $objects + @($Kit.Link) + $Libraries + @('-o', $Exe)) @($work) | Select-Object -Last 1)) {
         throw "could not build $([IO.Path]::GetFileName($Exe))"
     }
+}
+
+# The peer includes src/runtime_online.cpp, so a changed copy of it needs the peer beside it.
+function Copy-PeerSources([string]$Overlay) {
+    $copies = @{}
+    foreach ($file in 'src/runtime_online.cpp', 'tests/crossplay/crossplay_peer.cpp', 'tests/crossplay/crossplay_pad.h') {
+        $copies[$file] = Copy-ToWorkspace $Overlay (Join-Path $root $file) $file
+    }
+    return $copies
 }
 
 function Get-WindowsKit {
@@ -116,7 +127,7 @@ mkdir -p obj tmp
 export TMPDIR="$out/tmp" CC="$GCC" CXX="$GXX"
 export FLAGS="-O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -pthread -I$repo/src -I$repo/launcher -I$repo/gpu/shim -I$repo/third_party/trg-launcher/include -isystem $ffmpeg/include $(pkg-config --cflags openssl sdl3)"
 export VERSION="$version" REPO="$repo"
-cat peer.txt launcher.txt | sort -u | xargs -P 4 -I{} sh -c '
+cat peer.txt launcher.txt hooks.txt | sort -u | xargs -P 4 -I{} sh -c '
     object="obj/$(echo "{}" | tr "/." "__").o"
     case "{}" in
         *.c) $CC -std=gnu11 $FLAGS -c "$REPO/{}" -o "$object" ;;
@@ -126,6 +137,7 @@ cat peer.txt launcher.txt | sort -u | xargs -P 4 -I{} sh -c '
 objects() { while read -r source; do printf 'obj/%s.o ' "$(echo "$source" | tr "/." "__")"; done < "$1"; }
 $GXX -pthread $(objects peer.txt) -Wl,--gc-sections -L"$ffmpeg/lib" -Wl,-rpath,"$ffmpeg/lib" -Wl,-rpath-link,"$ffmpeg/lib" -lavcodec -lavutil -lswscale $(pkg-config --libs openssl) -ldl -o crossplay_peer || exit 97
 $GXX -pthread $(objects launcher.txt) -Wl,--gc-sections $(pkg-config --libs openssl sdl3) -ldl -o crossplay_launcher || exit 97
+$GXX -pthread $(objects hooks.txt) -Wl,--gc-sections -o crossplay_hooks || exit 97
 '@
 
 # ---- where they run --------------------------------------------------------------------------------------------------------
@@ -161,32 +173,95 @@ function Find-Device {
     return ''
 }
 
-# ---- mutations: an Android build that lost part of online play ---------------------------------------------------------------
+# ---- mutations: an Android build that lost part of online play, and a lobby server that is not the port's -------------------
 
+# Versions is the host's game, then the guest's.
 $mutations = @(
-    @{ Name = 'the Android runtime ignores the saved Online Play'; Program = 'peer'; Role = 'guest'; Expect = 'the online runtime starts from the settings file'
+    @{ Name = 'the Android runtime ignores the saved Online Play'; Program = 'peer'; Role = 'guest'; Expect = 'the Android game ignores the saved Online Play'
         File = 'src/runtime_online.cpp'; Old = 'EnvBool("SOS_ONLINE", IniBool("online_enabled", false))'; New = 'EnvBool("SOS_ONLINE", false)' }
-    @{ Name = 'PLAY locks Online Play in the Android launcher'; Program = 'launcher'; Role = 'guest'; Expect = 'Online Play is locked'
+    @{ Name = 'PLAY locks Online Play in the Android launcher'; Program = 'settings'; Role = 'guest'; Expect = 'Online Play is locked'
         File = 'launcher/online_settings.h'; Old = 'kGameInheritsEnvironment = false'; New = 'kGameInheritsEnvironment = true' }
-    @{ Name = 'Android has no encoder to host with'; Program = 'peer'; Role = 'host'; Expect = "the guest watches the host's game"
+    @{ Name = 'Android has no encoder to host with'; Program = 'peer'; Role = 'host'; Expect = 'Android was told "The game stream could not start'
         File = 'gpu/shim/dcp_stream_codec.cpp'; Old = "{`"h264_mediacodec`", AV_HWDEVICE_TYPE_NONE},`n    {`"libx264`", AV_HWDEVICE_TYPE_NONE}"; New = '{"none", AV_HWDEVICE_TYPE_NONE}' }
     @{ Name = 'an Android host starts its stream without a key frame'; Program = 'codec'; Role = 'host'; Expect = 'every produced unit decodes to a picture'
         File = 'gpu/shim/dcp_stream_codec.cpp'; Old = 'return std::string_view(backend.name) == "h264_mediacodec";'; New = 'return std::string_view(backend.name) == "none";' }
-    @{ Name = 'Android never accepts an invitation'; Program = 'peer'; Role = 'guest'; Expect = "the guest watches the host's game"
+    @{ Name = 'Android never accepts an invitation'; Program = 'peer'; Role = 'guest'; Expect = 'the Android game refuses the invitation it shows'
         File = 'src/runtime_online.cpp'; Old = 'int runtime_online_accept_invite(const char *invite) {'; New = "int runtime_online_accept_invite(const char *invite) {`n    if (invite) return 0;" }
-    @{ Name = "the Android guest's controls are not sent"; Program = 'peer'; Role = 'guest'; Expect = "the guest's buttons, stick and trigger reach the host's game"
+    @{ Name = "the Android guest's controls are not sent"; Program = 'peer'; Role = 'guest'; Expect = "reaches the host's game without its buttons"
         File = 'src/runtime_online.cpp'; Old = 'pad.buttons = state.buttons;'; New = 'pad.buttons = 0;' }
-    @{ Name = 'Android announces another online build'; Program = 'peer'; Role = 'guest'; Expect = 'the same build is shown as incompatible'
+    @{ Name = 'Android announces another online build'; Program = 'peer'; Role = 'guest'; Expect = 'the same game version is shown as incompatible'; Versions = '1.01>1.01'
         File = 'src/runtime_online.cpp'; Old = 'config.build = sos::online::kBuildNumber;'; New = 'config.build = sos::online::kBuildNumber + 1;' }
+    @{ Name = 'the Android game refuses friends on the other game version'; Program = 'peer'; Role = 'guest'; Expect = 'the two game versions are shown as incompatible on Android'
+        File = 'src/online/protocol.cpp'; Old = 'f.compatible = BoolOf(v->Find("compatible"), true)'; New = 'f.compatible = f.image == "CUSA57767-1.01" && BoolOf(v->Find("compatible"), true)' }
+    @{ Name = 'the Android game always announces version 1.00'; Program = 'peer'; Role = 'guest'; Expect = 'the Android game is CUSA57767-1.01 and announces CUSA57767-1.00'
+        File = 'src/runtime_online.cpp'; Old = 'config.image = g_build;'; New = 'config.image = "CUSA57767-1.00";' }
+    @{ Name = 'the Android launcher refuses invitations from the other game version'; Program = 'page'; Role = 'guest'; Expect = 'the launcher refuses an invitation from CUSA57767-1.00'
+        File = 'launcher/online_view.cpp'; Old = "!local_build.empty() &&`n           invitation.compatible;"; New = "!local_build.empty() &&`n           invitation.compatible && invitation.build == local_build;" }
+    @{ Name = 'Android uses the Pit hooks of 1.00 for 1.01'; Program = 'hooks'; Role = 'guest'; Expect = '1.01: the online Pit installs its own hooks (0)'
+        File = 'src/sos_pit_online.cpp'; Old = 'std::strcmp(build_key, candidate->build) == 0) build = candidate;'; New = 'std::strcmp(build_key, candidate->build) == 0) build = kPitOnlineBuilds[0];' }
+    @{ Name = 'the Android launcher does not ask the service to keep the invitation'; Program = 'page'; Role = 'guest'; Expect = "did not reach the host's game"
+        File = 'src/online/protocol.cpp'; Old = 'return Envelope("invite.hold"'; New = 'return Envelope("ping"' }
 )
+
+# The hand-over on this PC: a game that forgets the invitation once it starts leaving its own.
+$windowsMutations = @(
+    @{ Name = 'the game forgets the invitation before it is seated'; File = 'src/runtime_online.cpp'; Expect = 'did not survive a slow start and a lost link'
+        Old = 'BeginEntry(g_pending_invite, now);'; New = "BeginEntry(g_pending_invite, now);`n        ClearPendingJoin();" }
+)
+
+$rule = 'return Boolean(a && b) && a.build === b.build;'
+$workerMutations = @(
+    @{ Name = 'the lobby requires the same game version again'; Program = 'peer'; Versions = '1.00>1.01'; Expect = 'the two game versions are shown as incompatible'
+        File = 'src/lobby/protocol.js'; Old = $rule; New = 'return Boolean(a && b) && a.image === b.image && a.build === b.build;' }
+    @{ Name = 'the lobby lets the versions play in one direction only'; Program = 'peer'; Versions = '1.01>1.00'; Expect = 'the two game versions are shown as incompatible'
+        File = 'src/lobby/protocol.js'; Old = $rule; New = 'return Boolean(a && b) && a.image <= b.image && a.build === b.build;' }
+    @{ Name = 'only the friend list mixes game versions'; Program = 'peer'; Versions = '1.00>1.01'; Expect = 'was told "Version mismatch"'
+        File = 'src/lobby/hub.js'; Old = "if (!compatible(att, room)) fail('version_mismatch');"; New = "if (!compatible(att, room) || att.image !== room.image) fail('version_mismatch');" }
+    @{ Name = 'the lobby accepts another online protocol'; Program = 'refused'; Versions = '1.00>1.01'; Expect = 'another online protocol is shown as compatible'
+        File = 'src/lobby/protocol.js'; Old = $rule; New = 'return Boolean(a && b);' }
+    @{ Name = 'the lobby does not know a game version the port supports'; Program = 'peer'; Versions = '1.00>1.01'; Expect = 'was told "online sign-in refused code=bad_image"'
+        File = 'src/lobby/protocol.js'; Old = "['CUSA57767-1.00', 'CUSA57767-1.01']"; New = "['CUSA57767-1.00']" }
+)
+
+# The native methods of the Pit hooks, taken from both boot images while the programs build.
+function Start-MethodExtraction([string]$Folder) {
+    $python = Get-Python
+    if (-not $python) { return @() }
+    New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+    return @(foreach ($script in 'pit_online_sites.py', 'pit_stats_sites.py') {
+            $arguments = @($python.Args) + @('-I', '-B', "`"$(Join-Path $root "scripts\$script")`"", '--check', '--fixtures', "`"$Folder`"")
+            $log = Join-Path $Folder "$script.log"
+            $process = Start-Process -FilePath $python.Exe -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.error"
+            # Windows PowerShell keeps the exit code only for a handle taken while the process runs.
+            $null = $process.Handle
+            @{ Name = $script; Log = $log; Process = $process }
+        })
+}
+
+# The extracted files; none when a boot image is not on this PC. A table that does not match its image is a failure.
+function Complete-MethodExtraction($Running, [string]$Folder) {
+    foreach ($run in $Running) {
+        if (-not $run.Process.WaitForExit(60000)) { $run.Process.Kill(); throw "$($run.Name) did not finish in 60 s" }
+        $run.Process.WaitForExit()
+        if ($run.Process.ExitCode -ne 0) { throw "$($run.Name) failed: $([IO.File]::ReadAllText($run.Log)) $([IO.File]::ReadAllText("$($run.Log).error"))" }
+    }
+    $files = @(foreach ($build in $builds) { foreach ($extension in 'sites', 'stats') { Join-Path $Folder "$build.$extension" } })
+    if (-not $Running.Count -or @($files | Where-Object { -not (Test-Path -LiteralPath $_) }).Count) { return @() }
+    return $files
+}
 
 # ----------------------------------------------------------------------------------------------------------------------------
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Write-GroupSkipped 'Node.js is not installed; the local lobby server cannot run'; exit 0 }
 $result = 1
+$builds = 'CUSA57767-1.00', 'CUSA57767-1.01'
 $work = New-SosTestDirectory 'crossplay'
 $machines = @{}
+$extraction = @()
 try {
+    $methodFolder = Join-Path $work 'methods'
+    $extraction = @(Start-MethodExtraction $methodFolder)
+    $mutants = @()
     if ($Platforms -contains 'windows') {
         $kit = Get-WindowsKit
         if ($kit['Blocked']) { $machines.windows = @{ blocked = $kit['Blocked'] } } else {
@@ -194,11 +269,34 @@ try {
             New-Item -ItemType Directory -Force -Path $folder | Out-Null
             Build-Program $kit (Get-Sources 'windows' $peer $true) (Join-Path $folder 'crossplay_peer.exe') ($kit.Stream + $kit.Libraries)
             Build-Program $kit (Get-Sources 'windows' $launcher $false) (Join-Path $folder 'crossplay_launcher.exe') ($kit.Libraries + @('-lSDL3'))
+            Build-Program $kit $hooks (Join-Path $folder 'crossplay_hooks.exe') @()
+            $overlay = Join-Path $work 'other'
+            $replaced = Copy-PeerSources $overlay
+            Edit-WorkspaceText $replaced['src/runtime_online.cpp'] 'config.build = sos::online::kBuildNumber;' 'config.build = sos::online::kBuildNumber - 1;'
+            Build-Program $kit (Get-Sources 'windows' $peer $true) (Join-Path $folder 'crossplay_other.exe') ($kit.Stream + $kit.Libraries) $replaced $overlay
+            if (-not $NoMutations) {
+                foreach ($m in $windowsMutations) {
+                    $name = "mutant$($mutants.Count + 1)"
+                    $overlay = Join-Path $work $name
+                    $replaced = Copy-PeerSources $overlay
+                    Edit-WorkspaceText $replaced[$m.File] $m.Old $m.New
+                    Build-Program $kit (Get-Sources 'windows' $peer $true) (Join-Path $folder "$name.exe") ($kit.Stream + $kit.Libraries) $replaced $overlay
+                    $mutants += @{ name = $m.Name; exe = $name; program = 'handover'; expect = $m.Expect; versions = '1.00>1.01' }
+                }
+            }
             $kit.Runtime | ForEach-Object { Copy-Item -LiteralPath $_ -Destination $folder }
             $machines.windows = @{ folder = $folder.Replace('\', '/') }
         }
     }
-    $mutants = @()
+    if ($machines['windows'] -and $machines.windows['folder'] -and -not $NoMutations) {
+        foreach ($m in $workerMutations) {
+            $copy = Join-Path $work "worker$($mutants.Count + 1)"
+            New-Item -ItemType Directory -Path $copy | Out-Null
+            foreach ($name in 'src', 'local', 'package.json') { Copy-Item -LiteralPath (Join-Path $root "server\lobby\$name") -Destination $copy -Recurse }
+            Edit-WorkspaceText (Join-Path $copy $m.File) $m.Old $m.New
+            $mutants += @{ name = $m.Name; worker = ([Uri](Join-Path $copy 'local\server.js')).AbsoluteUri; program = $m.Program; versions = $m.Versions; expect = $m.Expect }
+        }
+    }
     if ($Platforms -contains 'android') {
         $kit = Get-AndroidKit
         $blocked = if ($kit['Blocked']) { $kit['Blocked'] } elseif ($BuildOnly) { '' } else { Find-Device }
@@ -208,7 +306,8 @@ try {
             Build-Program $kit (Get-Sources 'android' $peer $true) (Join-Path $folder 'crossplay_peer') ($kit.Stream + $kit.Libraries)
             Build-Program $kit (Get-Sources 'android' $launcher $false) (Join-Path $folder 'crossplay_launcher') $kit.Libraries
             Build-Program $kit $codec (Join-Path $folder 'crossplay_codec') ($kit.Stream + $kit.Libraries)
-            $programs = @('crossplay_peer', 'crossplay_launcher', 'crossplay_codec')
+            Build-Program $kit $hooks (Join-Path $folder 'crossplay_hooks') @()
+            $programs = @('crossplay_peer', 'crossplay_launcher', 'crossplay_codec', 'crossplay_hooks')
             if (-not $NoMutations) {
                 foreach ($m in $mutations) {
                     $name = "mutant$($mutants.Count + 1)"
@@ -216,25 +315,27 @@ try {
                     $copy = Copy-ToWorkspace $overlay (Join-Path $root $m.File) $m.File
                     Edit-WorkspaceText $copy $m.Old $m.New
                     $replaced = @{ $m.File = $copy }
-                    $sources = if ($m.Program -eq 'codec') { $codec } else { Get-Sources 'android' $(if ($m.Program -eq 'peer') { $peer } else { $launcher }) ($m.Program -eq 'peer') }
+                    $sources = switch ($m.Program) { 'codec' { $codec } 'hooks' { $hooks } 'peer' { Get-Sources 'android' $peer $true } default { Get-Sources 'android' $launcher $false } }
                     if ($m.File -eq 'src/runtime_online.cpp') {
-                        foreach ($file in 'crossplay_peer.cpp', 'crossplay_pad.h') {
-                            $replaced["tests/crossplay/$file"] = Copy-ToWorkspace $overlay (Join-Path $root "tests\crossplay\$file") "tests\crossplay\$file"
-                        }
+                        $replaced = Copy-PeerSources $overlay
+                        Edit-WorkspaceText $replaced[$m.File] $m.Old $m.New
                     }
-                    if ($m.File -match '\.h$') { foreach ($file in 'launcher/online_settings.cpp') { $replaced[$file] = Copy-ToWorkspace $overlay (Join-Path $root $file) $file } }
-                    $libraries = if ($m.Program -eq 'launcher') { $kit.Libraries } else { $kit.Stream + $kit.Libraries }
+                    if ($m.File -match '\.h$') { foreach ($file in 'launcher/online_settings.cpp', 'launcher/online_client.cpp', 'launcher/online_client.h') { $replaced[$file] = Copy-ToWorkspace $overlay (Join-Path $root $file) $file } }
+                    $libraries = switch ($m.Program) { 'hooks' { @() } { $_ -in 'settings', 'page' } { $kit.Libraries } default { $kit.Stream + $kit.Libraries } }
                     Build-Program $kit $sources (Join-Path $folder $name) $libraries $replaced $overlay
                     $programs += $name
-                    $mutants += @{ name = $m.Name; exe = $name; program = $m.Program; role = $m.Role; expect = $m.Expect }
+                    $mutants += @{ name = $m.Name; exe = $name; program = $m.Program; role = $m.Role; expect = $m.Expect
+                        versions = $(if ($m['Versions']) { $m.Versions } else { '1.00>1.01' }) }
                 }
             }
             if ($BuildOnly) { $machines.android = @{ folder = '' } } else {
                 $remote = '/data/local/tmp/sos_crossplay_' + [guid]::NewGuid().ToString('N')
                 Assert-Remote
                 if ((Invoke-Shell "mkdir $remote").Code -ne 0) { throw 'could not create the device folder' }
-                foreach ($name in $programs) {
-                    $push = Invoke-Adb @('push', (Join-Path $folder $name), "$remote/$name")
+                $methods = @(Complete-MethodExtraction $extraction $methodFolder)
+                foreach ($file in @($programs | ForEach-Object { Join-Path $folder $_ }) + $methods) {
+                    $name = [IO.Path]::GetFileName($file)
+                    $push = Invoke-Adb @('push', $file, "$remote/$name")
                     if ($push.Code -ne 0) { throw "could not copy $name to the device: $($push.Error)" }
                 }
                 [void](Invoke-Shell "chmod 700 $remote/*")
@@ -248,11 +349,12 @@ try {
             Assert-LinuxFolder
             $lists = Join-Path $work 'linux'
             New-Item -ItemType Directory -Force -Path $lists | Out-Null
-            $files = @{ 'peer.txt' = (Get-Sources 'linux' $peer $true) -join "`n"; 'launcher.txt' = (Get-Sources 'linux' $launcher $false) -join "`n"; 'build.sh' = $linuxBuild.Replace("`r`n", "`n") }
+            @(Complete-MethodExtraction $extraction $methodFolder) | ForEach-Object { Copy-Item -LiteralPath $_ -Destination $lists }
+            $files = @{ 'hooks.txt' = $hooks -join "`n"; 'peer.txt' = (Get-Sources 'linux' $peer $true) -join "`n"; 'launcher.txt' = (Get-Sources 'linux' $launcher $false) -join "`n"; 'build.sh' = $linuxBuild.Replace("`r`n", "`n") }
             foreach ($name in $files.Keys) { [IO.File]::WriteAllText((Join-Path $lists $name), $files[$name] + "`n") }
             $source, $repo = @($lists, $root | ForEach-Object { "$(Invoke-Linux 'wslpath -a "$1"' @($_.Replace('\', '/')))".Trim() })
             if ($source -notmatch '^/mnt/./.+/linux$' -or $repo -notmatch '^/.+') { throw "unexpected WSL paths: '$source', '$repo'" }
-            $lines = Invoke-Linux 'mkdir "$2" && cp "$1"/build.sh "$1"/peer.txt "$1"/launcher.txt "$2"/ && exec timeout 300 sh "$2/build.sh" "$3" "$2" "$4" "$5"' @($source, $linuxFolder, $repo, $version, (Read-FFmpegPin).version)
+            $lines = Invoke-Linux 'mkdir "$2" && cp "$1"/* "$2"/ && exec timeout 300 sh "$2/build.sh" "$3" "$2" "$4" "$5"' @($source, $linuxFolder, $repo, $version, (Read-FFmpegPin).version)
             $code = $LASTEXITCODE
             if ($code -eq 96) { $machines.linux = @{ blocked = 'the pinned Linux FFmpeg is not built (tools/build.sh)' } }
             elseif ($code -ne 0) { $lines | Select-Object -Last 40 | ForEach-Object { Write-Host "  $_" }; throw 'the Linux programs do not build' }
@@ -260,12 +362,14 @@ try {
         }
     }
     $built = @($machines.Keys | Where-Object { -not $machines[$_]['blocked'] })
-    Write-Host "Built the crossplay programs: $($built -join ', ')$(if ($mutants.Count) { "; $($mutants.Count) mutated Android copies" })"
+    Write-Host "Built the crossplay programs: $($built -join ', ')$(if ($mutants.Count) { "; $($mutants.Count) mutated copies" })"
+    $methods = @(Complete-MethodExtraction $extraction $methodFolder)
+    if ($machines['windows'] -and $machines.windows['folder']) { $methods | ForEach-Object { Copy-Item -LiteralPath $_ -Destination $machines.windows.folder } }
     if ($BuildOnly) { Write-GroupSkipped 'built only (-BuildOnly)'; $result = 0 }
     else {
         $config = Join-Path $work 'crossplay.json'
         [IO.File]::WriteAllText($config, (ConvertTo-Json -Depth 5 @{ work = $work.Replace('\', '/'); seconds = $runSeconds; machines = $machines; only = $Only; mutations = $mutants
-                    builds = @('CUSA57767-1.00', 'CUSA57767-1.01') }))
+                    methods = [bool]$methods.Count; builds = $builds }))
         $output = New-Object System.Collections.Generic.List[string]
         & node (Join-Path $root 'tests\crossplay\crossplay.mjs') $config 2>&1 | ForEach-Object { $output.Add("$_"); Write-Host "$_" }
         $result = $LASTEXITCODE
@@ -281,6 +385,7 @@ try {
         }
     }
 } finally {
+    foreach ($run in $extraction) { if (-not $run.Process.HasExited) { $run.Process.Kill(); $run.Process.WaitForExit() } }
     if ($linuxFolder) { Assert-LinuxFolder; [void](Invoke-Linux 'rm -rf -- "$1"' @($linuxFolder)) }
     if ($remote) { Assert-Remote; [void](Invoke-Shell "rm -rf $remote") }
     Remove-SosTestDirectory $work -AllowSubdirectories

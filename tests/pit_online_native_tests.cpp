@@ -1332,6 +1332,23 @@ void TitleEntryTests(const std::function<void()>& title_tick, const std::functio
         runtime_online_leave_session();
     }
 
+    {   // Another invitation accepted in the game releases the one accepted on the launcher.
+        const auto lobby = std::make_shared<FakeLobby::State>();
+        ResetCalls();
+        game = {};
+        g_entry = {};
+        SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
+        g_service = SignedInService(lobby);
+        DeliverInvite(lobby, "inv-held");
+        DeliverInvite(lobby, "inv-new");
+        g_service->Update(1.2);
+        g_pending_invite = "inv-held";
+        Check(runtime_online_accept_invite("inv-new") == 1 && g_pending_invite.empty() &&
+                  lobby->Count("invite.decline") == 1,
+              "only the newest accepted invitation is kept");
+        runtime_online_leave_session();
+    }
+
     for (const char* way : {"no runner", "timeout", "cancel", "invite gone"}) {
         const auto lobby = std::make_shared<FakeLobby::State>();
         begin(lobby, false);

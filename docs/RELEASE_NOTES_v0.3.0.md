@@ -38,8 +38,10 @@ The Android package is a **preview for testers**. It has been run on **one phone
 - **Language selector**: **Settings > Language** offers English, Português (Brasil) and System language, with a much wider Portuguese translation of the launcher and the port's in-game menus. The game's own text is not changed
 - New installations start in **English**; a language you saved earlier is kept. **System language** follows your system only when you choose it
 - **Loading indicator** (SOS-L2MHVS): now also shown with Skip Intro off. It stays hidden while the intro video plays and keeps moving while the game loads
-- **Online co-op**: Android players can join and host Pit sessions, also with players on Windows and Linux. The connections pass automated tests between the three platforms, but **no Pit run has been played with a phone yet**
-- **Online fixes on every platform**: the latency shown for the other player is now correct between two computers, a direct connection no longer fails when the other player answers first, and the picture comes back faster after a reconnection
+- **Online co-op**: Android players can join and host Pit sessions, also with players on Windows and Linux. The connections pass automated tests between the three platforms, and co-op was played by hand between Windows and Android with game version 1.00 on both
+- **Game versions 1.00 and 1.01 can now play together** in online co-op, on any mix of Windows, Linux and Android. The guest keeps the installed game and saves as they are, and a run counts for the host's version. Sessions that mix the two versions have passed **automated tests only**
+- **Accept and play** on the launcher's **Online** page now joins the friend's session: the invitation is kept for up to three minutes while your game starts, and you do not accept it again in the game. This has passed **automated tests only**
+- **Online fixes on every platform**: the latency shown for the other player is now correct between two computers, a direct connection no longer fails when the other player answers first or when two network paths work at once (a home network and a VPN, for example), and the picture comes back faster after a reconnection
 - Both players need **the same port version**, so both must update to v0.3.0
 
 ## Bug fixes and diagnostics
@@ -73,7 +75,7 @@ Both `CUSA57767` USA **1.00** and **1.01** are supported. Windows and Linux need
 ## Known limitations
 
 - **Android**: one tested phone. Mali GPUs are unproven (an earlier build did not reach the first frame on one). The Pit runs below 30 FPS on the tested phone. SD card and USB storage, hosting from a phone, and leaving and returning to the game are not fully validated. No save export
-- **Online co-op** has been played only with two instances on one Windows PC and the 1.01 build; separate computers, the 1.00 build, Linux, Steam Deck and Android are not validated
+- **Online co-op** has been played only with two instances on one Windows PC and the 1.01 build, and between a Windows PC and an Android phone on 1.00; two separate PCs, sessions between 1.00 and 1.01, Linux and Steam Deck are not validated by playing
 - **Intel Gen9 fixes** need confirmation on real hardware
 - **Freezes in the map photo and Eikon capture screens** (SOS-8RNBA6, SOS-76NZYH) have no proven cause and no fix
 - **Controller buttons cannot be remapped one by one** in the launcher

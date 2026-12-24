@@ -118,7 +118,7 @@ std::optional<Friend> ReadFriend(const json::Value* v) {
   f.version = StringOf(v->Find("version"));
   f.image = StringOf(v->Find("image"));
   f.build = IntOf(v->Find("build"));
-  f.compatible = BoolOf(v->Find("compatible"), true);
+  f.compatible = BoolOf(v->Find("compatible"), true) && (!f.online || OnlineBuildsCompatible(f.build, kBuildNumber));
   return f;
 }
 
@@ -202,6 +202,7 @@ std::optional<Invite> ReadInvite(const json::Value* v) {
   invite.platform = StringOf(v->Find("platform"));
   invite.version = StringOf(v->Find("version"));
   invite.expires = Int64Of(v->Find("expires"));
+  invite.compatible = OnlineBuildsCompatible(invite.build, kBuildNumber);
   if (invite.id.empty() || invite.host.empty()) return std::nullopt;
   return invite;
 }
@@ -408,6 +409,10 @@ std::string EncodeInviteDecline(int seq, const std::string& invite) {
   return Envelope("invite.decline", seq, ",\"invite\":" + Quote(invite));
 }
 
+std::string EncodeInviteHold(int seq, const std::string& invite) {
+  return Envelope("invite.hold", seq, ",\"invite\":" + Quote(invite));
+}
+
 std::string EncodeMatchEndpoint(int seq, const std::string& room, const EndpointFields& e) {
   std::string lan = "[";
   for (size_t i = 0; i < e.lan.size(); ++i) lan += (i ? "," : "") + Quote(e.lan[i]);
@@ -506,8 +511,8 @@ std::string DescribeServiceError(const std::string& code) {
   return std::string(Tr("The online service refused the request (")) + code + ").";
 }
 
-bool ImagesCompatible(const std::string& image_a, int build_a, const std::string& image_b, int build_b) {
-  return image_a == image_b && build_a == build_b;
+bool OnlineBuildsCompatible(int build_a, int build_b) {
+  return build_a == build_b;
 }
 
 std::string FriendStatusLine(const Friend& entry) {

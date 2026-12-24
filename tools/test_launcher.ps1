@@ -110,6 +110,12 @@ Compile $clang @('-std=c11', '-Wall', '-Wextra', '-Werror', '-O1') (Join-Path $r
 Compile $clang @('-std=c11', '-Wall', '-Wextra', '-Werror', '-O1') (Join-Path $root 'src\sos_hermes_unlock.c') 'sos_hermes_unlock'
 Compile $clang @('-std=c11', '-Wall', '-Wextra', '-Werror', '-O1') (Join-Path $root 'src\sos_pit_unlock.c') 'sos_pit_unlock'
 
+# Only a full build links the window and its Online page, so their sources are at least compiled here.
+foreach ($name in 'launcher', 'online_page') {
+    & $clangxx $target @flags20 '-fsyntax-only' '-DNOMINMAX' @include '-I' (Join-Path $root 'gpu\third_party\imgui') (Get-StringDefine 'SOS_PORT_VERSION' $version) (Join-Path $root "launcher\$name.cpp")
+    if ($LASTEXITCODE -ne 0) { throw "launcher\$name.cpp does not compile" }
+}
+
 $exe = Join-Path $temp 'test_launcher.exe'
 & $clangxx $target @objects '-L' (Join-Path $prefix 'lib') '-lSDL3' '-lshell32' '-lole32' '-lcomdlg32' '-lwinhttp' '-lbcrypt' '-o' $exe
 if ($LASTEXITCODE -ne 0) { throw 'could not link the launcher test' }

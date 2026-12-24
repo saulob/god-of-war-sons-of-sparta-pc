@@ -35,8 +35,9 @@ rows are chosen by touch or by the controller, and the hints name the Game menu 
 ## Crossplay
 
 Android reports `Android` as its platform to the lobby (`PlatformName` in `src\runtime_online.cpp`), next to
-`Windows`, `Linux` and `Steam Deck`. The lobby's compatibility rules are unchanged: both players need the same port version (0.3.0)
-and the same supported game build. Windows, Linux and Android can each host for any of the three.
+`Windows`, `Linux` and `Steam Deck`. Both players need the same port version (0.3.0) and a supported game build, 1.00 or 1.01, which
+need not be the same one ([Game versions](../ONLINE.md#game-versions)). Windows, Linux and Android can each host for any of
+the three.
 
 The published Worker accepts the label as it is (any label of up to 16 characters). Its admin statistics count only
 `Windows`, `Linux` and `Steam Deck` by name (`server/lobby/src/lobby/metrics.js`), so Android clients appear there as
@@ -46,12 +47,14 @@ The published Worker accepts the label as it is (any label of up to 16 character
 
 The `crossplay` test group ([TESTING.md](TESTING.md#crossplay)) runs the real online runtimes of the three platforms as
 simultaneous processes on one local network, with the lobby server run locally. All nine host and guest combinations
-pass for 1.00 and 1.01: settings, lobby, friends, invitations, direct UDP, picture, sound, controls, records and
-reconnection. The phone is a motorola edge 30; Android with Android is two independent processes on that same phone.
+pass with every mix of 1.00 and 1.01, 36 sessions: settings, lobby, friends, invitations, direct UDP, picture, sound, controls, records and
+reconnection. The same 36 combinations pass with the invitation accepted on the launcher's **Online** page and joined by
+the game started afterwards. The phone is a motorola edge 30; Android with Android is two independent processes on that
+same phone.
 
-**Crossplay has not been played.** The game itself is not part of those tests: the picture is a test pattern. Two people
-playing a Pit run between a phone and a PC, latency over the internet, mobile networks and phone temperature are not
-validated.
+**Played by hand:** co-op between a Windows PC and the phone, both on 1.00. The game itself is not part of the automated
+tests: the picture is a test pattern. A session between 1.00 and 1.01 with the real game, Linux with a phone, latency over
+the internet, mobile networks and phone temperature are not validated.
 
 ## Mobile considerations
 

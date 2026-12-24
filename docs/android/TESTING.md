@@ -87,15 +87,18 @@ window, audio device or production service is used. It is part of the default ru
 | Area | What it proves |
 |---|---|
 | `settings` | On each platform: a clean install is Off, On reaches the game process (on Android with no inherited environment), Off stays Off, and an update keeps the identity and the choices |
-| `session` | The nine host and guest combinations on 1.00 and 1.01: public lobby, friend request, declined and accepted invitation, direct UDP, H.264 picture, sound, buttons, stick and trigger, the on-screen controller and a gamepad on the phone, a Pit run on the Leaderboards of both players, a dropped lobby connection, the end of the run and a second session |
-| `versions` | Players on different game builds are refused |
+| `session` | The nine host and guest combinations with each of 1.00 and 1.01 on either side, 36 sessions: each player shown as compatible and with its own game version, public lobby, friend request, declined and accepted invitation, direct UDP, H.264 picture, sound, buttons, stick and trigger, the on-screen controller and a gamepad on the phone, the guest's saves held during the session, a Pit run on the Leaderboards of both players under the host's game version, a dropped lobby connection, the end of the run and a second session, ended by the host or by the guest |
+| `launcher` | All nine host and guest combinations with each of 1.00 and 1.01 on either side, 36 cases: the launcher's own online client shows the friend and the invitation, accepts it by the call of **Accept and play**, and the game started afterwards joins by itself and shows the host's picture. The page's drawing and buttons are not driven |
+| `handover` | On this PC, between accepting and joining: a game that starts 90 seconds later and loses its link, the loading screen left and the game closed, another player with the saved invitation, the same invitation used twice, an expired invitation, a host that ended the session or crashed |
+| `hooks` | On each platform, the production installers on the real Pit methods of both boot images: each game version gets its own hooks, and the other version's name, its hooks and an unknown version are refused with every byte intact. Blocked without both boot images |
+| `refused` | On each platform, against a peer of another online protocol: shown as incompatible on both sides and no invitation crosses; a game version the port does not support never signs in |
 | `network` | A relay-only path is refused with its notice, x264 hosting, 3% packet loss, three seconds without a network, a host without Leaderboard participation, a guest that crashes |
 | `crash` | A guest that leaves, a host that crashes |
 | `codec` | `tests\stream_codec_tests.cpp` on the device with MediaCodec and with x264 |
-| `mutation` | Seven Android copies that lost one thing (the saved Online play ignored, the launcher's lock after PLAY, no encoder, no key frame at the start, no accepted invitation, no controls, another protocol build) must fail for that reason |
+| `mutation` | Twelve Android programs that lost one thing (the saved Online play ignored, the launcher's lock after PLAY, no encoder, no key frame at the start, no accepted invitation, no controls, another protocol build, friends or invitations of the other game version refused, always announcing 1.00, the 1.00 hooks used for 1.01, a launcher that does not ask to keep the invitation), a PC game that forgets the invitation before it is seated, and five lobby servers (equal game versions required, one direction only, only the friend list, any online protocol, a game version missing) must fail for that reason. A crash, a timeout or a program that does not build is a failure, never a detection |
 
-What it does not prove: the game is not running, so its picture capture, its native Pit hooks and real play are outside
-it, and every machine is on one local network. Android with Android is two independent processes on the same device. A
+What it does not prove: the game is not running, so its picture capture, the execution of its native Pit hooks and real
+play are outside it, and every machine is on one local network. Android with Android is two independent processes on the same device. A
 Windows peer listens on the loopback address only and reaches the others through a small UDP bridge in the test, so no
 firewall rule is needed. Without a device, WSL or a current ARM64 FFmpeg the affected cases are `BLOCKED` and the group
 is reported as SKIPPED, never as passed. `tools\test_crossplay.ps1 -Only 'android>windows'` runs matching cases only,

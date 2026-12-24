@@ -15,9 +15,10 @@ outside the repository ([docs/android/SIGNING.md](android/SIGNING.md)).
 
 Release builds of 0.3.0 ran the game, with its videos, in sessions of several minutes on one motorola edge 30 (Adreno 642L, Android 14, Turnip, game build 1.00).
 The final package must be tried again before it is published. Still untested on any device: Mali GPUs past the first
-start, the Vulkan 1.1/1.2 compatibility profiles, SD card and USB storage, and a Pit run played between a phone and
-another machine. The online runtimes of Windows, Linux and Android pass the headless `crossplay` group on that phone, in
-every host and guest combination; the game is not part of it.
+start, the Vulkan 1.1/1.2 compatibility profiles, SD card and USB storage. Co-op was played between a Windows PC and that
+phone with game version 1.00 on both; a session between 1.00 and 1.01 has not been played. The `crossplay` group runs the
+online runtimes of Windows, Linux and Android on that phone in every combination of host, guest and game version; the game
+is not part of it.
 
 ## Vulkan compatibility on PC
 
@@ -45,6 +46,13 @@ Android packages built before the Online play correction ignored the saved choic
 Only an APK built after it may be tested or published: compare the build fingerprint of the game log with the one in
 `build\android\apk\*.build.txt`.
 
-A Worker deployment is not required for this release. The only Worker change since v0.2.0 lets the dashboard say that
-a session was closed while the game was still loading; deploy it to see that detail, with `.\tools\worker.ps1 -DryRun`
-first and then `.\tools\worker.ps1`.
+**A Worker deployment is required before this release is published.** The one in service still refuses a friend whose
+game version (1.00 or 1.01) is another, and does not keep an invitation accepted in the launcher: there **Accept and play**
+of 0.3.0 reports that the invitation is no longer available. Deploy with `.\tools\worker.ps1 -DryRun` first and then
+`.\tools\worker.ps1`; afterwards `/health/lobby` reports `worker_build` `2026-12-24-sos-invite-hold`.
+
+No manual migration: the column of kept invitations is added to the existing table on the first start, and a Worker rolled
+back afterwards ignores it. The deployment does not end the sessions of v0.2.0 beyond the reconnection of any deployment.
+v0.2.0 uses the same online protocol (17): its players keep playing with each other and with 0.3.0. The launcher of v0.2.0
+still compares the game versions by itself, so there a friend on the other version is shown as incompatible, and it does
+not keep an accepted invitation: with it, accept from the in-game popup.

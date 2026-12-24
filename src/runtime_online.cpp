@@ -57,6 +57,7 @@ constexpr double kSessionEndRepeatSeconds = 0.1;
 constexpr double kInputDeadSeconds = 8.0;
 constexpr double kExitFlushSeconds = 1.0;
 constexpr double kJoinPhaseSeconds = 30.0;
+constexpr double kPendingOfferSeconds = 30.0;  // after sign-in, for the service to offer the held invitation
 constexpr double kLocalSampleSeconds = 10.0;
 constexpr double kLocalRateSeconds = 2.0;
 
@@ -105,8 +106,11 @@ unsigned g_departure_ids;
 std::mutex g_guest_ready_mutex;
 std::string g_guest_ready;
 std::string g_viewed_host;  // guarded by g_guest_ready_mutex
+// The invitation the launcher accepted; guarded by g_mutex.
 std::string g_pending_invite;
 double g_pending_deadline;
+double g_pending_online_since = -1;
+bool g_pending_accepting;
 double g_guest_deadline;
 
 // Leaving the local game for an accepted invitation; guarded by g_mutex like the pump that drives it.
@@ -705,6 +709,15 @@ void SetGuestPhase(SosOnlineGuestPhase phase, double deadline) {
     }
 }
 
+void ClearPendingJoin() {
+    if (g_pending_invite.empty()) return;
+    g_pending_invite.clear();
+    g_pending_accepting = false;
+    g_pending_online_since = -1;
+    std::error_code ec;
+    std::filesystem::remove(std::filesystem::path(g_user_dir) / "online_join.ini", ec);
+}
+
 void EndEntry() {
     g_entry.Cancel();
     g_entry_invite.clear();
@@ -714,6 +727,7 @@ void EndEntry() {
 // Nothing has been taken from the service yet, so refusing the invitation is all a failed entry has to undo.
 void AbandonEntry(const char* why, bool decline) {
     if (decline && g_service) g_service->DeclineInvite(g_entry_invite);
+    if (g_entry_invite == g_pending_invite) ClearPendingJoin();
     EndEntry();
     SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
     Notice(why);
@@ -741,7 +755,9 @@ void SyncEntry(double now) {
     const sos::online::Snapshot snapshot = g_service->snapshot();
     if (std::none_of(snapshot.invites.begin(), snapshot.invites.end(),
                      [](const sos::online::Invite& entry) { return entry.id == g_entry_invite; })) {
-        AbandonEntry("The invitation is no longer available.", false);
+        // The service offers a held invitation again after a reconnect.
+        if (g_entry_invite == g_pending_invite && snapshot.connection != sos::online::Connection::kOnline) EndEntry();
+        else AbandonEntry("The invitation is no longer available.", false);
         return;
     }
     const char* failed = "Could not return to the title screen. The invitation was not accepted.";
@@ -767,8 +783,10 @@ void SyncEntry(double now) {
         const std::string invite = g_entry_invite;
         EndEntry();
         if (g_service->AcceptInvite(invite)) {
+            if (invite == g_pending_invite) g_pending_accepting = true;
             SetGuestPhase(SOS_ONLINE_GUEST_JOINING, now + kJoinPhaseSeconds);
         } else {
+            if (invite == g_pending_invite) ClearPendingJoin();
             SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
             Notice("Could not join The Pit session.");
         }
@@ -780,11 +798,33 @@ void SyncEntry(double now) {
     }
 }
 
-void ClearPendingJoin() {
+// Kept until this player is seated, so a lost connection leaves it to be offered and accepted again.
+void SyncPendingJoin(double now, const sos::online::Snapshot& snapshot) {
     if (g_pending_invite.empty()) return;
-    g_pending_invite.clear();
-    std::error_code ec;
-    std::filesystem::remove(std::filesystem::path(g_user_dir) / "online_join.ini", ec);
+    const bool connected = snapshot.connection == sos::online::Connection::kOnline;
+    if (snapshot.room && snapshot.seat == 1) {
+        ClearPendingJoin();
+        return;
+    }
+    if (g_pending_accepting) {
+        if (snapshot.joining) return;
+        if (connected) ClearPendingJoin();
+        else g_pending_accepting = false;
+        return;
+    }
+    if (g_entry.active()) return;
+    if (!connected) g_pending_online_since = -1;
+    else if (g_pending_online_since < 0) g_pending_online_since = now;
+    const bool offered = std::any_of(snapshot.invites.begin(), snapshot.invites.end(),
+                                     [](const sos::online::Invite& entry) { return entry.id == g_pending_invite; });
+    const bool missing = !offered && g_pending_online_since >= 0 && now - g_pending_online_since >= kPendingOfferSeconds;
+    if (missing || now >= g_pending_deadline) {
+        Notice("The invitation expired");
+        ClearPendingJoin();
+    } else if (offered && CanAccept(snapshot, g_pending_invite)) {
+        Notice("Accepting the invitation");
+        BeginEntry(g_pending_invite, now);
+    }
 }
 
 void Handle(double now, const sos::online::Snapshot& snapshot, int seat, const uint8_t* data, size_t size) {
@@ -1120,23 +1160,7 @@ void SyncSession(double now) {
     g_has_invites.store(!snapshot.invites.empty());
     TrackHostDeparture(snapshot);
     for (const std::string& notice : g_service->TakeNotices()) Notice(notice.c_str());
-    if (!g_pending_invite.empty()) {
-        bool found = false;
-        for (const sos::online::Invite& invite : snapshot.invites) {
-            if (invite.id != g_pending_invite) continue;
-            if (!g_entry.active() && CanAccept(snapshot, g_pending_invite)) {
-                Notice("Accepting the invitation");
-                BeginEntry(g_pending_invite, now);
-                ClearPendingJoin();
-            }
-            found = true;
-            break;
-        }
-        if (!found && now >= g_pending_deadline) {
-            Notice("The invitation expired");
-            ClearPendingJoin();
-        }
-    }
+    SyncPendingJoin(now, snapshot);
     SyncEntry(now);
     SyncGameplay(now, g_service->snapshot(), g_service->GamePeers());
     if (g_guest_phase.load() != SOS_ONLINE_GUEST_NONE) SyncGuestPhase(now, g_service->snapshot());
@@ -1164,6 +1188,8 @@ void runtime_online_configure(const char *settings_file, const char *user_dir, c
                                        : IniValue("online_lobby", sos::online::kDefaultServiceUrl);
     g_stun = EnvValue("SOS_STUN") ? EnvValue("SOS_STUN") : IniValue("online_stun", sos::online::kDefaultStunServers);
     g_pending_invite.clear();
+    g_pending_accepting = false;
+    g_pending_online_since = -1;
     SetGuestPhase(SOS_ONLINE_GUEST_NONE, 0);
     if (!g_enabled) {
         std::printf("Online runtime opt-in=0\n");
@@ -1184,8 +1210,8 @@ void runtime_online_configure(const char *settings_file, const char *user_dir, c
         }
         if (file) std::fclose(file);
         const long long now = (long long)std::time(nullptr);
-        if (at > 0 && at <= now && now - at <= 600 && !g_pending_invite.empty()) {
-            g_pending_deadline = Now() + 30.0;
+        if (at > 0 && at <= now && now - at < sos::online::kInviteHoldSeconds && !g_pending_invite.empty()) {
+            g_pending_deadline = Now() + double(sos::online::kInviteHoldSeconds - (now - at));
             SetGuestPhase(SOS_ONLINE_GUEST_LEAVING, 0);
             std::printf("pending invitation from launcher\n");
         } else {
@@ -1224,6 +1250,11 @@ void runtime_online_leave(void) {
     }
     if (!lock.owns_lock() || !g_service) return;
     SendPitRequests();
+    // Quitting before the join releases the host.
+    if (!g_pending_invite.empty() && !g_pending_accepting) {
+        g_service->DeclineInvite(g_pending_invite);
+        ClearPendingJoin();
+    }
     g_service->LeaveForExit(kExitFlushSeconds);
 }
 
@@ -1361,6 +1392,11 @@ int runtime_online_cancel_invite(void) {
 int runtime_online_accept_invite(const char *invite) {
     std::lock_guard lock(g_mutex);
     if (!g_service || !invite || !*invite || g_entry.active() || !CanAccept(g_service->snapshot(), invite)) return 0;
+    // A different invitation replaces the launcher's one, whose host is released.
+    if (!g_pending_invite.empty() && g_pending_invite != invite) {
+        g_service->DeclineInvite(g_pending_invite);
+        ClearPendingJoin();
+    }
     BeginEntry(invite, Now());
     return 1;
 }
@@ -1368,6 +1404,7 @@ int runtime_online_accept_invite(const char *invite) {
 int runtime_online_decline_invite(const char *invite) {
     std::lock_guard lock(g_mutex);
     if (!g_service || !invite || !*invite) return 0;
+    if (g_pending_invite == invite) ClearPendingJoin();
     g_service->DeclineInvite(invite);
     return 1;
 }
@@ -1375,7 +1412,8 @@ int runtime_online_decline_invite(const char *invite) {
 int runtime_online_leave_session(void) {
     std::lock_guard lock(g_mutex);
     const bool pending = !g_pending_invite.empty() || g_entry.active();
-    if (g_entry.active() && g_service) g_service->DeclineInvite(g_entry_invite);
+    const std::string unanswered = g_entry.active() ? g_entry_invite : g_pending_accepting ? "" : g_pending_invite;
+    if (!unanswered.empty() && g_service) g_service->DeclineInvite(unanswered);
     EndEntry();
     ClearPendingJoin();
     g_guest_seated = false;

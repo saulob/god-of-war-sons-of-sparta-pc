@@ -92,13 +92,7 @@ async function hello(client, name, lobby = true) {
 }
 
 async function serverAndClients(count = 2) {
-  const { directory: dir, close } = await isolatedDatabaseDirectory();
-  const server = await startLocalServer({
-    port: 0,
-    dbFile: path.join(dir, 'reports.db'),
-    lobbyDbFile: path.join(dir, 'lobby.db'),
-    dashboardToken: 'local-dev-dashboard-token-012345',
-  });
+  const server = await startLocalServer({ port: 0, dashboardToken: 'local-dev-dashboard-token-012345' });
   const url = server.baseUrl + '/lobby';
   const clients = [];
   for (let i = 0; i < count; i++) {
@@ -106,14 +100,13 @@ async function serverAndClients(count = 2) {
     await client.open();
     clients.push(client);
   }
-  return { close, server, clients };
+  return { server, clients };
 }
 
 async function closeAll(context) {
   for (const client of context.clients) await client.close();
   await new Promise((resolve) => setTimeout(resolve, 150));
   await context.server.close();
-  await context.close();
 }
 
 test('identity and friend code are stable', () => {
@@ -458,4 +451,11 @@ test('the dashboard aliases serve the same Sons page and authenticate the same a
   } finally {
     await closeAll(context);
   }
+});
+
+test('a closed local server schedules no further alarm', async () => {
+  const server = await startLocalServer({ port: 0 });
+  await server.close();
+  server.hub.host.setAlarm(Date.now() + 60000);
+  assert.equal(server.hub.host.timer, null);
 });

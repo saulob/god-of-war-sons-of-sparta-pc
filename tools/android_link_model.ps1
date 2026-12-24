@@ -111,6 +111,8 @@ function Get-SosUnresolvedSymbols($Link) {
     }
     $read = {
         param([string[]]$Files)
+        # Windows PowerShell stops on redirected native stderr, and some NDK archives draw a warning.
+        $ErrorActionPreference = 'Continue'
         for ($at = 0; $at -lt $Files.Count; $at += 40) {
             & $nm -A @($Files[$at..([Math]::Min($at + 39, $Files.Count - 1))]) 2>$null
         }

@@ -77,6 +77,10 @@ try {
            New = 'const uint8_t *to = detour->patched;'; What = 'a cheat turned Off leaves its hook in the game' }
         @{ File = $engine; Program = 'hooks'; Expect = '1\.01: .* installs:'; Old = 'if (!strcmp(kBuilds[i]->build, build_key)) return kBuilds[i];'
            New = 'if (!strcmp(kBuilds[i]->build, build_key)) return kBuilds[0];'; What = 'the 1.00 cheat sites used for 1.01' }
+        @{ File = 'src/sos_pit_online.cpp'; Program = 'hooks'; Expect = '1\.01: .* installs:'; Old = 'std::strcmp(build_key, candidate->build) == 0) build = candidate;'
+           New = 'std::strcmp(build_key, candidate->build) == 0) build = kPitOnlineBuilds[0];'; What = 'the 1.00 online Pit hooks used for 1.01' }
+        @{ File = 'src/sos_pit_stats.cpp'; Program = 'hooks'; Expect = '1\.01: .* installs:'; Old = 'std::strcmp(build_key, candidate->build) == 0) build = candidate;'
+           New = 'std::strcmp(build_key, candidate->build) == 0) build = kPitStatsBuilds[0];'; What = 'the 1.00 Pit statistics hooks used for 1.01' }
         @{ File = $prompts; Program = 'hooks'; Expect = 'Controller Prompts hook .*(rdx|rcx) differs'
            Old = '0x41, 0x59, 0x41, 0x58, 0x59, 0x5a, 0x5e, 0x5f};'; New = '0x41, 0x59, 0x41, 0x58, 0x5a, 0x59, 0x5e, 0x5f};'; What = 'the prompt hook swaps two arguments' }
         @{ File = $glyphs; Program = 'hooks'; Expect = 'Image Glyphs hook .*misaligned stack'

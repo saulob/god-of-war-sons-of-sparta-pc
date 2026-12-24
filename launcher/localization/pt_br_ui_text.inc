@@ -133,7 +133,6 @@ Connected. Ready for online play: players who cannot connect to you directly pla
 Tested just now	Testado agora
 Tested\s	Testado\s
 Install the game to join.	Instale o jogo para entrar.
-Another game version or region:\s	Outra versão ou região do jogo:\s
 The session is full or closed.	A sessão está cheia ou fechada.
 Updated\s	Atualizado\s
 God Mode	Modo Deus

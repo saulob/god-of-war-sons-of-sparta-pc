@@ -82,7 +82,7 @@ The full list is in the [release notes](docs/RELEASE_NOTES_v0.3.0.md).
 1. On both PCs, open the launcher's **Online** page and turn **Online play** On (Off by default). Choose an **Online name** and run the **Connection test**; PLAY stays blocked until a test has finished.
 2. Exchange **friend codes** and add each other under **Friends**. The Pit is invitation-only: there are no public rooms and no matchmaking. The optional **Lobby** listing only shows the players who turned their visibility On.
 3. The host starts the game, enters **The Pit** and, on **Select Challengers**, presses `Y` / `Triangle` or the online menu shortcut to open **Invite Friend**, then chooses a friend who is online.
-4. The guest accepts the invitation from the in-game popup or from the launcher's **Online** page. A guest who is in the middle of a game is warned first: accepting returns the guest's own game to its title screen and **unsaved progress is lost**, as with the game's own Return to Main Menu.
+4. The guest accepts the invitation from the in-game popup or from the launcher's **Online** page. From the launcher, **Accept and play** keeps the invitation for up to three minutes while the game starts, and the game joins by itself. A guest who is in the middle of a game is warned first: accepting returns the guest's own game to its title screen and **unsaved progress is lost**, as with the game's own Return to Main Menu.
 5. The guest sees the host's game. When the guest's controller reaches the host, **Two Challengers** becomes available and the host confirms it. The guest plays **Deimos**; the host plays **Kratos**.
 
 ### What the guest receives and sends
@@ -105,8 +105,9 @@ The full list is in the [release notes](docs/RELEASE_NOTES_v0.3.0.md).
 
 ### Requirements and limits
 
-- The same port version and a supported game build (`CUSA57767` 1.00 or 1.01) on both PCs, and a direct UDP connection between them (UPnP is tried by default). Sessions are private and have two seats.
-- **Validated so far**: two instances on one Windows PC with the 1.01 build. Play between two separate computers, the 1.00 build, Linux and Steam Deck has **not** been validated.
+- The same port version on both devices and a direct UDP connection between them (UPnP is tried by default). Sessions are private and have two seats.
+- **Game versions can be mixed**: each player may have `CUSA57767` 1.00 or 1.01, on Windows, Linux or Android. The guest only sees the host's game, so nobody has to change the installed game or its saves, and a run counts for the host's version. Friends who still use an earlier version of the port may show a player on the other game version as incompatible.
+- **Validated so far by playing**: two instances on one Windows PC with the 1.01 build, and a Windows PC with an Android phone, both on 1.00. Sessions that mix 1.00 and 1.01 have passed automated tests only. Play between two separate PCs, Linux and Steam Deck has **not** been validated.
 - The online service must run the version published with this release. With an older service the game says so, and online play and the Leaderboards stay unavailable until it is updated.
 
 See [docs/ONLINE.md](docs/ONLINE.md) for the full flow, the shortcuts, the session messages, the stream, the security model and the limitations.
@@ -263,8 +264,9 @@ testers, and nothing about performance or compatibility is claimed.
   Android can adjust CPU clocks to the game's frame work; other phones run the game without them, and the game log says
   which case applies. The effect is not measured on a device yet
 - **Online**: an Android player can join a Pit session and host one, using the phone's hardware H.264 encoder or x264
-  as the fallback, and crossplay with Windows, Linux and other phones. The connections pass automated tests between real
-  Windows, Linux and Android processes; no Pit run has been played between a phone and another machine yet
+  as the fallback, and crossplay with Windows, Linux and other phones, with game version 1.00 or 1.01 on either side. The
+  connections pass automated tests between real Windows, Linux and Android processes; co-op has been played between a
+  phone and a Windows PC with 1.00 on both, and not yet between 1.00 and 1.01
 - **Diagnostics**: **Recovery tools > Share device diagnostics** opens the share sheet with a device report that leaves out
   paths and addresses; the app sends nothing by itself
 
@@ -407,7 +409,7 @@ from the `logs` folder.
 - **Android** is a preview run on one phone only. Mali GPUs are unproven, The Pit runs below 30 FPS on that phone, and
   SD card and USB storage, hosting an online session and leaving and returning to the game are not fully validated.
 - **Online co-op** exists only in The Pit of Agonies and has been played only with two instances on one Windows PC and
-  the 1.01 build. Runs played between two separate computers, the 1.00 build, Linux, Steam Deck and Android are not validated. It needs a
+  the 1.01 build, and between a Windows PC and an Android phone on 1.00. Runs played between two separate PCs, between 1.00 and 1.01, on Linux and on Steam Deck are not validated. It needs a
   direct UDP path between the players, an encoder or enough CPU for x264 on the host, and the online service published
   with this release.
 - **Leaderboards** are tracked by the official client and are not anti-cheat: a modified client or an external editor that

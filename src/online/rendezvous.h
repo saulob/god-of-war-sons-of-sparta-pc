@@ -71,6 +71,8 @@ class Rendezvous final : public DatagramTap {
   const Candidate& selected(int seat) const;
   // Where this seat's punches came from, first heard first.
   const std::vector<Endpoint>& heard(int seat) const;
+  // The seat that punched from `from`, or -1.
+  int SeatHeardAt(const Endpoint& from) const;
   void StopSeat(int seat);
   // One punch to a proven endpoint, so an idle session keeps its NAT mapping open.
   void KeepAlive(const Endpoint& to, Transport& out) const;

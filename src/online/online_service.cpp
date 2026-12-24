@@ -111,6 +111,7 @@ void OnlineService::Disable() {
   incoming_.clear();
   outgoing_.clear();
   invites_.clear();
+  hold_ = {};
   sending_.reset();
   hosting_.reset();
   accepted_invite_.reset();
@@ -378,6 +379,10 @@ void OnlineService::OnResponse(const ServerMessage& message, double now) {
       invited_.push_back({message.invite_id, sending_->player, sending_->name, now_ + kInviteSeconds});
       InviteLog("sent friend=" + sending_->player + " pending=" + std::to_string(invited_.size()));
       sending_.reset();
+      break;
+    case Purpose::kInviteHold:
+      if (hold_.invite == pending.player) hold_.state = ok ? InviteHold::State::kHeld : InviteHold::State::kRefused;
+      if (!ok) Log("invite hold refused code=" + message.code);
       break;
     case Purpose::kRoomLeave:
     case Purpose::kInviteDecline:
@@ -768,6 +773,7 @@ void OnlineService::OnLinkLost(const std::string& why, double now) {
   const bool was_online = step_ == Step::kOnline;
   step_ = Step::kIdle;
   invites_.clear();
+  if (hold_.state == InviteHold::State::kAsked) hold_.state = InviteHold::State::kRefused;
   joining_ = false;
   DropAcceptedInvite("service_disconnected");
   if (sending_) FailInviteSend("service_disconnected");
@@ -987,8 +993,9 @@ bool OnlineService::LeaveForExit(double seconds) {
   std::lock_guard<std::mutex> lock(mutex_);
   LeaveLocked("exit");
   const auto unanswered = [this] {
-    return std::any_of(pending_.begin(), pending_.end(),
-                       [](const auto& entry) { return entry.second.purpose == Purpose::kRoomLeave; });
+    return std::any_of(pending_.begin(), pending_.end(), [](const auto& entry) {
+      return entry.second.purpose == Purpose::kRoomLeave || entry.second.purpose == Purpose::kInviteDecline;
+    });
   };
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
   while (unanswered() && std::chrono::steady_clock::now() < deadline) {
@@ -1052,6 +1059,15 @@ bool OnlineService::AcceptInvite(const std::string& invite) {
   Debug("invite accepted generation=" + std::to_string(accepted_generation_));
   AbandonOwnSession();
   Send(Purpose::kInviteAccept, [&](int seq) { return EncodeInviteAccept(seq, invite); }, invite);
+  return true;
+}
+
+bool OnlineService::HoldInvite(const std::string& invite) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto known = [&](const Invite& i) { return i.id == invite; };
+  if (!Connected() || std::none_of(invites_.begin(), invites_.end(), known)) return false;
+  hold_ = {invite, InviteHold::State::kAsked};
+  Send(Purpose::kInviteHold, [&](int seq) { return EncodeInviteHold(seq, invite); }, invite);
   return true;
 }
 
@@ -1181,7 +1197,12 @@ std::vector<GamePeer> OnlineService::GamePeers() const {
 int OnlineService::SeatOfEndpoint(const Endpoint& from) const {
   std::lock_guard<std::mutex> lock(mutex_);
   if (const int seat = RelaySeatOf(from); seat >= 0) return seat;
-  return peers_.SeatOf(from);
+  if (const int seat = peers_.SeatOf(from); seat >= 0 || !config_.game_socket) return seat;
+  // With two working paths each side may have chosen another one, and then sends from an address this side did not choose.
+  int seat = -1;
+  config_.game_socket->Use([&](Transport&) { seat = rendezvous_.SeatHeardAt(from); });
+  const PeerState* peer = peers_.Find(seat);
+  return peer && peer->path == PeerPath::kDirect ? seat : -1;
 }
 
 // -- gameplay paths ---------------------------------------------------------------------------------------------
@@ -1447,6 +1468,7 @@ Snapshot OnlineService::snapshot() const {
   s.invites = invites_;
   s.invited = invited_;
   s.invite_outcome = invite_outcome_;
+  s.hold = hold_;
   s.hosting = hosting_.has_value();
   s.creating_session = sending_ && !room_;
   if (sending_) s.sending_invite = sending_->player;

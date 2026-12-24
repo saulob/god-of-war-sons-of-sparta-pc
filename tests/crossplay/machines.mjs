@@ -32,7 +32,7 @@ function run(file, args, seconds = 20) {
     child.stdout.setEncoding('utf8').on('data', (chunk) => { text += chunk; });
     child.stderr.setEncoding('utf8').on('data', (chunk) => { error += chunk; });
     child.on('error', (failure) => resolve({ ok: false, text, error: `${failure}` }));
-    child.on('close', (code) => resolve({ ok: code === 0, text, error }));
+    child.on('close', (code) => resolve({ ok: code === 0, code, text, error }));
     child.stdin.end();
   });
 }
@@ -57,6 +57,7 @@ class Windows {
     for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(this.folder, folder, name), text);
   }
   program(exe, args, env = {}) { return start(path.join(this.folder, exe), args.map((a) => a.replace('@', `${this.folder}/`)), { env, cwd: this.folder }); }
+  tool(exe, args, seconds) { return run(path.join(this.folder, `${exe}.exe`), args.split(' ').map((a) => a.replace('@', this.folder)), seconds); }
   async close() {}
 }
 
@@ -120,6 +121,7 @@ class Linux {
     return start('wsl.exe', ['-d', this.distro, '-e', 'sh', '-c', `cd ${quote(this.folder)} && ${settings(env)} exec ./${exe} ${line}`]);
   }
   end(peer) { this.shell(`pkill -KILL -f ${quote(`${this.folder}/${peer.folder} `)}`); }
+  tool(exe, args, seconds) { return run('wsl.exe', ['-d', this.distro, '-e', 'sh', '-c', `cd ${quote(this.folder)} && exec timeout ${seconds} ./${exe} ${args.replace('@', this.folder)}`], seconds + 10); }
   async close() {}
 }
 
@@ -147,7 +149,7 @@ class Android {
   }
   end(peer) { this.shell(`pkill -KILL -f '${this.folder}/${peer.folder} '`); }
   // The device ends the program too when it takes too long.
-  tool(exe, args, seconds) { return run(this.adb, ['-s', this.serial, 'shell', '-T', `cd ${this.folder} && exec timeout ${seconds} ./${exe} ${args}`], seconds + 10); }
+  tool(exe, args, seconds) { return run(this.adb, ['-s', this.serial, 'shell', '-T', `cd ${this.folder} && exec timeout ${seconds} ./${exe} ${args.replace('@', this.folder)}`], seconds + 10); }
   async close() { await this.adbRun('reverse', '--remove', `tcp:${this.server.port}`); }
 }
 
@@ -170,9 +172,12 @@ export class Bridge {
   close() { return this.worker.terminate(); }
 }
 
+// A program that ended or did not get there in time says nothing about why, so a mutation is never detected by it.
+export class Unanswered extends Error {}
+
 export class Peer {
   constructor(machine, folder, build, seconds, { exe = 'crossplay_peer', env = {} } = {}) {
-    Object.assign(this, { machine, folder, lines: [], state: {}, ended: null });
+    Object.assign(this, { machine, folder, lines: [], state: {}, ended: null, refusals: true });
     this.child = machine.program(machine.name === 'windows' ? `${exe}.exe` : exe, [`@${folder}`, build, `${seconds}`], { SOS_STREAM_KBPS: '6000', ...env });
     let rest = '';
     const take = (chunk) => {
@@ -187,14 +192,28 @@ export class Peer {
     this.child.on('exit', (code) => { this.ended = code ?? -1; });
   }
   say(command) { if (this.ended === null) this.child.stdin.write(`${command}\n`); }
+  // The runtime's own answer to a command.
+  async ask(command, seconds = 5) {
+    const from = this.lines.length, answer = new RegExp(`^\\S+ !${command} (-?\\d+)$`);
+    this.say(command);
+    for (const deadline = Date.now() + seconds * 1000; Date.now() < deadline && this.ended === null;) {
+      const given = this.lines.slice(from).map((line) => answer.exec(line)?.[1]).find((value) => value !== undefined);
+      if (given !== undefined) return Number(given);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw new Unanswered(`${this.machine.label} did not answer '${command}'`);
+  }
   async until(what, ready, seconds = 15) {
     const deadline = Date.now() + seconds * 1000;
     while (Date.now() < deadline) {
+      const refused = this.refusals && [...this.state.notices ?? [], ...this.lines.filter((line) => line.includes('sign-in refused'))]
+        .find((notice) => /Version mismatch|sign-in refused code=|could not start|could not be shown/.test(notice))?.replace(/^.*\[ONLINE\] /, '');
+      if (refused) throw new Error(`${this.machine.label} was told "${refused}" before: ${what}`);
       if (Object.keys(this.state).length && ready(this.state)) return this.state;
-      if (this.ended !== null) throw new Error(`${this.machine.label} ended (${this.ended}) before: ${what}`);
+      if (this.ended !== null) throw new Unanswered(`${this.machine.label} ended (${this.ended}) before: ${what}`);
       await new Promise((resolve) => setTimeout(resolve, 40));
     }
-    throw new Error(`${this.machine.label}: not in ${seconds} s: ${what}`);
+    throw new Unanswered(`${this.machine.label}: not in ${seconds} s: ${what}`);
   }
   // The program itself dies, not the wsl.exe or adb that carries its output.
   crash() { if (this.machine.end) this.machine.end(this); else this.child.kill(); }
@@ -202,7 +221,13 @@ export class Peer {
     if (this.ended !== null) return this.ended;
     this.say('exit');
     for (let i = 0; i < 100 && this.ended === null; ++i) await new Promise((resolve) => setTimeout(resolve, 50));
-    if (this.ended === null) { this.child.kill(); return 'killed'; }
+    if (this.ended === null) { this.crash(); this.child.kill(); return 'killed'; }
+    return this.ended;
+  }
+  // For a program that ends by itself.
+  async finish(seconds) {
+    for (const deadline = Date.now() + seconds * 1000; Date.now() < deadline && this.ended === null;) await new Promise((resolve) => setTimeout(resolve, 20));
+    if (this.ended === null) throw new Unanswered(`${this.machine.label} did not end in ${seconds} s`);
     return this.ended;
   }
   has(text) { return this.lines.some((line) => line.includes(text)); }

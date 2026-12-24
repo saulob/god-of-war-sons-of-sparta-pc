@@ -8,8 +8,14 @@ speaks the Dragon's Crown Pro incident protocol over WebSocket (`incident.file`,
 
 The same Worker now hosts the invitation-only two-player Pit lobby in a second SQLite Durable Object,
 `SOSLobby` (`src/lobby`, migration `v2`). Released clients use `REPORTS` (`ReportObject`, migration `v1`) through `/ws`.
-The lobby uses `/lobby` and additive SQL schema changes in its own database. The private dashboard at `/admin` has
+The lobby uses `/lobby` and additive SQL schema changes in its own database. Players can meet when their online protocol
+(`build`) is the same; the game version (`image`, 1.00 or 1.01) must be a supported one and need not match. The private dashboard at `/admin` has
 Dashboard and Bugs tabs under one `SOS_DASHBOARD_TOKEN` session. `/admin/multiplayer` opens the metrics tab.
+
+An invitation lasts 60 seconds and ends with the invited player's last connection. `invite.hold`, sent by the launcher
+when the player accepts there, keeps it for 180 seconds from the first hold, across disconnections and restarts of the
+object, and offers it again at each sign-in until `invite.accept` takes it once. Only the invited player can hold, accept
+or decline it; its host hears no refusal while it is held, and may invite another friend once its own 60 seconds pass.
 
 ## Files
 

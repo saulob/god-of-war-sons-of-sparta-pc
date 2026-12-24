@@ -87,7 +87,7 @@ try {
         (Join-Path $root 'android\native\dcp_touchscreen.c') '-o' $touchscreen
     if ($LASTEXITCODE -ne 0) { throw 'could not compile android\native\dcp_touchscreen.c' }
     & (Join-Path $tc.Bin 'clang++.exe') $target '-std=c++20' '-Wall' '-Wextra' '-Werror' '-pthread' $includes `
-        "-DSOS_SOURCE_DIR=`"$($root -replace '\\', '/')`"" (Join-Path $root 'tests\android_host_model_tests.cpp') $touchscreen '-o' $hostModel
+        (Get-StringDefine 'SOS_SOURCE_DIR' ($root -replace '\\', '/')) (Join-Path $root 'tests\android_host_model_tests.cpp') $touchscreen '-o' $hostModel
     if ($LASTEXITCODE -ne 0) { throw 'could not compile tests\android_host_model_tests.cpp' }
     $run = Invoke-TimedProgram $hostModel 60
     ($run.Text -split "`r?`n") | Where-Object { $_ -match '^FAIL|Android host model' } | ForEach-Object { Write-Host "  $_" }

@@ -19,7 +19,7 @@ What is not possible, not done or not proven, as of v0.3.0.
 | Game Storage (storage volumes, moving the game files) | Implemented, not built, not validated on a device | SD card and USB behaviour depends on the device and file system ([STORAGE.md](STORAGE.md#game-storage-where-the-game-is-installed)) |
 | Hosting performance | Encoders measured on one phone, without the game | On the motorola edge 30 MediaCodec holds 1080p60 on average and x264 about 20 fps; hosting while the game runs, and temperature, are not measured ([ENCODERS.md](ENCODERS.md)) |
 | Key frames on request | Costs a codec restart | MediaCodec through FFmpeg cannot be asked for a key frame, so the encoder is opened again; a guest that loses a picture waits a few frames longer than with a PC host |
-| Crossplay | Network proven, not played | Every host and guest combination of Windows, Linux and Android passes with real processes and a test picture on one local network; no Pit run between a phone and another machine has been played ([ONLINE.md](ONLINE.md)) |
+| Crossplay | Network proven, partly played | Every combination of host, guest and game version (1.00, 1.01) on Windows, Linux and Android passes with real processes and a test picture on one local network; co-op has been played between a phone and a Windows PC on 1.00, never with Linux or between 1.00 and 1.01 ([ONLINE.md](ONLINE.md)) |
 | Controller family | Not implemented | Automatic prompts stay PlayStation on Android; Xbox prompts can be chosen by hand ([INPUT.md](INPUT.md)) |
 | Light bar | No Android equivalent | Ignored; does not block the release |
 | Keyboard player, mouse, window modes | Desktop-only | Keyboard only types in text fields |

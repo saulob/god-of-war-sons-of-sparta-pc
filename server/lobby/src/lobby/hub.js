@@ -19,7 +19,8 @@ const DAY_MS = 24 * 3600 * 1000;
 // Requests whose body may exceed LIMITS.frameBytes, up to LIMITS.reportBytes.
 const REPORT_OPS = new Set(['pit.report', 'leaderboards.collection']);
 const LEADERBOARD_PRUNE_MS = 10 * 60 * 1000;
-const SOCIAL_OPS = new Set(['friends.add', 'room.host', 'room.join', 'invite.send', 'invite.accept', 'match.resume', 'room.resume']);
+const SOCIAL_OPS = new Set(['friends.add', 'room.host', 'room.join', 'invite.send', 'invite.accept', 'invite.hold',
+  'match.resume', 'room.resume']);
 const GROWING_OPS = new Set(['hello', 'room.host', 'room.join', 'invite.accept', 'match.resume', 'room.resume']);
 const REJECT_CODES = new Set(['proto', 'bad_game', 'bad_image', 'version_mismatch']);
 const TOLD_MAX = 1024;
@@ -47,7 +48,7 @@ const SCHEMA = [
      ip TEXT NOT NULL DEFAULT '', ep TEXT, pick INTEGER NOT NULL DEFAULT 0, pick_character INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (room, seat))`,
   `CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, room TEXT NOT NULL, sender TEXT NOT NULL,
-     target TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE (room, target))`,
+     target TEXT NOT NULL, created INTEGER NOT NULL, held INTEGER, UNIQUE (room, target))`,
   `CREATE TABLE IF NOT EXISTS handles (handle TEXT PRIMARY KEY, room TEXT NOT NULL, viewer TEXT NOT NULL,
      expires INTEGER NOT NULL, UNIQUE (room, viewer))`,
 ];
@@ -124,6 +125,13 @@ function ensureSeatPickColumns(sql) {
   }
 }
 
+function ensureInviteHeldColumn(sql) {
+  const have = new Set(sql.all('PRAGMA table_info(invites)').map((c) => c.name));
+  if (!have.has('held')) sql.run('ALTER TABLE invites ADD COLUMN held INTEGER');
+}
+
+const inviteDeadline = (invite) => invite.held ?? invite.created + LIMITS.inviteMs;
+
 // One room as the dashboard shows it: a short id and counts, no player, address, connection or token.
 function roomReport(room, seats, now) {
   const peers = roomPeers(seats).map((s) => seatTransport(s, room));
@@ -176,6 +184,7 @@ export class Hub {
     ensureRoomRaceColumns(host.sql);
     ensureSeatPickColumns(host.sql);
     ensurePlayerLobbyColumn(host.sql);
+    ensureInviteHeldColumn(host.sql);
     this.metrics = new Metrics(host.sql, () => host.now());
     const sql = { ...host.sql, transaction: host.sql.transaction ?? ((work) => work()) };
     this.leaderboards = new Leaderboards(sql, () => host.now(), {
@@ -201,7 +210,7 @@ export class Hub {
       }
     }
     const present = new Set(this.host.sockets().map((c) => c.attachment()).filter((a) => a?.hello && a.presence).map((a) => a.player));
-    for (const row of this.host.sql.all('SELECT * FROM invites')) {
+    for (const row of this.host.sql.all('SELECT * FROM invites WHERE held IS NULL OR held <= ?', this.host.now())) {
       if (!present.has(row.target)) this.host.sql.run('DELETE FROM invites WHERE id = ?', row.id);
     }
     this.scheduleAlarm();
@@ -322,8 +331,7 @@ export class Hub {
     conn.setAttachment(att);
     this.index = null;
     if (att.presence && !this.presentSockets(att.player, att.cid).length) {
-      this.host.sql.run('DELETE FROM invites WHERE target = ?', att.player);
-      this.notifyFriends(att.player, { ev: 'friend.offline', player: att.player });
+      this.dropPresence(att.player);
     }
     this.runDeferred();
     this.index = null;
@@ -336,7 +344,7 @@ export class Hub {
     this.host.sql.run('DELETE FROM handles WHERE expires <= ?', now);
     this.host.sql.run('DELETE FROM registrations WHERE ms < ?', now - DAY_MS);
     this.expireRequests();
-    for (const row of this.host.sql.all('SELECT * FROM invites WHERE created + ? <= ?', LIMITS.inviteMs, now)) {
+    for (const row of this.host.sql.all('SELECT * FROM invites WHERE COALESCE(held, created + ?) <= ?', LIMITS.inviteMs, now)) {
       this.endInvite(row, 'expired');
     }
     for (const seat of this.host.sql.all('SELECT * FROM room_seats WHERE grace IS NOT NULL AND grace <= ?', now)) {
@@ -449,8 +457,8 @@ export class Hub {
   // An alarm that is already set for the same moment or earlier stays: it fires early at worst, and alarm() sets the next.
   scheduleAlarm() {
     const times = [];
-    const invited = this.host.sql.get('SELECT MIN(created) AS t FROM invites');
-    if (invited?.t) times.push(invited.t + LIMITS.inviteMs);
+    const invited = this.host.sql.get('SELECT MIN(COALESCE(held, created + ?)) AS t FROM invites', LIMITS.inviteMs);
+    if (invited?.t) times.push(invited.t);
     const grace = this.host.sql.get('SELECT MIN(grace) AS t FROM room_seats WHERE grace IS NOT NULL');
     if (grace?.t) times.push(grace.t);
     const open = this.host.sql.get(`SELECT MIN(refreshed) AS t FROM rooms WHERE state = 'open'`);
@@ -682,6 +690,34 @@ export class Hub {
 
   notifyFriends(player, event) {
     for (const friend of this.friendsOf(player)) this.notifyPlayer(friend, event);
+  }
+
+  // A held invitation outlives the socket that held it, and its sender must not read the absence as a refusal.
+  dropPresence(player) {
+    this.host.sql.run('DELETE FROM invites WHERE target = ? AND held IS NULL', player);
+    const waiting = new Set(this.host.sql.all('SELECT sender FROM invites WHERE target = ?', player).map((r) => r.sender));
+    for (const friend of this.friendsOf(player)) {
+      if (!waiting.has(friend)) {
+        this.notifyPlayer(friend, { ev: 'friend.offline', player });
+        continue;
+      }
+      for (const s of this.presentSockets(friend)) this.send(s.conn, { ev: 'friend.status', friend: this.friendView(player, s.att) });
+    }
+  }
+
+  offerHeldInvites(conn, player) {
+    for (const invite of this.host.sql.all('SELECT * FROM invites WHERE target = ? AND held > ?', player, this.host.now())) {
+      const room = this.roomRow(invite.room);
+      if (room) this.send(conn, { ev: 'invite.received', invite: this.inviteView(invite, room) });
+    }
+  }
+
+  ownInvite(att, id) {
+    const invite = typeof id === 'string'
+      ? this.host.sql.get('SELECT * FROM invites WHERE id = ? AND target = ?', id, att.player) : null;
+    if (!invite || inviteDeadline(invite) > this.host.now()) return invite;
+    this.endInvite(invite, 'expired');
+    return null;
   }
 
   notifyStatus(player) {
@@ -1018,7 +1054,7 @@ export class Hub {
     return {
       id: invite.id, host: room.host, host_name: this.playerRow(room.host)?.name ?? '',
       players: this.seatRows(room.id).length, capacity: room.capacity, rules: JSON.parse(room.rules), image: room.image,
-      build: room.build, platform: host?.platform ?? '', version: host?.version ?? '', expires: invite.created + LIMITS.inviteMs,
+      build: room.build, platform: host?.platform ?? '', version: host?.version ?? '', expires: inviteDeadline(invite),
     };
   }
 
@@ -1244,7 +1280,7 @@ export class Hub {
 }
 
 const HANDLERS = {
-  hello(att, msg) {
+  hello(att, msg, conn) {
     if (att.hello) fail('bad_request', 'already greeted');
     const hello = parseHello(msg, this.images);
     const now = this.host.now();
@@ -1280,6 +1316,7 @@ const HANDLERS = {
     this.diagnose('hello_accepted');
     this.index = null;
     if (hello.presence ? !wasOnline || renamed : renamed) this.later(() => this.notifyStatus(hello.player));
+    if (hello.presence) this.later(() => this.offerHeldInvites(conn, hello.player));
     const held = hello.presence ? this.host.sql.get('SELECT room FROM room_seats WHERE player = ? AND cid IS NULL', hello.player) : null;
     return { player: hello.player, name: hello.name, friend_code: hello.player, time: now, capabilities: CAPABILITIES,
       resume: held?.room ?? null };
@@ -1508,8 +1545,11 @@ const HANDLERS = {
     if (targetRoom && !this.soloHost(targetRoom, target)) fail(targetRoom.id === room.id ? 'already_in_room' : 'busy');
     const free = room.capacity - this.seatRows(room.id).length;
     if (free <= 0) fail('room_full');
-    const others = this.host.sql.get('SELECT COUNT(*) AS n FROM invites WHERE room = ? AND target != ?', room.id, target).n;
-    if (others >= Math.min(free, LIMITS.invitesPerRoom)) fail('invite_limit');
+    // A held invitation the sender saw expire gives its place to a new one.
+    const others = this.host.sql.all('SELECT * FROM invites WHERE room = ? AND target != ?', room.id, target);
+    const stale = others.filter((i) => i.held !== null && i.created + LIMITS.inviteMs <= this.host.now());
+    if (others.length - stale.length >= Math.min(free, LIMITS.invitesPerRoom)) fail('invite_limit');
+    for (const invite of stale) this.endInvite(invite, 'cancelled');
     this.limitInvite(att);
     const now = this.host.now();
     const id = this.randomHex(8);
@@ -1523,9 +1563,25 @@ const HANDLERS = {
     return { invite: id, expires: now + LIMITS.inviteMs };
   },
 
+  // The invitee's launcher keeps the invitation while the game starts; accepting it stays a single use.
+  'invite.hold'(att, msg) {
+    if (!att.presence) fail('bad_request', 'presence required');
+    const invite = this.ownInvite(att, msg.invite);
+    const room = invite && this.roomRow(invite.room);
+    if (!room) fail('not_found');
+    if (!compatible(att, room)) fail('version_mismatch');
+    const expires = invite.held ?? this.host.now() + LIMITS.inviteHoldMs;
+    for (const other of this.host.sql.all('SELECT * FROM invites WHERE target = ? AND id != ? AND held IS NOT NULL',
+      att.player, invite.id)) {
+      this.endInvite(other, 'declined');
+    }
+    this.host.sql.run('UPDATE invites SET held = ? WHERE id = ?', expires, invite.id);
+    this.scheduleAlarm();
+    return { expires };
+  },
+
   'invite.accept'(att, msg) {
-    const invite = typeof msg.invite === 'string'
-      ? this.host.sql.get('SELECT * FROM invites WHERE id = ? AND target = ?', msg.invite, att.player) : null;
+    const invite = this.ownInvite(att, msg.invite);
     const room = invite && this.roomRow(invite.room);
     if (!room) fail('not_found');
     const entry = this.enter(att, room, { checkFriend: false });
@@ -1535,8 +1591,7 @@ const HANDLERS = {
   },
 
   'invite.decline'(att, msg) {
-    const invite = typeof msg.invite === 'string'
-      ? this.host.sql.get('SELECT * FROM invites WHERE id = ? AND target = ?', msg.invite, att.player) : null;
+    const invite = this.ownInvite(att, msg.invite);
     if (invite) {
       this.track(() => this.metrics.inviteOutcome('declined'));
       this.endInvite(invite, 'declined');

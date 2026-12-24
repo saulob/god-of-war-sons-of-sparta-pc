@@ -109,7 +109,6 @@ struct OnlinePlayer {
     bool in_room = false;
     std::string platform;
     std::string version;
-    int online_protocol = 0;
     std::string build;     // the game build of the friend's room ("CUSA57767-1.00")
     bool joinable = false; // the Pit is invitation-only, so never from the friend list
     std::string session;
@@ -128,7 +127,7 @@ struct FriendStatus {
     std::string text;
     bool incompatible = false;
 };
-FriendStatus FriendStatusOf(const OnlinePlayer& player, const std::string& local_build);
+FriendStatus FriendStatusOf(const OnlinePlayer& player);
 bool CanJoinFriend(const OnlinePlayer& player, const std::string& local_build);
 
 // A Pit invitation from a friend.
@@ -139,6 +138,7 @@ struct SquadInvitation {
     std::string build;
     int players = 0, slots = 0, minutes = 0;
     bool joinable = false;
+    bool compatible = true;
 };
 
 // "2/2 players · just now", or why it cannot be accepted now.

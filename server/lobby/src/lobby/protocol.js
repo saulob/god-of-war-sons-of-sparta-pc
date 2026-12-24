@@ -5,7 +5,7 @@ export const SERVICE = 'sons-of-sparta-lobby';
 export const PROTOCOL_VERSION = 1;
 export const GAME_ID = 'sons-of-sparta-pc';
 export const SUPPORTED_IMAGES = ['CUSA57767-1.00', 'CUSA57767-1.01'];
-export const WORKER_BUILD = '2026-12-01-sos-pit-online';
+export const WORKER_BUILD = '2026-12-24-sos-invite-hold';
 
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 2;
@@ -30,6 +30,7 @@ export const LIMITS = {
   socketsPerIp: 16,
   graceMs: 30000,
   inviteMs: 60000,
+  inviteHoldMs: 180000,
   handleMs: 120000,
   openRoomMs: 3600 * 1000,
   roomMaxMs: 4 * 3600 * 1000,
@@ -284,8 +285,9 @@ export function ipGroup(ip) {
 }
 export const isLocalAddress = (ip) => ip === '::1' || ipv4Kind(ip) === 'loopback';
 
+// `build` is the online protocol. The guest only watches and sends controls, so the game versions (`image`) may differ.
 export function compatible(a, b) {
-  return Boolean(a && b) && a.image === b.image && a.build === b.build;
+  return Boolean(a && b) && a.build === b.build;
 }
 
 const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;

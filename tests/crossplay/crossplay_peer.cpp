@@ -30,6 +30,7 @@ constexpr int kRate = 48000;
 std::atomic<int> pit_state{SOS_PIT_INACTIVE};
 std::atomic<uint32_t> title_ticks{0};
 std::atomic<bool> at_title{true}, return_asked{false}, stopping{false};
+std::atomic<bool> loading{false};
 std::string user_folder;
 
 std::mutex command_mutex;
@@ -122,7 +123,7 @@ void Report() {
         << ",\"code\":" << Quoted(s.friend_code);
     out << ",\"friends\":" << Rows(s.friends, [](const auto& f) {
         return "{\"player\":" + Quoted(f.player) + ",\"online\":" + (f.online ? "1" : "0") + ",\"compatible\":" + (f.compatible ? "1" : "0") +
-               ",\"platform\":" + Quoted(f.platform) + "}";
+               ",\"image\":" + Quoted(f.image) + ",\"platform\":" + Quoted(f.platform) + "}";
     });
     out << ",\"lobby\":" << Rows(s.lobby, [](const auto& f) { return Quoted(f.name); });
     out << ",\"incoming\":" << Rows(s.incoming, [](const auto& r) { return Quoted(r.player); });
@@ -205,6 +206,8 @@ void Execute(const std::string& line) {
         runtime_online_set_local_menu(argument == "open");
     } else if (verb == "play") {
         at_title = argument != "game";
+    } else if (verb == "loading") {
+        loading = argument == "on";
     } else if (verb == "background") {
         runtime_online_pump();
     } else if (verb == "run") {
@@ -232,7 +235,7 @@ extern "C" {
 SosPitOnlineState sos_pit_online_state(void) { return SosPitOnlineState(pit_state.load()); }
 uint32_t sos_pit_online_title_ticks(void) { return title_ticks.load(); }
 void sos_pit_online_watch_game(int) {}
-int sos_pit_online_loading(void) { return 0; }
+int sos_pit_online_loading(void) { return loading; }
 void sos_pit_online_return_to_title(void) { return_asked = true; }
 int sos_pit_online_return_failed(void) { return 0; }
 int runtime_savedata_writing(void) { return 0; }
@@ -288,10 +291,14 @@ int main(int argc, char** argv) {
     const std::string settings = folder + "/sons_of_sparta.ini";
     user_folder = folder + "/user";
     crossplay_pad_start();
+    loading = std::getenv("SOS_CROSSPLAY_LOADING") != nullptr;
 #ifdef _WIN32
     // The same socket bound to 127.0.0.1 only: a test program listening on every address raises a firewall prompt.
     g_socket = std::make_unique<sos::online::OnlineGameSocket>();
-    if (!g_socket->Open(GamePorts(), true)) return 3;
+    // The settings' own port first: the default range has fewer ports than the suite has peers.
+    g_settings_file = settings;
+    const uint16_t port = uint16_t(std::atoi(IniValue("online_udp_port", "0").c_str()));
+    if ((!port || !g_socket->Open({port}, true)) && !g_socket->Open(GamePorts(), true)) return 3;
 #endif
     runtime_online_configure(settings.c_str(), user_folder.c_str(), build.c_str());
     pit_telemetry_service_start(settings.c_str(), user_folder.c_str(), build.c_str());

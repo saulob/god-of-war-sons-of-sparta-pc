@@ -27,7 +27,7 @@ public:
     size_t PendingRequests() const { return client_.state().incoming.size() + client_.state().invitations.size(); }
     // An accepted invitation left the pending join for the game: start it.
     bool TakePlayRequest(std::string* pending_join);
-    bool Busy() const { return play_requested_; }
+    bool Busy() const { return play_requested_ || client_.Accepting(); }
     // Online play is on and no Connection test has finished on the game's UDP port, or one is running.
     bool PlayNeedsTest(const trg::SettingsStore& settings) const;
     // PLAY was pressed while it waits for the test: the next Draw opens its tab, scrolls to the section, brightens it for
@@ -42,7 +42,7 @@ public:
 
 private:
     void RecordFinishedTest(LauncherSettings& settings);
-    void AcceptInvite(const SquadInvitation& invitation);
+
     void DrawOnlinePlay(trg::Ui& ui, const OnlinePlaySwitch& online);
     void DrawTabs(trg::Ui& ui, size_t friend_requests);
     void DrawFriendRequests(trg::Ui& ui);

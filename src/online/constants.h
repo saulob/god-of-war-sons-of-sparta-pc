@@ -9,13 +9,16 @@ namespace sos::online {
 inline constexpr int kProtocolVersion = 1;
 inline constexpr char kGameId[] = "sons-of-sparta-pc";
 inline constexpr char kImageId[] = "CUSA57767-1.00";
-// Both sides of a room must report the same image and build.
+// The online protocol: both sides of a room must report the same one. The image only names each player's game version.
 inline constexpr int kBuildNumber = 17;
 inline constexpr char kServiceEnvVar[] = "SOS_LOBBY";
 inline constexpr char kDefaultServiceUrl[] = "wss://sons-of-sparta-bug-report.saulobenigno.workers.dev/lobby";
 inline constexpr char kDefaultStunServers[] = "stun.cloudflare.com:3478,stun.l.google.com:19302";
 inline constexpr char kTokenDomain[] = "sos-token:";
 inline constexpr char kPlayerIdPrefix[] = "sos-player-id:";
+
+// An invitation accepted in the launcher stays claimable this long; the service's inviteHoldMs.
+inline constexpr int kInviteHoldSeconds = 180;
 
 inline constexpr int kMinSeats = 2;
 inline constexpr int kMaxSeats = 2;

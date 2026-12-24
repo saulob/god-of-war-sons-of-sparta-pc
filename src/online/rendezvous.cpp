@@ -15,6 +15,7 @@ constexpr uint64_t kPunchMs = 10000;
 constexpr uint64_t kPunchIntervalMs = 100;
 constexpr uint8_t kPunchMagic[4] = {'E', 'K', 'P', 'N'};
 constexpr size_t kPunchSize = 14;
+constexpr size_t kMaxHeard = 8;
 constexpr uint32_t kLoopbackAddress = 0x7F000001;
 
 bool LooksLikeStun(const uint8_t* data, size_t size) {
@@ -180,6 +181,14 @@ const std::vector<Endpoint>& Rendezvous::heard(int seat) const {
   return SeatIndexOk(seat) ? seats_[size_t(seat)].heard : none;
 }
 
+int Rendezvous::SeatHeardAt(const Endpoint& from) const {
+  for (size_t seat = 0; seat < seats_.size(); ++seat) {
+    const std::vector<Endpoint>& heard = seats_[seat].heard;
+    if (std::find(heard.begin(), heard.end(), from) != heard.end()) return int(seat);
+  }
+  return -1;
+}
+
 void Rendezvous::StopSeat(int seat) {
   if (SeatIndexOk(seat)) seats_[size_t(seat)] = {};
 }
@@ -274,6 +283,8 @@ void Rendezvous::TakePunch(const Endpoint& from, const PunchPacket& packet, Tran
   if (!SeatIndexOk(seat) || seat == my_seat_) return;
   SeatPunch& punch = seats_[size_t(seat)];
   if (std::find(punch.heard.begin(), punch.heard.end(), from) == punch.heard.end()) {
+    // A punch proves only knowledge of the room id; what follows from the address is authenticated by the peer channel.
+    if (punch.heard.size() >= kMaxHeard) return;
     punch.heard.push_back(from);
     Write("udp punch rx seat=" + std::to_string(seat) + " endpoint=" + EndpointLogText(from));
   }

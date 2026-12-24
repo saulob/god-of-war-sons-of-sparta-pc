@@ -1,6 +1,9 @@
 #include "online_client.h"
 
+#include <cstdint>
 #include <cstdio>
+#include <ctime>
+#include <fstream>
 #include <utility>
 
 #include "online/constants.h"
@@ -51,7 +54,6 @@ OnlinePlayer PlayerOf(const online::Friend& friend_entry) {
                      friend_entry.state == online::FriendState::kInGame;
     player.platform = friend_entry.platform;
     player.version = friend_entry.version;
-    player.online_protocol = online::kProtocolVersion;
     player.build = friend_entry.image;
     player.compatible = friend_entry.compatible;
     return player;
@@ -72,6 +74,7 @@ SquadInvitation InvitationOf(const online::Invite& invite) {
     invitation.players = invite.players;
     invitation.slots = invite.capacity;
     invitation.joinable = !invite.id.empty();
+    invitation.compatible = invite.compatible;
     return invitation;
 }
 
@@ -89,6 +92,9 @@ LobbyRelation RelationOf(const std::string& account, const OnlineClient::State& 
     return LobbyRelation::kNone;
 }
 
+constexpr double kHoldReplySeconds = 10.0;
+constexpr double kDeclineFlushSeconds = 1.0;
+
 }  // namespace
 
 OnlineClient::OnlineClient(std::filesystem::path user_dir) : user_dir_(std::move(user_dir)) {}
@@ -98,7 +104,9 @@ OnlineClient::~OnlineClient() {
 }
 
 void OnlineClient::Update(bool on, const OnlineConfig& config, const std::string&, const std::string& build, double now) {
+    now_ = now;
     if (!on) {
+        ReleaseAccepted();
         if (service_) {
             service_->Apply({false, name_, false, false, std::nullopt});
             service_.reset();
@@ -156,6 +164,7 @@ void OnlineClient::Update(bool on, const OnlineConfig& config, const std::string
     for (const online::Request& request : snapshot.outgoing) state_.outgoing.push_back(RequestOf(request));
     state_.invitations.clear();
     for (const online::Invite& invite : snapshot.invites) state_.invitations.push_back(InvitationOf(invite));
+    FinishAccept(snapshot.hold);
     state_.fetched = snapshot.fetched;
     state_.notice = local_notice_.empty() ? snapshot.notice : local_notice_;
     state_.lobby.clear();
@@ -211,7 +220,64 @@ void OnlineClient::Remove(const std::string& account) {
 }
 
 void OnlineClient::DeclineInvitation(const std::string& invitation) {
-    if (service_) service_->DeclineInvite(invitation);
+    if (accepting_ == invitation) accepting_.clear();
+    if (accepted_ == invitation) ReleaseAccepted();
+    else if (service_) service_->DeclineInvite(invitation);
+}
+
+void OnlineClient::AcceptInvitation(const std::string& invitation) {
+    local_notice_.clear();
+    if (!service_ || !service_->HoldInvite(invitation)) {
+        local_notice_ = "The invitation is no longer available.";
+        return;
+    }
+    accepting_ = invitation;
+    accept_deadline_ = now_ + kHoldReplySeconds;
+}
+
+void OnlineClient::FinishAccept(const online::InviteHold& hold) {
+    if (accepting_.empty()) return;
+    using HoldState = online::InviteHold::State;
+    const bool answered = hold.invite == accepting_;
+    if (answered && hold.state == HoldState::kHeld) {
+        std::error_code ec;
+        std::filesystem::create_directories(user_dir_, ec);
+        std::ofstream out(PendingJoinFile(), std::ios::binary | std::ios::trunc);
+        out << PendingJoinText({}, accepting_, int64_t(std::time(nullptr)));
+        out.close();
+        if (out) {
+            std::printf("Online: invitation accepted; starting the game\n");
+            accepted_ = accepting_;
+            saved_ = true;
+        } else {
+            std::printf("Online: could not save the invitation for the game\n");
+            service_->DeclineInvite(accepting_);
+        }
+        accepting_.clear();
+    } else if ((answered && hold.state == HoldState::kRefused) || now_ >= accept_deadline_) {
+        std::printf("Online: the invitation could not be kept for the game\n");
+        local_notice_ = "The invitation is no longer available.";
+        accepting_.clear();
+    }
+}
+
+bool OnlineClient::TakeAccepted() {
+    const bool saved = saved_;
+    saved_ = false;
+    return saved;
+}
+
+void OnlineClient::ReleaseAccepted() {
+    accepting_.clear();
+    saved_ = false;
+    if (accepted_.empty()) return;
+    if (service_) {
+        service_->DeclineInvite(accepted_);
+        service_->LeaveForExit(kDeclineFlushSeconds);
+    }
+    std::error_code ec;
+    std::filesystem::remove(PendingJoinFile(), ec);
+    accepted_.clear();
 }
 
 void OnlineClient::RequestFromLobby(const std::string& player) {

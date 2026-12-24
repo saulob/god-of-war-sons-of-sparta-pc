@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -146,8 +148,35 @@ static void TestIdentityAndCompatibility(const std::filesystem::path& dir) {
     Check(sos::online::NormalizeFriendCode("abcd 2345") == sos::online::NormalizeFriendCode("ABCD-2345"),
           "friend code normalisation");
     Check(sos::online::kMaxSeats == 2, "exactly two seats");
-    Check(sos::online::ImagesCompatible("CUSA57767-1.00", 1, "CUSA57767-1.00", 1), "same build compatible");
-    Check(!sos::online::ImagesCompatible("CUSA57767-1.00", 1, "CUSA57767-1.01", 1), "different build incompatible");
+}
+
+static void TestSharedCompatibility() {
+    using namespace sos::online;
+    std::ifstream table(SOS_SOURCE_ROOT "/tests/fixtures/online_compatibility_cases.txt");
+    int cases = 0;
+    for (std::string line; std::getline(table, line);) {
+        if (line.empty() || line[0] == '#' || line[0] == '\r') continue;
+        std::istringstream row(line);
+        std::string own_image, host_image, bar, together;
+        int own = 0, host = 0;
+        row >> own_image >> bar >> own >> bar >> host_image >> bar >> host >> bar >> together;
+        Check(!row.fail() && own == kBuildNumber && own_image.starts_with("CUSA57767-"), "the case is this port's");
+        const bool expected = together == "yes";
+        Check(OnlineBuildsCompatible(own, host) == expected && OnlineBuildsCompatible(host, own) == expected, line.c_str());
+        const std::string who = "\"image\":\"" + host_image + "\",\"build\":" + std::to_string(host) + "}}";
+        const std::string status = "{\"ev\":\"friend.status\",\"friend\":{\"player\":\"ABCD-2345\",\"online\":true,\"state\":\"online\",\"compatible\":";
+        const auto agreed = DecodeServerMessage(status + "true," + who), refused = DecodeServerMessage(status + "false," + who);
+        Check(agreed && agreed->friend_view.compatible == expected && agreed->friend_view.image == host_image,
+              "a friend of any supported game version is compatible, another protocol never is");
+        Check(refused && !refused->friend_view.compatible, "a friend the service refuses stays incompatible");
+        const auto invited = DecodeServerMessage("{\"ev\":\"invite.received\",\"invite\":{\"id\":\"1\",\"host\":\"ABCD-2345\"," + who);
+        Check(invited && invited->invite && invited->invite->compatible == expected && invited->invite->image == host_image,
+              "an invitation follows the same rule and keeps the host's game version");
+        ++cases;
+    }
+    Check(cases == 8, "the shared compatibility table was read");
+    const auto offline = DecodeServerMessage("{\"ev\":\"friend.status\",\"friend\":{\"player\":\"ABCD-2345\",\"online\":false}}");
+    Check(offline && offline->friend_view.compatible, "an offline friend is not called incompatible");
 }
 
 
@@ -355,6 +384,50 @@ static void TestPeerPunchesFirst() {
           "a seat that emptied forgets where its player was heard");
 }
 
+// Two players with a home network and a VPN in common: each may choose another of the two paths, and must still know the
+// other by the address its datagrams then come from.
+static void TestPeersChooseDifferentPaths() {
+    using namespace sos::online;
+    const Endpoint host_lan{0x0a000001, 7201}, host_vpn{0x64000001, 7201}, guest_lan{0x0a000002, 7202}, guest_vpn{0x64000002, 7202};
+    Rendezvous host, guest;
+    Wire from_host, from_guest;
+    host.BeginRoom(PunchKey("room"), 0);
+    guest.BeginRoom(PunchKey("room"), 1);
+    host.StartPunch(1, {{CandidateType::kLan, guest_lan}, {CandidateType::kLan, guest_vpn}}, 1000, from_host);
+    guest.StartPunch(0, {{CandidateType::kLan, host_lan}, {CandidateType::kLan, host_vpn}}, 1000, from_guest);
+    const auto host_punches = from_host.sent, guest_punches = from_guest.sent;
+    from_host.sent.clear();
+    from_guest.sent.clear();
+    for (const auto& [to, data] : host_punches) guest.Take(to == guest_lan ? host_lan : host_vpn, data.data(), data.size(), from_guest);
+    for (const auto& [to, data] : guest_punches) host.Take(to == host_lan ? guest_lan : guest_vpn, data.data(), data.size(), from_host);
+    const auto host_answers = from_host.sent, guest_answers = from_guest.sent;
+    for (const auto& [to, data] : guest_answers) if (to == host_lan) host.Take(guest_lan, data.data(), data.size(), from_host);
+    for (const auto& [to, data] : host_answers) if (to == guest_vpn) guest.Take(host_vpn, data.data(), data.size(), from_guest);
+    Check(host.selected(1).endpoint == guest_lan && guest.selected(0).endpoint == host_vpn, "each side chose another path");
+    Check(host.SeatHeardAt(guest_vpn) == 1 && guest.SeatHeardAt(host_lan) == 0, "each side knows the other's datagrams on the path it did not choose");
+    Check(host.SeatHeardAt({0x0a000009, 7202}) == -1, "an address that never punched is nobody's");
+    host.StopSeat(1);
+    Check(host.SeatHeardAt(guest_vpn) == -1, "a seat that emptied has no address left");
+}
+
+static void TestOnlyThisSessionsAddressesAreHeard() {
+  using namespace sos::online;
+  Rendezvous host;
+  Wire from_host;
+  host.BeginRoom(PunchKey("room"), 0);
+  const auto punch = [&](const char* room, const Endpoint& from) {
+    const std::vector<uint8_t> packet = EncodePunch({PunchKind::kPunch, 2, PunchKey(room)});
+    host.Take(from, packet.data(), packet.size(), from_host);
+  };
+  punch("another room", {0x0a000001, 7201});
+  Check(host.SeatHeardAt({0x0a000001, 7201}) == -1 && from_host.sent.empty(), "another room's punch is ignored");
+  for (uint16_t port = 1; port <= 40; ++port) punch("room", {0x0a000002, port});
+  Check(host.heard(1).size() == 8 && host.SeatHeardAt({0x0a000002, 9}) == -1 && from_host.sent.size() == 8,
+        "a flood of addresses is bounded");
+  host.Stop();
+  Check(host.SeatHeardAt({0x0a000002, 1}) == -1, "a left room keeps no address");
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     TestInputRoundTrip();
@@ -362,12 +435,15 @@ int main(int argc, char** argv) {
     TestGatesAndOrdering();
     TestRemotePad();
     TestIdentityAndCompatibility(argv[1]);
+    TestSharedCompatibility();
     TestHelloEncoding();
     TestPeerKeyOnTheWire();
     TestInstanceTitle();
     TestRunEnd();
     TestStreamTitle();
     TestPeerPunchesFirst();
+    TestPeersChooseDifferentPaths();
+    TestOnlyThisSessionsAddressesAreHeard();
     std::printf("online: %d checks passed\n", checks);
     return 0;
 }

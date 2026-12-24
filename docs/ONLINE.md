@@ -2,8 +2,9 @@
 
 Sons of Sparta PC can turn the game's original two-player local Pit into an invitation-only online session. The original
 game offers local co-op only; the port adds online co-op through an integrated Remote Play of that mode, **exclusively in
-The Pit of Agonies**. The story campaign has no online play. Both players need the same supported game build
-(`CUSA57767` 1.00 or 1.01), the same port build, and a copy of this port.
+The Pit of Agonies**. The story campaign has no online play. Both players need the same port version and a
+supported game build (`CUSA57767` 1.00 or 1.01); the two builds can play together
+([Game versions](#game-versions)).
 
 The service is the existing Cloudflare Worker `sons-of-sparta-bug-report`; its report Durable Object is untouched. A
 second SQLite-backed Durable Object, `SOSLobby`, holds identities, friendships, presence and the private two-seat
@@ -41,7 +42,8 @@ game and sends its controller. There is one simulation, on the host.
    one remote player may be seated; the server rejects more.
 5. The guest accepts from the in-game popup or from the launcher's Online page. Its own game returns to the title screen
    first (see [The guest's own game](#the-guests-own-game)); only then is the invitation taken and the service assigns
-   seat 1. The guest does not load The Pit or pick challengers.
+   seat 1. The guest does not load The Pit or pick challengers. See
+   [Accepting from the launcher](#accepting-from-the-launcher).
 6. Once the authenticated direct peer path is up, the host starts sending its game's picture and sound and the guest's
    game shows them from the first decoded picture: the host's Select Challengers screen first. The "Joining" dialog is
    only shown until that picture exists.
@@ -76,6 +78,19 @@ One Challenger and the normal menu selection return and Invite Friend is offered
 ### The guest's own game
 
 The guest's PC simulates nothing of its own while it is a guest:
+
+### Accepting from the launcher
+
+**Accept and play** asks the service to keep the invitation before the launcher closes its connection, then starts the
+game, which takes the seat by itself after signing in. No second confirmation is asked.
+
+- The invitation is kept for **three minutes** from the accept. It can be taken once, only by the player it was sent to,
+  and only for the session it was sent from. A lost connection while the game starts does not lose it.
+- The host is not told that the invitation failed while the guest's game is starting; the guest only shows as offline
+  until it signs in.
+- **Decline** in the launcher, closing the launcher without starting the game, leaving the loading screen or closing the
+  game before it joins release the host at once. A game that crashes or never starts leaves the invitation to expire.
+- If the invitation expired or the host ended the session, the game returns to its own title screen and says so.
 
 - Accepting during a campaign or a Pit run shows "Accepting returns your game to the title screen. Unsaved progress will
   be lost." The game's own Return to Main Menu is then used, so saves already queued as critical are finished and nothing
@@ -196,7 +211,24 @@ play (`server\lobby`: `match.endpoint` accepts and forwards `key`); players on a
 "The lobby service did not deliver a session key. Update the lobby service to play online." Update it with the
 deployment commands below (dry run first); the change is additive and needs no migration.
 
-Both players need the same build 17 of the online protocol; older streaming and two-simulation builds cannot join.
+## Game versions
+
+Two numbers travel with every player, room and invitation:
+
+- `build` is the online protocol, 17. It decides who can play together: older streaming and two-simulation builds cannot
+  join.
+- `image` is the installed game, `CUSA57767-1.00` or `CUSA57767-1.01`. The service refuses any other, and otherwise only
+  shows and records it.
+
+The host runs the only game of the session. The guest receives picture and sound and sends its controller, and the messages
+about the session are the port's own, so no offset, hook or value of one game version reaches the other. Each process
+installs the hooks of its own game version (`sos_pit_online_sites.h`, `sos_pit_stats_sites.h`) and refuses any other image.
+A run is recorded by the host, under the host's version.
+
+The rule lives in `compatible` (`server/lobby/src/lobby/protocol.js`) and `OnlineBuildsCompatible`
+(`src/online/protocol.cpp`); `tests/fixtures/online_compatibility_cases.txt` keeps the two equal. The launcher and the game
+follow the service's answer. The launcher of v0.2.0 also compares the game versions itself and shows a friend on the other
+one as incompatible.
 
 ## Current limitations
 
@@ -217,8 +249,8 @@ Both players need the same build 17 of the online protocol; older streaming and 
 ### What has been validated
 
 - Played: two instances on one Windows PC with CUSA57767 1.01 (co-op play, either instance hosting, return to the main
-  menu and session end).
-- Not validated by real play: two separate computers or networks, CUSA57767 1.00, Linux and Steam Deck.
+  menu and session end), and a Windows PC with an Android phone, both on 1.00.
+- Not validated by real play: 1.00 with 1.01, two separate PCs or networks, Linux and Steam Deck.
 - The headless tests cover the protocol, the codec, the session logic and the native hooks, not a real game session.
 
 ## Leaderboards
@@ -433,7 +465,7 @@ Run these commands from the repository root to review the dry run and deploy man
 .\tools\worker.ps1
 ```
 
-The Worker forwards the peer key of `match.endpoint`; without it every session ends with "The lobby service did not deliver a session key". The published Worker has it. The repository sources and the deployed bundle are identical apart from the `worker_build` label, so v0.2.0 needs no new deployment. The Bug Report flow of the v0.1.0, v0.1.1 and v0.1.2 clients keeps working on this Worker (the `legacy_worker` Worker tests replay it from the released sources).
+The Worker forwards the peer key of `match.endpoint`; without it every session ends with "The lobby service did not deliver a session key". The published Worker has it. Sessions between game versions 1.00 and 1.01 need the Worker of these sources (`worker_build` `2026-12-23-sos-cross-version` in `/health/lobby`); an older one refuses them and changes nothing else. The Bug Report flow of the v0.1.0, v0.1.1 and v0.1.2 clients keeps working on this Worker (the `legacy_worker` Worker tests replay it from the released sources).
 
 The dashboard at `/admin` shares one `SOS_DASHBOARD_TOKEN` session between Bugs and Dashboard. `/admin/multiplayer`
 opens the metrics tab. The additive migrations keep `ReportObject` at `v1` and add `SOSLobby` in `v2`.
@@ -457,8 +489,9 @@ loss with and without parity, key frame recovery, bounded queues, decoder start 
 FFmpeg, encodes and decodes synthetic 1080p60 frames with measured latency. Its last step runs the two stream engines in real
 time and needs an unloaded PC; `-DeterministicOnly` (Linux: `SOS_STREAM_DETERMINISTIC=1`) leaves that benchmark out. The pit-online-native group runs the real
 detours on both builds and the host/guest session logic. The `crossplay` group runs the online runtimes of Windows, Linux
-and a connected Android device against each other, in every host and guest combination, on the lobby server run locally
-([android/TESTING.md](android/TESTING.md#crossplay)). No game, launcher, window, GPU, audio device or production
+and a connected Android device against each other, in every combination of host, guest and game version, on the lobby server
+run locally ([android/TESTING.md](android/TESTING.md#crossplay)). The `lobby-worker` group (`tools\test_lobby.ps1`) runs the
+Worker's own tests and mutated copies of its compatibility rule. No game, launcher, window, GPU, audio device or production
 service is started.
 
 The `leaderboards` group (`tools\test_leaderboards.ps1`) tests the integrity store, Pit run telemetry and eligibility, the

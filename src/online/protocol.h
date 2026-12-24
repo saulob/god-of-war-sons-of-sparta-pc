@@ -79,6 +79,7 @@ struct Invite {
   std::string platform;
   std::string version;
   int64_t expires = 0;
+  bool compatible = true;
 };
 
 struct ServiceCapabilities {
@@ -223,6 +224,7 @@ std::string EncodeRoomReopen(int seq, const std::string& room, const RoomRules& 
 std::string EncodeInviteSend(int seq, const std::string& player);
 std::string EncodeInviteAccept(int seq, const std::string& invite);
 std::string EncodeInviteDecline(int seq, const std::string& invite);
+std::string EncodeInviteHold(int seq, const std::string& invite);
 
 struct EndpointFields {
   uint16_t port = 0;
@@ -252,8 +254,8 @@ std::string NormalizeFriendCode(std::string_view text);
 // User-facing sentence for a service error code.
 std::string DescribeServiceError(const std::string& code);
 
-// Same image and build, the service's own compatibility rule.
-bool ImagesCompatible(const std::string& image_a, int build_a, const std::string& image_b, int build_b);
+// The service's own rule: the online protocol decides, never the game version.
+bool OnlineBuildsCompatible(int build_a, int build_b);
 
 // "Online · Windows · v0.1.0" (or "Hosting" / "Connecting" / "In game" first) for a friend that is online.
 std::string FriendStatusLine(const Friend& entry);

@@ -173,25 +173,30 @@ void InviteShortcut() {
 }
 
 void Friends() {
-    OnlinePlayer alpha{"AAAA-AAAA", "Alpha", true, true, "Windows", "0.1.2", 1, "CUSA57767-1.00", false, "", true};
-    OnlinePlayer bravo{"BBBB-BBBB", "Bravo", true, false, "Linux", "0.1.2", 1, "CUSA57767-1.01", false, "", true};
-    OnlinePlayer charlie{"CCCC-CCCC", "Charlie", false, false, "", "", 0, "", false, "", true};
-    CHECK(FriendStatusOf(alpha, "CUSA57767-1.00").text.rfind("Online, in a room", 0) == 0);
+    OnlinePlayer alpha{"AAAA-AAAA", "Alpha", true, true, "Windows", "0.1.2", "CUSA57767-1.00", false, "", true};
+    OnlinePlayer bravo{"BBBB-BBBB", "Bravo", true, false, "Linux", "0.1.2", "CUSA57767-1.01", false, "", true};
+    OnlinePlayer charlie{"CCCC-CCCC", "Charlie", false, false, "", "", "", false, "", true};
+    CHECK(FriendStatusOf(alpha).text.rfind("Online, in a room", 0) == 0);
     CHECK(!CanJoinFriend(alpha, "CUSA57767-1.00"));
-    CHECK(FriendStatusOf(bravo, "CUSA57767-1.00").incompatible);
-    CHECK(FriendStatusOf(charlie, "CUSA57767-1.00").text == "Offline");
+    CHECK(!FriendStatusOf(alpha).incompatible && !FriendStatusOf(bravo).incompatible);
+    alpha.compatible = bravo.compatible = charlie.compatible = false;
+    CHECK(FriendStatusOf(alpha).incompatible && FriendStatusOf(bravo).incompatible);
+    CHECK(FriendStatusOf(charlie).text == "Offline" && !FriendStatusOf(charlie).incompatible);
     CHECK(FriendSectionTitle("Friends", 2) == "Friends (2)");
     CHECK(FriendSectionTitle("Outgoing requests", 0) == "Outgoing requests (0)");
 }
 
 void Invitations() {
-    SquadInvitation invite{"invite-1", "", "Alpha", "CUSA57767-1.00", 1, 2, 0, true};
+    SquadInvitation invite{"invite-1", "", "Alpha", "CUSA57767-1.00", 1, 2, 0, true, true};
     CHECK(CanAcceptInvitation(invite, "CUSA57767-1.00"));
     CHECK(SquadInvitationText(invite, "CUSA57767-1.00") == "1/2 players \xC2\xB7 just now");
     SquadInvitation other = invite;
     other.build = "CUSA57767-1.01";
-    CHECK(!CanAcceptInvitation(other, "CUSA57767-1.00"));
-    CHECK(SquadInvitationText(other, "CUSA57767-1.00") == "Another game version or region: CUSA57767-1.01.");
+    CHECK(CanAcceptInvitation(other, "CUSA57767-1.00") && CanAcceptInvitation(invite, "CUSA57767-1.01"));
+    CHECK(SquadInvitationText(other, "CUSA57767-1.00") == SquadInvitationText(invite, "CUSA57767-1.00"));
+    other.compatible = false;
+    CHECK(!CanAcceptInvitation(other, "CUSA57767-1.00") && !CanAcceptInvitation(other, "CUSA57767-1.01"));
+    CHECK(SquadInvitationText(other, "CUSA57767-1.00") == "Version mismatch");
     CHECK(!CanAcceptInvitation(invite, ""));
     CHECK(SquadInvitationText(invite, "") == "Install the game to join.");
     CHECK(PendingJoinText("", "invite-1", 1762900000) == "invite=invite-1\nat=1762900000\n");

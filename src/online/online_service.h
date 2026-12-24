@@ -69,6 +69,13 @@ struct SentInvite {
   double expires = 0;
 };
 
+// The service's answer to keeping an accepted invitation while the game starts.
+struct InviteHold {
+  enum class State { kNone, kAsked, kHeld, kRefused };
+  std::string invite;
+  State state = State::kNone;
+};
+
 // The last invite that did not lead to a seat; `generation` grows with each.
 struct InviteOutcome {
   int generation = 0;
@@ -98,6 +105,7 @@ struct Snapshot {
   std::vector<Invite> invites;    // friends' invitations to their session, oldest first
   std::vector<SentInvite> invited;  // this host's invites still waiting for an answer
   InviteOutcome invite_outcome;
+  InviteHold hold;
   bool hosting = false;           // this player wants a hidden session, seated or not yet
   bool creating_session = false;  // a first invite is waiting for its session
   std::string sending_invite;     // the friend whose invite the service has not answered yet
@@ -179,6 +187,8 @@ class OnlineService {
   // of this player's own with nobody in it ends first.
   bool AcceptInvite(const std::string& invite);
   void DeclineInvite(const std::string& invite);
+  // Keeps the invitation through this connection's end, so the game can accept it after signing in.
+  bool HoldInvite(const std::string& invite);
 
   bool SignedIn() const;
   OnlineProfile Profile() const;
@@ -230,7 +240,8 @@ class OnlineService {
   enum class Step { kIdle, kOpening, kGreeting, kOnline };
   enum class Purpose {
     kHello, kFriends, kRequests, kAdd, kAccept, kDecline, kRemove, kLobbyPublish, kLobbyList, kRoomHost, kRoomUpdate,
-    kRoomLeave, kRoomStart, kInviteSend, kInviteAccept, kInviteDecline, kEndpoint, kReady, kPick, kResume, kTransport,
+    kRoomLeave, kRoomStart, kInviteSend, kInviteAccept, kInviteDecline, kInviteHold, kEndpoint, kReady, kPick, kResume,
+    kTransport,
     kRace, kRoomReopen, kPit, kCall
   };
   struct Pending {
@@ -335,6 +346,7 @@ class OnlineService {
   std::vector<Invite> invites_;
   std::vector<SentInvite> invited_;
   InviteOutcome invite_outcome_;
+  InviteHold hold_;
   std::optional<InviteSend> sending_;
   std::optional<RoomRules> hosting_;
   double next_host_refresh_ = 0;

@@ -29,7 +29,7 @@ try {
         'src\online\stun.cpp',
         'src\online\udp_transport.cpp'
     ) | ForEach-Object { Join-Path $root $_ }
-    $cxx = @('--target=x86_64-w64-mingw32', '-std=gnu++20', '-DNOMINMAX', '-Wall', '-Wextra', '-Werror', '-O1', '-I', (Join-Path $root 'src'), '-I', (Join-Path $root 'launcher'), '-I', (Join-Path $root 'gpu\shim'))
+    $cxx = @('--target=x86_64-w64-mingw32', '-std=gnu++20', '-DNOMINMAX', '-Wall', '-Wextra', '-Werror', '-O1', (Get-StringDefine 'SOS_SOURCE_ROOT' $root.Replace('\', '/')), '-I', (Join-Path $root 'src'), '-I', (Join-Path $root 'launcher'), '-I', (Join-Path $root 'gpu\shim'))
     if (-not (Invoke-ClangBuild $clangxx ($cxx + $sources + @('-lbcrypt', '-lws2_32', '-o', $exe)) @($temp))) { throw 'could not compile the online tests' }
     & $exe $temp
     if ($LASTEXITCODE -ne 0) { throw 'the online tests failed' }

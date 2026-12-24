@@ -617,6 +617,7 @@ public:
         launcher_.reset();
         SetIntegrityIconSource({});
         leaderboard_page_.reset();
+        if (online_page_ && outcome != Outcome::kPlay) online_page_->client()->ReleaseAccepted();
         online_page_.reset();
         trophy_page_.reset();
         sos_startup_phase("launcher renderer teardown");

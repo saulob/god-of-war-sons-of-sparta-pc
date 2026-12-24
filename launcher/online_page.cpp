@@ -95,8 +95,8 @@ bool AcceptButton(trg::Ui& ui, const char* id) {
     return clicked;
 }
 
-void FriendRow(trg::Ui& ui, const OnlinePlayer& player, const std::string& local_build) {
-    const FriendStatus status = FriendStatusOf(player, local_build);
+void FriendRow(trg::Ui& ui, const OnlinePlayer& player) {
+    const FriendStatus status = FriendStatusOf(player);
     ui.RowLeft(player.name.c_str());
     ImGui::PushFont(nullptr, trg::layout::kTextHelp);
     std::string status_text = status.text;
@@ -130,6 +130,7 @@ void OnlinePage::Tick(LauncherSettings& settings, const std::string& build, doub
     }
     online_on_ = on;
     client_.Update(on, config, "sons-of-sparta-pc", build, now);
+    if (client_.TakeAccepted()) play_requested_ = true;
     RecordFinishedTest(settings);
     if (test_requested_) {
         test_requested_ = false;
@@ -195,20 +196,6 @@ void OnlinePage::RecordFinishedTest(LauncherSettings& settings) {
         std::printf("Connection test: could not save that it finished\n");
     }
     tested_config_.reset();
-}
-
-void OnlinePage::AcceptInvite(const SquadInvitation& invitation) {
-    std::error_code ec;
-    std::filesystem::create_directories(user_dir_, ec);
-    std::ofstream out(user_dir_ / "online_join.ini", std::ios::binary | std::ios::trunc);
-    out << PendingJoinText(invitation.session, invitation.invitation, int64_t(std::time(nullptr)));
-    out.close();
-    if (!out) {
-        std::printf("Online: could not save the invitation for the game\n");
-        return;
-    }
-    std::printf("Online: invitation accepted; starting the game\n");
-    play_requested_ = true;
 }
 
 void OnlinePage::PersistChoices(LauncherSettings& settings) {
@@ -366,15 +353,13 @@ void OnlinePage::DrawInvitations(trg::Ui& ui) {
         ImGui::TextUnformatted(TrValue(SquadInvitationText(invitation, build_)).c_str());
         ImGui::PopStyleColor();
         ImGui::Dummy(ImVec2(0, 2.0f * s));
-        const bool can_accept = CanAcceptInvitation(invitation, build_);
+        const bool can_accept = CanAcceptInvitation(invitation, build_) && !Busy();
         ImGui::BeginDisabled(!can_accept);
-        if (AcceptButton(ui, Tr("     Accept and play"))) AcceptInvite(invitation);
+        if (AcceptButton(ui, Tr("     Accept and play"))) client_.AcceptInvitation(invitation.invitation);
         ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button(Tr("Decline"))) {
             client_.DeclineInvitation(invitation.invitation);
-            std::error_code ec;
-            std::filesystem::remove(user_dir_ / "online_join.ini", ec);
             play_requested_ = false;
         }
         EndCard();
@@ -545,7 +530,7 @@ void OnlinePage::DrawFriends(trg::Ui& ui) {
     ui.EndRows();
     ui.Heading(FriendSectionTitle(Tr("Friends"), state.friends.size()).c_str());
     for (const OnlinePlayer& f : state.friends) {
-        FriendRow(ui, f, build_);
+        FriendRow(ui, f);
         ImGui::PushID(("f" + f.account).c_str());
         if (ImGui::Button(Tr("Remove"), ImVec2(-FLT_MIN, 0))) client_.Remove(f.account);
         ImGui::PopID();
