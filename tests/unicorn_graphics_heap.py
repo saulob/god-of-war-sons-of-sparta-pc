@@ -5,8 +5,9 @@ The size selection, the heap's allocator, CreateDepthSurface and the depth regis
 
     python tests/unicorn_graphics_heap.py --heap-site 0x9ab0488:80070000800700000e00000001010000 --heap-mib 2490
 
-The site and the size are what the production patch uses for 3840 x 2160 (sos_b8sl6n_tests --export). Exit 77: Unicorn or
-Capstone is missing.
+The site and the size are what the production patch uses for 3840 x 2160 (sos_b8sl6n_tests --export). --packages DIR is a
+folder tests/emulation-requirements.txt was installed in. --probe only tells whether the emulation can run: exit 77 without
+Unicorn or Capstone, 78 without a boot image.
 """
 import argparse
 import struct
@@ -14,13 +15,15 @@ import sys
 import time
 from pathlib import Path
 
+if "--packages" in sys.argv[1:-1]:
+    sys.path.insert(0, sys.argv[sys.argv.index("--packages") + 1])
 try:
     import capstone
     from capstone import x86_const as cx
     from unicorn import UC_ARCH_X86, UC_HOOK_CODE, UC_HOOK_MEM_INVALID, UC_MODE_64, UC_QUERY_TIMEOUT, Uc, UcError
     from unicorn import x86_const as ux
 except ImportError as error:
-    print(f"graphics heap emulation NOT EXECUTED ({error})")
+    print(f"{error}: install tests/emulation-requirements.txt, whose first lines have the command")
     sys.exit(77)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -375,9 +378,18 @@ def scenario(image, name, site, mib):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--heap-site", required=True, help="OFFSET:ORIGINAL_BYTES")
-    parser.add_argument("--heap-mib", type=int, required=True)
+    parser.add_argument("--heap-site", help="OFFSET:ORIGINAL_BYTES")
+    parser.add_argument("--heap-mib", type=int)
+    parser.add_argument("--packages")
+    parser.add_argument("--probe", action="store_true")
     options = parser.parse_args()
+    if options.probe:
+        if any(evidence.boot_image(version)[0] for version in evidence.versions()):
+            return 0
+        print("no boot image of 1.00 or 1.01 in build/image")
+        return 78
+    if not options.heap_site or not options.heap_mib:
+        parser.error("--heap-site and --heap-mib are required")
     offset, _, original = options.heap_site.partition(":")
     site = int(offset, 0), bytes.fromhex(original)
     begin = time.monotonic()

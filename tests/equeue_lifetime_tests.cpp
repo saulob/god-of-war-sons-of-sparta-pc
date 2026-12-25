@@ -237,6 +237,65 @@ void OnAcquireLookup(OrbisKernelEqueue handle, bool found) {
 
 } // namespace Libraries::Kernel
 
+// The runtime's side of a guest thread that waits (src/runtime_thread.c, src/runtime_signal.c), for one thread at a time.
+struct GuestSignals {
+    std::mutex wait_lock;
+    void (*wake)(void*, void*) = nullptr;
+    void* first = nullptr;
+    void* second = nullptr;
+    std::atomic<int> pending{0};
+    std::atomic<int> delivered{0};
+    std::atomic<const char*> note{nullptr};
+    std::function<void()> handler;
+
+    void Raise() {
+        pending.fetch_add(1);
+        Kick();
+    }
+    void Kick() {
+        std::scoped_lock lock{wait_lock};
+        if (wake) {
+            wake(first, second);
+        }
+    }
+};
+static thread_local GuestSignals* t_guest = nullptr;
+
+extern "C" {
+void runtime_thread_note_wait(const char* point, std::uintptr_t) {
+    if (t_guest) {
+        t_guest->note = point;
+    }
+}
+int runtime_thread_wait_enter(void (*wake)(void*, void*), void* first, void* second) {
+    if (t_guest) {
+        std::scoped_lock lock{t_guest->wait_lock};
+        t_guest->wake = wake;
+        t_guest->first = first;
+        t_guest->second = second;
+    }
+    return 0;
+}
+void runtime_thread_wait_end(void) {
+    if (t_guest) {
+        std::scoped_lock lock{t_guest->wait_lock};
+        t_guest->wake = nullptr;
+    }
+}
+int runtime_signal_deliverable(void) {
+    return t_guest && t_guest->pending.load() > 0;
+}
+void runtime_signal_deliver_pending(void) {
+    while (runtime_signal_deliverable()) {
+        t_guest->pending.fetch_sub(1);
+        if (t_guest->handler) {
+            t_guest->handler();
+        }
+        t_guest->delivered.fetch_add(1);
+    }
+}
+}
+
 // The queue another owner holds in T1: only its shared owners may free it.
 std::atomic<const void*> g_held_queue{nullptr};
 std::atomic<int> g_direct_frees{0};
@@ -1672,6 +1731,152 @@ void TestGpuCompletionCountNotCoalesced() {
     Check(EqueueTestHooks::WaitDestroyed(eq_other), "T15: second equeue destroyed");
 }
 
+template <typename Condition>
+bool Within(std::chrono::milliseconds limit, Condition condition) {
+    const auto end = std::chrono::steady_clock::now() + limit;
+    while (!condition()) {
+        if (std::chrono::steady_clock::now() >= end) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+}
+
+// Raises again until the signal is taken, as the runtime's pump does: a wake can come before the waiter sleeps.
+bool RaiseUntilTaken(GuestSignals& guest) {
+    const int before = guest.delivered;
+    guest.Raise();
+    return Within(std::chrono::milliseconds(1500), [&] {
+        guest.Kick();
+        return guest.delivered > before;
+    });
+}
+
+// TEST 16: a guest signal is taken while its thread waits for an event queue, as the collector's stop needs
+void TestSignalsDuringWait() {
+    using namespace std::chrono_literals;
+    // 16A: infinite waits of both functions
+    for (const bool posix : {false, true}) {
+        EqueueTestHooks::ResetHooks();
+        const std::string name = posix ? "T16A kevent: " : "T16A: ";
+        OrbisKernelEqueue eq = 0;
+        Check(sceKernelCreateEqueue(&eq, "signals") == ORBIS_OK, name + "create equeue");
+        Check(sceKernelAddUserEventEdge(eq, 16) == ORBIS_OK, name + "add event");
+        const auto probe = AcquireEqueue(eq);
+
+        GuestSignals guest;
+        std::atomic<bool> hold{false}, inside{false}, lock_free{false}, returned{false};
+        std::thread lock_probe;
+        guest.handler = [&] {
+            std::atomic<bool> taken{false};
+            lock_probe = std::thread([&] {
+                probe->WaiterCount();
+                taken = true;
+            });
+            lock_free = Within(500ms, [&] { return taken.load(); });
+            if (!lock_free) {
+                std::printf("  [fail] %sthe handler runs with the queue lock free\n", name.c_str());
+                std::_Exit(1);
+            }
+            lock_probe.join();
+            inside = true;
+            Within(3000ms, [&] { return !hold; });
+        };
+        int result = 0, out = 0;
+        OrbisKernelEvent ev{};
+        std::thread waiter([&] {
+            t_guest = &guest;
+            if (posix) {
+                out = posix_kevent(eq, nullptr, 0, &ev, 1, nullptr);
+            } else {
+                result = sceKernelWaitEqueue(eq, &ev, 1, &out, nullptr);
+            }
+            returned = true;
+        });
+        Check(WaitForWaiters(probe, 1), name + "waiter sleeps");
+        const char* const note = guest.note;
+        Check(note && !std::strcmp(note, "event queue wait"), name + "the wait is named in the stall report");
+        Check(RaiseUntilTaken(guest), name + "an infinite wait takes the signal");
+        std::this_thread::sleep_for(50ms);
+        Check(!returned, name + "the wait goes on after the handler");
+
+        inside = false;
+        hold = true;
+        guest.Raise();
+        const bool in_handler = Within(1500ms, [&] {
+            guest.Kick();
+            return inside.load();
+        });
+        Check(in_handler, name + "a second signal is taken");
+        Check(sceKernelTriggerUserEvent(eq, 16, reinterpret_cast<void*>(0x16)) == ORBIS_OK, name + "trigger during the handler");
+        hold = false;
+        const bool woke = Within(1500ms, [&] { return returned.load(); });
+        Check(woke, name + "an event sent while the handler runs is not lost");
+        if (!woke) {
+            sceKernelDeleteEqueue(eq);
+        }
+        waiter.join();
+        Check(result == ORBIS_OK && out == 1 && ev.ident == 16, name + "the wait returns that event");
+        Check(guest.note == nullptr && guest.delivered == 2, name + "each signal ran one handler and the wait is closed");
+        if (woke) {
+            sceKernelDeleteEqueue(eq);
+        }
+    }
+
+    // 16B: a timed wait keeps its deadline
+    {
+        OrbisKernelEqueue eq = 0;
+        Check(sceKernelCreateEqueue(&eq, "signals_timed") == ORBIS_OK, "T16B: create equeue");
+        GuestSignals guest;
+        std::atomic<bool> returned{false};
+        int result = 0, out = -1;
+        std::chrono::steady_clock::duration elapsed{};
+        std::thread waiter([&] {
+            t_guest = &guest;
+            OrbisKernelEvent ev{};
+            OrbisKernelUseconds timo = 300'000u;
+            const auto start = std::chrono::steady_clock::now();
+            result = sceKernelWaitEqueue(eq, &ev, 1, &out, &timo);
+            elapsed = std::chrono::steady_clock::now() - start;
+            returned = true;
+        });
+        while (!returned) {
+            guest.Raise();
+            std::this_thread::sleep_for(10ms);
+        }
+        waiter.join();
+        Check(guest.delivered > 1, "T16B: a timed wait takes signals");
+        Check(result == ORBIS_KERNEL_ERROR_ETIMEDOUT && out == 0 && elapsed >= 295ms && elapsed < 1500ms,
+              "T16B: a timed wait interrupted by many signals ends at its deadline");
+        sceKernelDeleteEqueue(eq);
+    }
+
+    // 16C: the spin of a small timer
+    {
+        OrbisKernelEqueue eq = 0;
+        Check(sceKernelCreateEqueue(&eq, "signals_timer") == ORBIS_OK, "T16C: create equeue");
+        OrbisKernelBintime time{0, static_cast<s64>(0x3333333333333333)}; // 200 ms
+        EqueueEvent event{};
+        event.event.ident = 7;
+        event.event.filter = OrbisKernelEvent::Filter::HrTimer;
+        event.event.data = reinterpret_cast<u64>(&time);
+        Check(AcquireEqueue(eq)->AddSmallTimer(event), "T16C: add small timer");
+        GuestSignals guest;
+        guest.pending = 1;
+        int result = 0, out = 0;
+        std::thread waiter([&] {
+            t_guest = &guest;
+            OrbisKernelEvent ev{};
+            result = sceKernelWaitEqueue(eq, &ev, 1, &out, nullptr);
+        });
+        waiter.join();
+        Check(guest.delivered == 1, "T16C: the wait for a small timer takes the signal");
+        Check(result == ORBIS_OK && out == 1, "T16C: the small timer still expires");
+        sceKernelDeleteEqueue(eq);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1692,6 +1897,7 @@ int main() {
     TestExplicitRemoveVsAutoCleanup();
     TestLiveSubscriptionsNoRegression();
     TestGpuCompletionCountNotCoalesced();
+    TestSignalsDuringWait();
 
     std::printf("equeue-lifetime: %d checks, %d failed\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

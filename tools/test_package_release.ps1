@@ -198,33 +198,34 @@ try {
     Check ($template.StartsWith('@RELEASE_NOTES@')) 'the template starts with the notes of this version'
     $composed = $template.Replace('@RELEASE_NOTES@', $body)
     function Get-Section([string]$Title) { return [regex]::Match($composed, '(?ms)^## ' + [regex]::Escape($Title) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value }
-    Check ($body.StartsWith("# God of War: Sons of Sparta PC v$released - Official Android Release")) 'the title is the port name, the version and the headline'
+    Check ($body.StartsWith("# God of War: Sons of Sparta PC v$released - Stability and Crash Fixes")) 'the title is the port name, the version and the headline'
     Check ($body -match 'unofficial PC port' -and $body -match 'not affiliated with or endorsed by Sony Interactive Entertainment, Santa Monica Studio') 'it calls the port unofficial and names who it is not affiliated with'
-    Check ($released -ne '' -and ($composed -replace '(?i)official( Android)?( \(ARM64\))? release') -notmatch '(?i)first release|first PC release|\bofficial\b') 'only the Android release is called official, and nothing reads as the first release of the port'
+    Check ($released -ne '' -and $composed -notmatch '(?i)first release|first PC release|\bofficial\b') 'nothing is called official and nothing reads as the first release of the port'
     Check ($body -match '\*\*No game files are included\.\*\*' -and $body -match 'CUSA57767` USA \*\*1\.00\*\*' -and $body -match 'CUSA57767` USA \*\*1\.01\*\*') 'the no-game-files notice names both supported builds'
     $sections = @([regex]::Matches($composed, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
-    Check (($sections -join '|') -eq 'Android debut|Graphics and compatibility|Performance and stability|Gameplay fixes|Launcher and quality of life|Bug fixes and diagnostics|Supported platforms|Known limitations|Validation|Installation and downloads|VirusTotal|Credits') "the sections are in order ($($sections -join ', '))"
+    Check (($sections -join '|') -eq 'Stability and crash fixes|Android|Bug fixes and diagnostics|Supported platforms|Known limitations|Validation|Installation and downloads|VirusTotal|Credits') "the sections are in order ($($sections -join ', '))"
     Check ($template.Contains('@RECOMPLAUNCHER_UPGRADE@')) 'the notes take the manual upgrade warning from the release run'
 
-    $android = Get-Section 'Android debut'
-    Check ($body -match 'first official Android \(ARM64\) release' -and $android -match 'Motorola Edge 30 running Android 14' -and $android -match 'Device coverage is still limited' -and $android -match '4 KiB' -and $android -match 'Uninstalling the app deletes them') 'Android is official, with its tested phone, limited coverage, page size and save warnings'
+    $android = Get-Section 'Android'
+    $limitations = Get-Section 'Known limitations'
+    Check ($android -match 'automated tests only' -and $android -match 'awaiting confirmation on the devices where it was reported' -and $android -match 'Do not uninstall' -and $limitations -match 'one phone, a Motorola Edge 30 running Android 14' -and $body -match '4 KiB') 'the Android freeze awaits its devices, with the tested phone, the page size and the save warning'
     $highlights = $composed.Substring(0, [Math]::Max(0, $composed.IndexOf('## Supported platforms')))
-    Check ($highlights -match '## Android debut' -and $highlights -notmatch '(?i)leaderboard|troph|remote play|recomplauncher') 'features of the previous release are not announced as new'
-    $graphics = Get-Section 'Graphics and compatibility'
-    Check ($graphics -match 'Not confirmed on real Intel hardware yet' -and $graphics -notmatch '(?i)\bfixed\b') 'the Intel Gen9 changes are described without claiming a fix'
+    Check ($body -match 'contains \*\*fixes only\*\*' -and $highlights -match '## Stability and crash fixes' -and $highlights -notmatch '(?i)leaderboard|troph|remote play|recomplauncher|language selector|loading indicator|first official') 'only fixes are announced, and no feature of a previous release as new'
+    $graphics = Get-Section 'Stability and crash fixes'
+    Check ($graphics -match 'SOS-B8SL6N' -and $graphics -match 'awaiting player confirmation' -and "$graphics$android" -notmatch '(?i)\bfixed\b|\bsolved\b' -and $limitations -match 'Intel Gen9 fixes\*\* of v0\.3\.0 still need confirmation') 'the crash and freeze changes are described without claiming a fix, and Intel Gen9 stays unconfirmed'
     $reports = Get-Section 'Bug fixes and diagnostics'
     function Get-ReportRow([string]$Id) { return [regex]::Match($reports, '(?m)^\| [^|]*' + [regex]::Escape($Id) + '[^|]*\|.*$').Value }
     $issues = 'https://github.com/saulob/god-of-war-sons-of-sparta-pc/issues/'
     $reportLinks = @([regex]::Matches($composed, '\[SOS-[A-Z0-9]+\]\(([^)]+)\)') | ForEach-Object { $_.Groups[1].Value })
     Check ($reportLinks.Count -gt 0 -and @($reportLinks | Where-Object { $_ -notmatch ('^' + [regex]::Escape($issues) + '\d+#issuecomment-\d+$') }).Count -eq 0 -and $composed -notmatch '(?i)workers\.dev|/admin\b|[?&](token|key)=') 'a linked Bug Report points at a public issue comment and no private address is given'
-    Check (@('SOS-SYM9S8', 'SOS-CAKPCQ', 'SOS-T4JUYZ', 'SOS-LFGPUV', 'SOS-L2MHVS', 'SOS-8RNBA6', 'SOS-76NZYH' | Where-Object { -not $composed.Contains($_) }).Count -eq 0) 'the Bug Report IDs are kept'
+    Check (@('SOS-B8SL6N', 'SOS-SYM9S8', 'SOS-CAKPCQ', 'SOS-T4JUYZ', 'SOS-LFGPUV', 'SOS-L2MHVS', 'SOS-8RNBA6', 'SOS-76NZYH' | Where-Object { -not $composed.Contains($_) }).Count -eq 0) 'the Bug Report IDs are kept'
     $issueLinks = @([regex]::Matches($composed, '\[#(\d+)\]\(([^)]+)\)'))
-    Check (@($issueLinks | Where-Object { $_.Groups[2].Value -ne "$issues$($_.Groups[1].Value)" }).Count -eq 0 -and @('2', '3', '4', '9', '10', '13' | Where-Object { @($issueLinks | ForEach-Object { $_.Groups[1].Value }) -notcontains $_ }).Count -eq 0) 'every issue link matches its number and the issues of this version are linked'
-    Check (@('SOS-SYM9S8', 'SOS-CAKPCQ', 'SOS-T4JUYZ', 'issues/2)' | Where-Object { (Get-ReportRow $_) -notmatch 'awaiting player confirmation' }).Count -eq 0) 'the candidate fixes await player confirmation'
-    Check ((Get-ReportRow 'SOS-L2MHVS') -match 'cause of the slow load is not known.*Diagnostics improved' -and (Get-ReportRow 'issues/4)') -match 'Not fixed' -and (Get-ReportRow 'issues/13)') -match 'Under investigation' -and (Get-ReportRow 'issues/10)') -match 'Awaiting information') 'what has no fix says so'
-    Check ($highlights -match 'pass automated tests between the three platforms' -and $highlights -match 'played in the real game between an Android phone on 1\.00 and a Windows PC on 1\.01' -and $highlights -match 'other mixed combinations have passed \*\*automated tests only\*\*' -and $highlights -match 'same port version') 'it states what crossplay was played, what only automated tests cover and the port version requirement'
-    $limitations = Get-Section 'Known limitations'
-    Check ($limitations -match 'one tested phone' -and $limitations -match 'two instances on one Windows PC and the 1\.01 build' -and $limitations -match 'issues/3\)' -and $limitations -match 'need confirmation on real hardware') 'the limitations keep Android, online, Intel and DLSS'
+    Check (@($issueLinks | Where-Object { $_.Groups[2].Value -ne "$issues$($_.Groups[1].Value)" }).Count -eq 0 -and @('2', '3', '4', '9', '10', '13' | Where-Object { @($issueLinks | ForEach-Object { $_.Groups[1].Value }) -notcontains $_ }).Count -eq 0) 'every issue link matches its number and the open issues are linked'
+    Check (@('SOS-B8SL6N', 'Android freeze report' | Where-Object { (Get-ReportRow $_) -notmatch 'awaiting player confirmation' }).Count -eq 0) 'the candidate fixes await player confirmation'
+    $open = [regex]::Match($reports, '(?m)^These reports have no new change in this version and stay open: .*$').Value
+    Check (@('SOS-SYM9S8', 'SOS-CAKPCQ', 'SOS-T4JUYZ', 'SOS-LFGPUV', 'SOS-L2MHVS', 'issues/2)', 'issues/4)', 'issues/9)', 'issues/10)', 'issues/13)' | Where-Object { -not $open.Contains($_) }).Count -eq 0) 'what has no change in this version says so'
+    Check ((Get-Section 'Supported platforms') -match 'the online protocol did not change, so v0\.3\.0 and v0\.3\.1 can play together') 'it states which port versions play together'
+    Check ($limitations -match 'Mali GPUs are unproven' -and $limitations -match 'two instances on one Windows PC and the 1\.01 build' -and $limitations -match 'not validated by playing' -and $limitations -match 'issues/3\)' -and $limitations -match 'need confirmation on real hardware' -and $limitations -match 'more graphics memory') 'the limitations keep Android, online, Intel, DLSS and the memory of high resolutions'
 
     $validation = Get-Section 'Validation'
     $pending = $validation -match '(?m)^Validation: PENDING\s*$'
@@ -264,8 +265,8 @@ try {
     $sectionNames = @([regex]::Matches($readme, '(?m)^## (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
     Check ($sectionNames.IndexOf("What's new in v$released") -eq 0 -and $sectionNames.IndexOf('Features') -eq 1 -and $sectionNames.IndexOf('Online play') -eq 2 -and $sectionNames.IndexOf('Leaderboards and statistics') -eq 3) "the README opens with what is new in v$released, the features, Online play and the leaderboards ($($sectionNames[0..3] -join ', '))"
     $new = [regex]::Match($readme, '(?ms)^## What''s new in v' + [regex]::Escape($released) + '\r?\n(.*?)(?=^## |\z)').Groups[1].Value
-    $newItems = @('Android', 'Language selector', 'Automatic aspect ratio', 'Loading indicator', 'Graphics and compatibility', 'Performance and stability', 'Gameplay fixes')
-    Check (@($newItems | Where-Object { -not $new.Contains("- **$_**") }).Count -eq 0 -and $new -match 'Motorola Edge 30' -and $new -match 'not yet confirmed on real Intel hardware' -and $new -notmatch '(?i)leaderboard|troph|remote play|recomplauncher') 'the README lists what this version adds, Android first, and repeats no feature of the previous release as new'
+    $newItems = @('High resolutions', 'Android stability', 'Waits inside the game', 'Bug Reports')
+    Check (@($newItems | Where-Object { -not $new.Contains("- **$_**") }).Count -eq 0 -and $new -match 'Motorola Edge 30' -and $new -match 'contains \*\*fixes only\*\*' -and $new -match 'Not yet confirmed on the devices of the reports' -and $new -match 'awaiting player confirmation' -and $new -notmatch '(?i)leaderboard|troph|remote play|recomplauncher') 'the README lists the fixes of this version with what is unconfirmed, and repeats no feature of a previous release as new'
     $featureTitles = @([regex]::Matches($readme, '(?m)^### (Online and community|Gameplay|Graphics and display|Controllers|Launcher and platforms)\s*$') | ForEach-Object { $_.Groups[1].Value })
     Check ($featureTitles.Count -eq 5) 'the features are grouped under online and community, gameplay, graphics, controllers and the launcher'
     $online = [regex]::Match($readme, '(?ms)^## Online play\r?\n(.*?)(?=^## |\z)').Groups[1].Value -replace '\s+', ' '

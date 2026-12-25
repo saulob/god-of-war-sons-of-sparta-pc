@@ -5,7 +5,7 @@ export const SERVICE = 'sons-of-sparta-lobby';
 export const PROTOCOL_VERSION = 1;
 export const GAME_ID = 'sons-of-sparta-pc';
 export const SUPPORTED_IMAGES = ['CUSA57767-1.00', 'CUSA57767-1.01'];
-export const WORKER_BUILD = '2026-12-24-sos-invite-hold';
+export const WORKER_BUILD = '2026-12-25-sos-android-reports';
 
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 2;

@@ -101,7 +101,7 @@ thread. Three contexts must not be mixed:
 
 On ARM64 a thread takes its signals in one of these places, and the pump interrupts it again until it did:
 
-- a delivery point of the runtime: a blocking wait, a mutex wait, a mask change, `sigsuspend`, the waits for another
+- a delivery point of the runtime: a blocking wait, event queues included, a mutex wait, a mask change, `sigsuspend`, the waits for another
   thread's static initializer or `scePthreadOnce` routine;
 - the end of every host function translated code called (`src\guest_host_return.h`), after the result is in the guest's
   registers, because the collector's handler scans them;

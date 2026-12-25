@@ -1,6 +1,6 @@
 # Android: real limitations
 
-What is not possible, not done or not proven, as of v0.3.0.
+What is not possible, not done or not proven, as of v0.3.1.
 
 | Limitation | Kind | Details |
 |---|---|---|

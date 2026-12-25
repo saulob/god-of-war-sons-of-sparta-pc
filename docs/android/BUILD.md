@@ -162,7 +162,7 @@ of the NDK libraries. It reports on the objects as they are; after changing sour
 | `build\android\apk\sons-of-sparta-pc-android-<abi>-debug.apk` | Debug builds |
 | `build\android\apk\sons-of-sparta-pc-android-arm64-v8a-release.apk` | Release builds signed with the release key |
 | `build\android\apk\sons-of-sparta-pc-android-arm64-v8a-release-unsigned.apk` | Release builds without signing properties |
-| `dist\SonsOfSpartaPC-v0.3.0-android-arm64.apk` and `.sha256` | Only an arm64-v8a `-Fex -Gpu` Release signed by the certificate pinned in `android\release-certificate.txt` |
+| `dist\SonsOfSpartaPC-v0.3.1-android-arm64.apk` and `.sha256` | Only an arm64-v8a `-Fex -Gpu` Release signed by the certificate pinned in `android\release-certificate.txt` |
 
 Every APK gets a `.build.txt` with its build fingerprint and SHA-256. The script checks the 16 KiB alignment, the ELF
 machine of every library, that the Java code and the native library carry the same build fingerprint, that the native

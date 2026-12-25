@@ -1,4 +1,4 @@
-God of War: Sons of Sparta — PC Port (v0.3.0)
+God of War: Sons of Sparta — PC Port (v0.3.1)
 ==============================================
 
 Native PC port of the PlayStation 4 release of God of War: Sons of Sparta
@@ -10,7 +10,7 @@ NO GAME FILES ARE INCLUDED. Bring your own legally obtained PS4 package.
 
 Supported Versions
 ------------------
-- PC Port Version: 0.3.0
+- PC Port Version: 0.3.1
 - Supported PS4 Game Builds:
     * CUSA57767 1.00 USA (base game)
     * CUSA57767 1.01 USA (official update 1.01, separate or consolidated package)
@@ -33,7 +33,7 @@ Quick Start
 -----------
 1. Extract this archive to a writable folder (Windows) or mark the .AppImage
    executable with `chmod +x` (Linux).
-2. Run `sons_of_sparta.exe` (Windows) or `SonsOfSpartaPC-v0.3.0-x86_64.AppImage`
+2. Run `sons_of_sparta.exe` (Windows) or `SonsOfSpartaPC-v0.3.1-x86_64.AppImage`
    (Linux).
 3. On the Play page, click "Install game..." and choose your CUSA57767 1.00 .pkg,
    or a consolidated USA 1.01 package.
@@ -60,9 +60,10 @@ Key Features
   game to its title screen: unsaved progress is lost, and a guest's own saves
   and trophies are never written during a session. Cheats are disabled while
   Online play is On. F9 or L3 + R3 open the online menu (configurable under
-  Controls). Needs the same port version and game build on both PCs and a direct
-  UDP connection. Validated with two instances on one Windows PC (1.01); two
-  separate computers, the 1.00 build, Linux and Steam Deck are not validated
+  Controls). Needs a direct UDP connection; game builds 1.00 and 1.01 can play
+  together, and updating the port on both sides is recommended. Validated with
+  two instances on one Windows PC (1.01) and between a Windows PC and an Android
+  phone; two separate computers, Linux and Steam Deck are not validated
 - Worldwide Leaderboards (optional, own participation setting) with Pit boards,
   statistics, trophy rankings and a Community page; only runs without cheat
   marks are ranked. Friends, friend codes and invitations are on the Online page

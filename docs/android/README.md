@@ -15,7 +15,7 @@ project, not a fork.
 | Area | State |
 |---|---|
 | Package | `arm64-v8a` APK, Android 11 (API 30) or newer, 16 KiB-aligned. Public id `io.github.sonsofspartapc`, development id `io.github.sonsofspartapc.dev`. Coexists with Dragon's Crown Pro PC (different ids, library and data). |
-| Version | 0.3.0, read from the top-level `CMakeLists.txt` (`project(... VERSION ...)`); versionCode 300. |
+| Version | 0.3.1, read from the top-level `CMakeLists.txt` (`project(... VERSION ...)`); versionCode 301. |
 | CPU | FEXCore translates the guest; it needs a kernel with 4 KiB pages. 16 KiB-page kernels stop at startup with a message ([MEMORY_PAGES.md](MEMORY_PAGES.md)). |
 | GPU | The desktop Vulkan video core, linked into `libsos_android.so`, with Dragon's Vulkan 1.1/1.2 compatibility layer: Vulkan 1.3, 1.2 or 1.1, with fallbacks for robustness2, dynamic rendering, synchronization2 and the other missing capabilities ([VULKAN.md](VULKAN.md)). |
 | Drivers | System driver plus the seven bundled drivers (Turnip (Mesa), Turnip Legacy (Mesa), Turnip faux123, Stable Turnip v2, PanVK faux123, PanVK JimVulkan, PanVK Kbase), the same pins, hashes and licenses as Dragon's Crown Pro PC 2.1.0, and a GPU Memory Mode for the bundled Turnips ([VULKAN.md](VULKAN.md#stable-turnip-v2-and-gpu-memory-mode)). |

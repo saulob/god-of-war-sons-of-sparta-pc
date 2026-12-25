@@ -52,28 +52,31 @@ if ($code -ne 0) { $failures++ }
 
 # --- 2. the game's own code ---
 $emulation = 'tests/unicorn_graphics_heap.py'
-Add-ScopedDependencies $root @($emulation, 'tools/test_sos_b8sl6n.ps1', 'scripts/build_evidence.py', 'scripts/game_profiles.py', 'scripts/ps4_module.py') @() $true
+Add-ScopedDependencies $root @($emulation, 'tests/emulation-requirements.txt', 'tools/test_sos_b8sl6n.ps1', 'scripts/build_evidence.py', 'scripts/game_profiles.py', 'scripts/ps4_module.py') @() $true
 
+$packages = Join-Path $root 'cache\deps\emulation-windows'
 function Get-UnicornPython {
     $ErrorActionPreference = 'Continue'
     $candidates = @(Get-Python)
     if (Get-Command py -ErrorAction SilentlyContinue) { $candidates += @{ Exe = 'py'; Args = @('-3') } }
     foreach ($python in @($candidates | Where-Object { $_ })) {
-        & $python.Exe @($python.Args) '-I' '-c' 'import unicorn, capstone' 2>$null
-        if ($LASTEXITCODE -eq 0) { return $python }
+        # 78: the packages are there and no boot image is, which the run reports as evidence.
+        $null = & $python.Exe @($python.Args) '-I' '-B' (Join-Path $root $emulation) '--packages' $packages '--probe' 2>$null
+        if ($LASTEXITCODE -in 0, 78) { return $python }
     }
     return $null
 }
 
 $python = Get-UnicornPython
 if (-not $python) {
-    Write-Host '  [n/a]  the crash on the game''s own code: no Python with unicorn and capstone (NOT EXECUTED)'
+    # Without the emulation the group is no PASS, even when the patch's own tests passed.
+    if ($failures -eq 0) { Write-GroupSkipped 'the patch tests passed, but the game''s own code was NOT EXECUTED: no Python with unicorn and capstone (tests\emulation-requirements.txt)' }
 } elseif (-not $site) {
     Write-Host '  [fail] the test program did not export the graphics heap site'
     $failures++
 } else {
     $exe = (Get-Command $python.Exe).Source
-    $arguments = (@($python.Args) + @('-I', '-B', "`"$(Join-Path $root $emulation)`"", '--heap-site', $site, '--heap-mib', $mib)) -join ' '
+    $arguments = (@($python.Args) + @('-I', '-B', "`"$(Join-Path $root $emulation)`"", '--packages', "`"$packages`"", '--heap-site', $site, '--heap-mib', $mib)) -join ' '
     $run = Invoke-TimedProgram $exe 120 $arguments
     Write-Host $run.Text.TrimEnd()
     if ($run.Code -ne 0) { $failures++ }

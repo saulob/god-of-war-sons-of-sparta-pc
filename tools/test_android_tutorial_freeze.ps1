@@ -39,6 +39,12 @@ $mutations = @(
     @{ Name = 'a woken condition waiter takes its mutex back without taking signals'; File = 'src/runtime_mutex.c'
         Old = 'const int locked = lock_native(m, NULL);'; New = 'const int locked = pthread_mutex_lock(&m->native);'
         Expect = "the held stop with the fix: 10 of 11 threads acknowledged the stop; missing: 'SaveDataDispatchQueue'" }
+    @{ Name = 'a wait slice or a stop ends a timed condition wait (v0.3.0)'; File = 'src/runtime_mutex.c'
+        Old = 'for (const unsigned seen = c->wakes; !e && c->wakes == seen;) {'; New = 'for (int once = 1; !e && once; once = 0) {'
+        Expect = 'a timed condition wait interrupted by many stops still ends at its deadline, as a timeout' }
+    @{ Name = 'a wake is not counted'; File = 'src/runtime_mutex.c'
+        Old = "    ++c->wakes;`n"; New = ''
+        Expect = 'every thread makes progress again after the stops' }
     @{ Name = 'a wait for a static initializer does not take signals'; File = 'src/runtime.c'
         Old = '        runtime_signal_deliver_pending(); /* the thread that runs the initializer'; New = '        /* the thread that runs the initializer'
         Expect = "a stop while threads wait for another thread's initializer:" }

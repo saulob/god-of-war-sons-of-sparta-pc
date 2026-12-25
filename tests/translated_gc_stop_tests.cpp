@@ -700,6 +700,8 @@ void AwaitHeld() {
     Pause(1000);
   }
   Pause(100000);
+  // The condition waiter wakes to a mutex whose owner is blocked.
+  Call("scePthreadCondBroadcast", api.cond_broadcast, Address(&g_queue_cond));
   Lock(&g_gc_lock);
   Call("scePthreadRwlockRdlock", api.rw_read, Address(&g_rwlock));
   Pause(50000);
@@ -725,7 +727,7 @@ void TestHeldStop() {
   Check("every stopped thread acknowledges the resume", ResumeWorld(stopped));
   pthread_join(observer, nullptr);
 
-  // The condition waiter wakes after each stop to a mutex whose owner stays blocked and gets stopped too.
+  // The woken condition waiter still waits for its mutex, whose owner stays blocked and gets stopped too.
   bool ok = true;
   for (int i = 0; i < 2; ++i) {
     Pause(30000);
@@ -815,6 +817,21 @@ void* DeadlineThread(void* argument) {
   AwaitQuit(extra);
   return nullptr;
 }
+void *g_timed_lock = nullptr, *g_timed_cond = nullptr;
+// One call, as the game makes it: a wait that returns early would start its relative timeout again.
+void* ConditionThread(void* argument) {
+  auto& extra = *static_cast<Extra*>(argument);
+  Lock(&g_timed_lock);
+  extra.ready = 1;
+  const uint64_t start = NowMs();
+  extra.result = Call32("scePthreadCondTimedwait", api.cond_timedwait, Address(&g_timed_cond), Address(&g_timed_lock),
+                        extra.go ? 5000000 : 200000);
+  extra.elapsed_ms = NowMs() - start;
+  Unlock(&g_timed_lock);
+  extra.done = 1;
+  AwaitQuit(extra);
+  return nullptr;
+}
 void* QuickThread(void* argument) {
   AwaitQuit(*static_cast<Extra*>(argument));
   return nullptr;
@@ -835,6 +852,27 @@ bool StopWaitsFor(GuestEntry entry, const char* name, uint64_t least_ms) {
   Unlock(&g_gc_lock);
   extra.quit = 1;
   return Join(thread) && ok;
+}
+
+// A 200 ms wait under one stop after another.
+bool EndsAtDeadline(GuestEntry entry) {
+  Extra extra;
+  void* const waiter = Start(entry, &extra, "deadline");
+  if (!waiter) return false;
+  Lock(&g_gc_lock);
+  Register(waiter);
+  Unlock(&g_gc_lock);
+  while (!extra.done) {
+    Lock(&g_gc_lock);
+    ResumeWorld(StopWorld());
+    Unlock(&g_gc_lock);
+    Pause(1000);
+  }
+  Lock(&g_gc_lock);
+  Unregister(waiter);
+  Unlock(&g_gc_lock);
+  extra.quit = 1;
+  return Join(waiter) && extra.result == Error(60) && extra.elapsed_ms >= 195 && extra.elapsed_ms < 600;
 }
 
 void TestThreadStates() {
@@ -870,23 +908,23 @@ void TestThreadStates() {
   Unregister(ended);
   Unlock(&g_gc_lock);
 
-  Extra extra;
-  void* const waiter = Start(DeadlineThread, &extra, "deadline");
-  Lock(&g_gc_lock);
-  Register(waiter);
-  Unlock(&g_gc_lock);
   Step("stops during a timed wait", 10000);
-  while (!extra.done) {
-    Lock(&g_gc_lock);
-    ResumeWorld(StopWorld());
-    Unlock(&g_gc_lock);
-    Pause(1000);
-  }
-  Check("a timed wait interrupted by many stops still ends at its deadline, as a timeout",
-        extra.result == Error(60) && extra.elapsed_ms >= 195 && extra.elapsed_ms < 600);
-  Lock(&g_gc_lock);
-  Unregister(waiter);
-  Unlock(&g_gc_lock);
+  Check("a timed wait interrupted by many stops still ends at its deadline, as a timeout", EndsAtDeadline(DeadlineThread));
+  Step("stops during a timed condition wait", 10000);
+  Check("a timed condition wait interrupted by many stops still ends at its deadline, as a timeout", EndsAtDeadline(ConditionThread));
+
+  Step("a wake of a timed condition wait", 10000);
+  Extra extra;
+  extra.go = 1;
+  void* const waiter = Start(ConditionThread, &extra, "woken");
+  Within(2000, [&extra] { return extra.ready != 0; });
+  Pause(120000); // more than one wait slice
+  const bool waits = !extra.done;
+  Lock(&g_timed_lock);
+  Call("scePthreadCondBroadcast", api.cond_broadcast, Address(&g_timed_cond));
+  Unlock(&g_timed_lock);
+  Within(2000, [&extra] { return extra.done != 0; });
+  Check("a condition wait returns when it is woken, not when a slice of it ends", waits && extra.done && !extra.result);
   extra.quit = 1;
   Join(waiter);
 }
@@ -987,6 +1025,8 @@ void GuestMain() {
   Call("scePthreadMutexInit", api.mutex_init, Address(&g_gc_lock), 0, 0);
   Call("scePthreadMutexInit", api.mutex_init, Address(&g_queue_lock), 0, 0);
   Call("scePthreadCondInit", api.cond_init, Address(&g_queue_cond), 0, 0);
+  Call("scePthreadMutexInit", api.mutex_init, Address(&g_timed_lock), 0, 0);
+  Call("scePthreadCondInit", api.cond_init, Address(&g_timed_cond), 0, 0);
   Call("scePthreadRwlockInit", api.rw_init, Address(&g_rwlock), 0, 0);
   Call("scePthreadSemInit", api.psem_init, Address(&g_np_sem), 0, 0, 0);
   Check("the collector's semaphores are the first two, as in the game", g_suspend == 1 && g_resume == 2);

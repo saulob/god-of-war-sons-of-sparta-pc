@@ -485,19 +485,35 @@ run_suite "ultrawide" bash -c "
         trg_settings.o trg_platform.o -pthread -ldl -o ultrawide && timeout 60 ./ultrawide
 "
 mkdir "$tmp/b8sl6n"
-run_suite "sos-b8sl6n" bash -c "
+b8sl6n_build="
     cd '$tmp/b8sl6n' || exit 1
-    for name in settings platform; do
-        '$CXX' -std=c++17 -O1 -I'$root/third_party/trg-launcher/include' -c '$root/third_party/trg-launcher/src/'\$name.cpp -o trg_\$name.o || exit 1
-    done
-    '$CXX' -std=c++20 $strict -DSOS_SOURCE_DIR='$root' '$root/tests/sos_b8sl6n_tests.cpp' '$root/launcher/resolution.cpp' '$root/launcher/game_profile.cpp' \
-        trg_settings.o trg_platform.o -pthread -ldl -o tests && timeout 60 ./tests || exit 1
-    export_line=\$(./tests --export | tr -d '\r')
-    IFS='|' read -r _ site mib <<<\"\$export_line\"
-    status=0
-    timeout 120 python3 -I -B '$root/tests/unicorn_graphics_heap.py' --heap-site \"\$site\" --heap-mib \"\$mib\" || status=\$?
-    ((status == 0 || status == 77 || status == 127))
+    if [[ ! -x tests ]]; then
+        for name in settings platform; do
+            '$CXX' -std=c++17 -O1 -I'$root/third_party/trg-launcher/include' -c '$root/third_party/trg-launcher/src/'\$name.cpp -o trg_\$name.o || exit 1
+        done
+        '$CXX' -std=c++20 $strict -DSOS_SOURCE_DIR='$root' '$root/tests/sos_b8sl6n_tests.cpp' '$root/launcher/resolution.cpp' '$root/launcher/game_profile.cpp' \
+            trg_settings.o trg_platform.o -pthread -ldl -o tests || exit 1
+    fi
 "
+run_suite "sos-b8sl6n" bash -c "$b8sl6n_build
+    timeout 60 ./tests
+"
+# The same patch on the game's own code, a result of its own: without its packages it is SKIPPED, never part of a PASS.
+if [[ -n $only ]] && selected sos-b8sl6n; then only_patterns+=(sos-b8sl6n-emulation); fi
+heap_emulation="'$root/tests/unicorn_graphics_heap.py' --packages '$root/cache/deps/emulation-linux'"
+emulation_code=0
+if selected sos-b8sl6n-emulation; then
+    emulation_missing=$(bash -c "timeout 60 python3 -I -B $heap_emulation --probe 2>&1 | tail -n 1; exit \${PIPESTATUS[0]}") || emulation_code=$?
+fi
+if ((emulation_code)); then
+    skip_suite "sos-b8sl6n-emulation" missing-dependency "exit $emulation_code: ${emulation_missing:-python3 did not run}"
+else
+    run_suite "sos-b8sl6n-emulation" bash -c "$b8sl6n_build
+        export_line=\$(./tests --export | tr -d '\r')
+        IFS='|' read -r _ site mib <<<\"\$export_line\"
+        timeout 120 python3 -I -B $heap_emulation --heap-site \"\$site\" --heap-mib \"\$mib\"
+    "
+fi
 run_suite "graphics-options" bash -c "
     cd '$tmp/patches' &&
     '$CC' -std=gnu11 $strict -c '$root/src/dcp_keys.c' -o dcp_keys.o $sdl_cflags &&

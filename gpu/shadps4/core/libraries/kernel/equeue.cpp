@@ -21,15 +21,13 @@
 #include "core/libraries/kernel/time.h"
 #include "core/libraries/libs.h"
 
-// DEBUG_SAULO: guest frame stall report (src/runtime_stall.c).
-#ifdef DCP_EQUEUE_TEST_HOOKS
-static void NoteGuestWait(const char*, std::uintptr_t) {}
-#else
-extern "C" void runtime_thread_note_wait(const char* point, std::uintptr_t object);
-static void NoteGuestWait(const char* point, std::uintptr_t object) {
-    runtime_thread_note_wait(point, object);
+extern "C" { // src/runtime.h
+void runtime_thread_note_wait(const char* point, std::uintptr_t object);
+int runtime_thread_wait_enter(void (*wake)(void*, void*), void* first, void* second);
+void runtime_thread_wait_end(void);
+int runtime_signal_deliverable(void);
+void runtime_signal_deliver_pending(void);
 }
-#endif
 #ifdef __ANDROID__
 extern "C" int runtime_is_cancelled(void); // a stopped boot releases waiting guest threads
 #endif
@@ -52,6 +50,21 @@ void OnAcquireLookup(OrbisKernelEqueue handle, bool found);
 #endif
 
 namespace {
+// The runtime_thread_wake_condition of a std::mutex: once the lock can be taken the waiter is asleep, and the caller must
+// not block.
+void WakeWaiter(void* cond, void* mutex) {
+    auto& queue_mutex = *static_cast<std::mutex*>(mutex);
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        if (queue_mutex.try_lock()) {
+            static_cast<std::condition_variable*>(cond)->notify_all();
+            queue_mutex.unlock();
+            return;
+        }
+        std::this_thread::yield();
+    }
+    static_cast<std::condition_variable*>(cond)->notify_all();
+}
+
 class EqueueTable {
 public:
     void Insert(OrbisKernelEqueue handle, std::shared_ptr<EqueueInternal> queue) {
@@ -304,10 +317,13 @@ int EqueueInternal::WaitForEvents(OrbisKernelEvent* ev, int num, const OrbisKern
         return GetTriggeredEvents(ev, num);
     }
     const auto micros = timo ? *timo : 0u;
+    runtime_thread_note_wait("event queue wait", static_cast<std::uintptr_t>(m_handle));
 
     if (HasSmallTimer()) {
         // If a small timer is set, just wait for it to expire.
-        return WaitForSmallTimer(ev, num, micros);
+        const int expired = WaitForSmallTimer(ev, num, micros);
+        runtime_thread_note_wait(nullptr, 0);
+        return expired;
     }
 
     int count = 0;
@@ -322,25 +338,38 @@ int EqueueInternal::WaitForEvents(OrbisKernelEvent* ev, int num, const OrbisKern
         return count > 0;
     };
 
-    std::unique_lock lock{m_mutex};
-    ++m_waiters;
-#ifdef __ANDROID__
-    constexpr std::chrono::steady_clock::duration slice = std::chrono::milliseconds(50);
     const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(micros);
-    while (!runtime_is_cancelled()) {
-        const auto left = micros ? end - std::chrono::steady_clock::now() : slice;
-        if (m_cond.wait_for(lock, std::min(left, slice), predicate) || (micros && left <= slice)) {
+    std::unique_lock lock{m_mutex};
+    while (!predicate() && (micros == 0 || std::chrono::steady_clock::now() < end)) {
+#ifdef __ANDROID__
+        if (runtime_is_cancelled()) {
             break;
         }
-    }
-#else
-    if (micros == 0) {
-        m_cond.wait(lock, predicate);
-    } else {
-        m_cond.wait_for(lock, std::chrono::microseconds(micros), predicate);
-    }
+        const auto slice = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+        const auto wake_at = micros ? std::min(end, slice) : slice;
 #endif
-    --m_waiters;
+        ++m_waiters;
+        runtime_thread_wait_enter(WakeWaiter, &m_cond, &m_mutex);
+#ifdef __ANDROID__
+        m_cond.wait_until(lock, wake_at);
+#else
+        if (micros == 0) {
+            m_cond.wait(lock);
+        } else {
+            m_cond.wait_until(lock, end);
+        }
+#endif
+        runtime_thread_wait_end();
+        --m_waiters;
+        // The collector's handler blocks until the world resumes, so the queue stays usable meanwhile.
+        if (runtime_signal_deliverable()) {
+            lock.unlock();
+            runtime_signal_deliver_pending();
+            lock.lock();
+        }
+    }
+    lock.unlock();
+    runtime_thread_note_wait(nullptr, 0);
 
     return closed ? -1 : count;
 }
@@ -464,6 +493,7 @@ int EqueueInternal::WaitForSmallTimer(OrbisKernelEvent* ev, int num, u32 micros)
             if (count > 0)
                 return count;
         }
+        runtime_signal_deliver_pending();
         std::this_thread::yield();
     } while (curr_clock < wait_end_us);
 
@@ -648,9 +678,7 @@ int PS4_SYSV_ABI sceKernelWaitEqueue(OrbisKernelEqueue eq, OrbisKernelEvent* ev,
         return ORBIS_KERNEL_ERROR_EINVAL;
     }
 
-    NoteGuestWait("event queue wait", static_cast<std::uintptr_t>(eq));
     const int count = equeue->WaitForEvents(ev, num, timo);
-    NoteGuestWait(nullptr, 0);
     if (count < 0) {
         *out = 0;
         return ORBIS_KERNEL_ERROR_EBADF;

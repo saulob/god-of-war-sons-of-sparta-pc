@@ -1,0 +1,15 @@
+# Unicorn and Capstone for tests/unicorn_graphics_heap.py, installed in a folder of the project and never system-wide.
+# From the repository folder, on Linux (UbuntuBuild included):
+#   python3 -m pip install --no-deps --only-binary :all: --require-hashes --target cache/deps/emulation-linux -r tests/emulation-requirements.txt
+# On Windows, when no installed Python has them:
+#   py -3 -m pip install --no-deps --only-binary :all: --require-hashes --target cache\deps\emulation-windows -r tests\emulation-requirements.txt
+unicorn==2.1.4 \
+    --hash=sha256:9d6e6dea140560de4ebd8446661f7ef84a357d428c14a3ef09dacd306ec8c239 \
+    --hash=sha256:d7107500c64ce5c168fbff6bef9485b5db1350050036f4cea568650cf8bdbdf5
+capstone==5.0.7 \
+    --hash=sha256:b809a9654844ce0d35099121a851ddd2ab2689df1ff6687037babcedcaae6391 \
+    --hash=sha256:4ab8bcb7da8f221ff45926ca168ca33e76f7237d06fbf3c10780002faa2670e1
+importlib-resources==6.4.5 ; python_version < "3.9" \
+    --hash=sha256:ac29d5f956f01d5e4bb63102a5a19957f1b9175e45649977264a1416783bb717
+zipp==3.20.2 ; python_version < "3.9" \
+    --hash=sha256:a817ac80d6cf4b23bf7f2828b7cabf326f15a001bea8b1f9b49631780ba28350

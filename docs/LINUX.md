@@ -2,7 +2,7 @@
 
 God of War: Sons of Sparta PC targets **Linux x86_64** with a minimum baseline of **Ubuntu 20.04 (`glibc 2.31`)** so the AppImage runs across Ubuntu 20.04+, modern desktop distributions, and SteamOS / Steam Deck.
 
-> **Runtime status (v0.3.0):** Compatibility may vary. Linux builds, headless tests, ELF/glibc checks, and AppImage extraction checks are verified automatically. The release includes fixes based on reports from real Linux and Steam Deck systems, but runtime coverage is still more limited than on Windows. Online co-op has not been played on Linux or Steam Deck (see [ONLINE.md](ONLINE.md)).
+> **Runtime status (v0.3.1):** Compatibility may vary. Linux builds, headless tests, ELF/glibc checks, and AppImage extraction checks are verified automatically. The release includes fixes based on reports from real Linux and Steam Deck systems, but runtime coverage is still more limited than on Windows. Online co-op has not been played on Linux or Steam Deck (see [ONLINE.md](ONLINE.md)).
 
 `tools/package-linux.sh` inspects the Release executable and every bundled library after packaging and refuses any
 imported `GLIBC_` version above **2.31**, the baseline. The highest `GLIBC_`, `GLIBCXX_` and `CXXABI_` versions of
@@ -52,6 +52,12 @@ From a Linux checkout (or inside `UbuntuBuild` itself) the scripts run directly:
 `--host-tests` runs only the headless tests that need neither the product build nor its FFmpeg; the three that do (`launcher-core`, `stream` and `avplayer`) are reported as skipped.
 
 `--only` builds nothing and runs the named suites alone; a suite that links the product fails when the library is older than its sources, and an unknown name is an error. Every `SKIPPED` line names its category: `windows-only`, `missing-dependency`, `needs-build` or `hardware`.
+
+`sos-b8sl6n-emulation` runs the game's own allocator code from the local boot images in an emulator and is `SKIPPED` without its Python packages. They are pinned with hashes in `tests/emulation-requirements.txt` and go into the ignored folder `cache/deps/emulation-linux`, not into the system:
+
+```sh
+python3 -m pip install --no-deps --only-binary :all: --require-hashes --target cache/deps/emulation-linux -r tests/emulation-requirements.txt
+```
 
 `UbuntuBuild` is the one WSL2 distribution all projects share for their Linux steps; it is provisioned once (`ubuntu-build/docs/MIGRATION.md`, checked by `ub-doctor`) and nothing is installed in it by this project. `tools/build.sh` enters `ub-run --project gow --config test` and `tools/package-linux.sh` and `tools/package-release-linux.sh` enter `ub-run --project gow --config release`: the build directory is `/var/lib/ubuntu-build/work/gow/<config>` (`$UB_WORK`), with a private `TMPDIR`, at most 4 workers and one run per configuration. The Windows test scripts that use Linux (`tools/test_*.ps1`) call `wsl.exe -d UbuntuBuild` and report what did not run where it is not registered: a group that ran nothing is `SKIPPED`, never `PASS`.
 

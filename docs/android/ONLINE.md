@@ -35,7 +35,7 @@ rows are chosen by touch or by the controller, and the hints name the Game menu 
 ## Crossplay
 
 Android reports `Android` as its platform to the lobby (`PlatformName` in `src\runtime_online.cpp`), next to
-`Windows`, `Linux` and `Steam Deck`. Both players need the same port version (0.3.0) and a supported game build, 1.00 or 1.01, which
+`Windows`, `Linux` and `Steam Deck`. Both players need the same online protocol (17: v0.2.0, v0.3.0 and v0.3.1) and a supported game build, 1.00 or 1.01, which
 need not be the same one ([Game versions](../ONLINE.md#game-versions)). Windows, Linux and Android can each host for any of
 the three.
 

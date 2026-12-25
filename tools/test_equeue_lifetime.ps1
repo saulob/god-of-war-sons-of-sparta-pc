@@ -1,6 +1,7 @@
 # Headless deterministic concurrency and lifetime proof on the real production equeue sources: synchronized registry,
 # strong ownership across lookup/delete/trigger/wait/timers, value-captured timer handles, closed-queue semantics,
-# waiter wakeup on delete and multi-waiter level-triggered notification, plus source audit and mutations.
+# waiter wakeup on delete, multi-waiter level-triggered notification and guest signals taken during a wait, plus source audit
+# and mutations.
 [CmdletBinding()]
 param()
 
@@ -202,6 +203,34 @@ void Write(std::string_view log_class, Level level, const char* file, int line, 
             New = "    if (wake) {`n        m_cond.notify_one();`n    }"
         },
         @{
+            Name = 'an event queue wait is not woken for a guest signal (v0.3.0)'
+            File = $equeueCpp
+            Old = "        runtime_thread_wait_enter(WakeWaiter, &m_cond, &m_mutex);`n"
+            New = ''
+            Expect = 'an infinite wait takes the signal'
+        },
+        @{
+            Name = 'the signal handler runs with the queue locked'
+            File = $equeueCpp
+            Old = "            lock.unlock();`n            runtime_signal_deliver_pending();`n            lock.lock();"
+            New = '            runtime_signal_deliver_pending();'
+            Expect = 'the handler runs with the queue lock free'
+        },
+        @{
+            Name = 'a guest signal ends the event queue wait'
+            File = $equeueCpp
+            Old = "            runtime_signal_deliver_pending();`n            lock.lock();"
+            New = "            runtime_signal_deliver_pending();`n            lock.lock();`n            break;"
+            Expect = 'the wait goes on after the handler'
+        },
+        @{
+            Name = 'the spin of a small timer takes no signal'
+            File = $equeueCpp
+            Old = "        runtime_signal_deliver_pending();`n        std::this_thread::yield();"
+            New = '        std::this_thread::yield();'
+            Expect = 'the wait for a small timer takes the signal'
+        },
+        @{
             Name = 'GPU completion interrupts coalesce into one sticky event'
             File = $equeueCpp
             Old = "                } else if (filter == OrbisKernelEvent::Filter::GraphicsCore) {`n                    event.TriggerCompletion(trigger_data);`n                } else {"
@@ -285,7 +314,7 @@ void Write(std::string_view log_class, Level level, const char* file, int line, 
         }
         $mutatedExe = Join-Path $work 'test.exe'
         $build = { & $compile $work $mutatedExe @('-w') }.GetNewClosure()
-        if (Test-MutationDetected $mutation.Name $build $mutatedExe) { $detected++ } else { $result = 1 }
+        if (Test-MutationDetected $mutation.Name $build $mutatedExe -File $mutation.File -Expect "$($mutation['Expect'])") { $detected++ } else { $result = 1 }
     }
     Write-Host "equeue-lifetime: $checkCount baseline passed, $detected of $($mutations.Count) mutations detected"
     exit $result

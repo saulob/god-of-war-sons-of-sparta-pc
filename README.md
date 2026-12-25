@@ -16,19 +16,17 @@
 
 <img width="1918" height="811" alt="2026-11-25_18-02" src="https://github.com/user-attachments/assets/a2f109ac-be18-44a5-89b5-9ad51de1db1d" />
 
-## What's new in v0.3.0
+## What's new in v0.3.1
 
-This is the **first official Android (ARM64) release**, together with fixes and compatibility work for Windows and Linux.
+This release contains **fixes only**, for Windows, Linux and Android.
 
-- **Android**: an ARM64 APK for Android 11 and newer with the launcher, the game, cheats, the online client, an on-screen touch controller and a GPU driver selector. Tested on a Motorola Edge 30; device coverage is still limited. See [Android](#android)
-- **Language selector**: **Settings > Language** offers English, Português (Brasil) and System language, with a much wider Portuguese translation of the launcher and the port's in-game menus. New installations start in English
-- **Automatic aspect ratio**: **Automatic (Match Display)** picks the listed shape closest to your monitor or phone screen
-- **Loading indicator**: it now also appears with Skip Intro off, stays hidden while the intro video plays and keeps moving while the game loads
-- **Graphics and compatibility**: changes for legacy Intel Gen9 and Gen9.5 graphics on Windows, aimed at missing text, menus and scenery, **not yet confirmed on real Intel hardware**, and a compatibility profile for Vulkan 1.1 and 1.2 drivers. See [docs/GPU-COMPATIBILITY.md](docs/GPU-COMPATIBILITY.md)
-- **Performance and stability**: switching VSync during play keeps frame pacing in step with the display, Windows updates check free space and recover from an interruption, and the game window no longer waits for a focus report under Gamescope
-- **Gameplay fixes**: with Cutscene Fast Forward, the parts of a cutscene that move characters with physics or scripted walks play at the original speed (reported in the Skolopendra fight, awaiting player confirmation)
+- **High resolutions**: the game's graphics memory grows with the resolution and the screen shape, for a crash reported while playing at 4K (awaiting player confirmation)
+- **Android stability**: changes for the game freezing during the tutorial and in play, when it cleans up its memory. **Not yet confirmed on the devices of the reports**; the port is tested on a Motorola Edge 30
+- **Waits inside the game**: a wait with a time limit no longer ends too early while the game cleans up its memory
+- **Bug Reports**: the online service accepts the ones sent from Android, and freezes and closed sessions are described better
 
-The full list is in the [release notes](docs/RELEASE_NOTES_v0.3.0.md).
+The full list is in the [release notes](docs/RELEASE_NOTES_v0.3.1.md). The Android version, the language selector and the
+other additions of the previous release are in [its notes](docs/RELEASE_NOTES_v0.3.0.md).
 
 ## Features
 
@@ -105,7 +103,7 @@ The full list is in the [release notes](docs/RELEASE_NOTES_v0.3.0.md).
 
 ### Requirements and limits
 
-- The same port version on both devices and a direct UDP connection between them (UPnP is tried by default). Sessions are private and have two seats.
+- Compatible port versions on both devices (this one also plays with the previous release; updating both is recommended) and a direct UDP connection between them (UPnP is tried by default). Sessions are private and have two seats.
 - **Game versions can be mixed**: each player may have `CUSA57767` 1.00 or 1.01, on Windows, Linux or Android. The guest only sees the host's game, so nobody has to change the installed game or its saves, and a run counts for the host's version. Friends who still use an earlier version of the port may show a player on the other game version as incompatible.
 - **Validated so far by playing**: two instances on one Windows PC with the 1.01 build, and a Windows PC with an Android phone, both on 1.00 and with 1.00 on the phone and 1.01 on the PC. Other mixes of 1.00 and 1.01 have passed automated tests only. Play between two separate PCs, Linux and Steam Deck has **not** been validated.
 - The online service must run the version published with this release. With an older service the game says so, and online play and the Leaderboards stay unavailable until it is updated.
@@ -238,7 +236,7 @@ sessions of a few minutes, and Mali phones are unproven.
 - **Game data**: install the game on the phone from your own PS4 package (`CUSA57767` 1.00 or 1.01) on the launcher's
   **Play** page. The APK contains no game files
 - **Game Storage**: the game files can be installed on internal storage, a microSD card or a USB drive, and moved later without the package; saves and settings stay on the phone, and a game already installed is used where it is. Untested on a device; see [Android storage](docs/android/STORAGE.md)
-- **Install**: download `SonsOfSpartaPC-v0.3.0-android-arm64.apk` from the release page, allow installation from that
+- **Install**: download `SonsOfSpartaPC-v0.3.1-android-arm64.apk` from the release page, allow installation from that
   source when Android asks, and open **Sons of Sparta PC**
 - **Saves and updates**: saves and settings are kept in the app's private storage and cannot be exported. Install a new
   version **over** the installed one; **uninstalling the app deletes your saves**
@@ -295,7 +293,7 @@ Some USA 1.01 packages ship as one consolidated package whose metadata says `APP
 launcher recognizes it as 1.01, verifies the bundled executable and modules against the supported 1.01 build, and installs
 it directly; an unknown executable is refused even when the metadata matches.
 
-Both builds have the same features. The PC port version (`0.3.0`) identifies the port, launcher, runtime and renderer; the
+Both builds have the same features. The PC port version (`0.3.1`) identifies the port, launcher, runtime and renderer; the
 game build (`1.00` or `1.01`) identifies the original game content installed from your own `.pkg` files.
 
 ## Installing
@@ -325,7 +323,7 @@ own launcher, updater and data folders.
 
 ### Updating
 
-Windows users of any earlier release must install v0.3.0 over the existing installation and keep the `game`, `user` and
+Windows users of any earlier release must install v0.3.1 over the existing installation and keep the `game`, `user` and
 `logs` folders. From the 0.1 series, extract the Windows ZIP over it: the built-in updater of those versions cannot
 install this release. From the previous release, use the built-in updater or the ZIP. On Linux and Steam Deck, replace
 the AppImage with the new one in the same folder. On Android, install the new APK over the installed one.

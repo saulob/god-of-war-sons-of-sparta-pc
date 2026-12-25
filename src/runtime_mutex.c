@@ -169,13 +169,14 @@ static ABI int32_t mutex_timedlock(GuestMutex **mutex, uint32_t usec) {
 /* Condition variables: opaque handles over host pthread_cond (CLOCK_REALTIME, like FreeBSD's default). A waiter sleeps on
  * `gate` and takes the guest mutex back with lock_native: inside pthread_cond_wait it could not take a signal while the
  * mutex's owner, already stopped by that signal, keeps it. */
-typedef struct { pthread_mutex_t gate; pthread_cond_t native; } GuestCond;
+typedef struct { pthread_mutex_t gate; pthread_cond_t native; unsigned wakes; /* signals and broadcasts, under gate */ } GuestCond;
 static size_t conds, waits, wakeups;
 static ABI int32_t cond_init(GuestCond **out, void **attr, const char *name) {
     (void)attr; (void)name;
     if (!out) return orbis_error(EINVAL);
     GuestCond *c = malloc(sizeof(*c));
     if (!c) return orbis_error(ENOMEM);
+    c->wakes = 0;
     int e = pthread_mutex_init(&c->gate, NULL);
     if (e) { free(c); return orbis_error(e); }
     e = pthread_cond_init(&c->native, NULL);
@@ -221,10 +222,14 @@ static int cond_block(GuestCond *c, GuestMutex *m, const struct timespec *end) {
     int e = pthread_mutex_unlock(&m->native);
     if (e) { pthread_mutex_unlock(&c->gate); return e; }
     runtime_thread_note_wait("condition wait", (uintptr_t)c);
-    if (!runtime_thread_wait_enter(runtime_thread_wake_condition, &c->native, &c->gate))
-        e = dcp_cond_wait(&c->native, &c->gate, end, CLOCK_REALTIME, DCP_CANCELLED);
+    /* A wait slice or a delivered guest signal must not end the guest's wait: it would restart a relative timeout. */
+    for (const unsigned seen = c->wakes; !e && c->wakes == seen;) {
+        const int cancelled = runtime_thread_wait_enter(runtime_thread_wake_condition, &c->native, &c->gate);
+        if (!cancelled) e = dcp_cond_wait(&c->native, &c->gate, end, CLOCK_REALTIME, DCP_CANCELLED);
+        runtime_thread_wait_end();
+        if (cancelled) break;
+    }
     runtime_thread_note_wait(NULL, 0);
-    runtime_thread_wait_end();
     pthread_mutex_unlock(&c->gate);
     const int locked = lock_native(m, NULL);
     runtime_thread_test_cancel("condition wait");
@@ -237,6 +242,7 @@ static int cond_block(GuestCond *c, GuestMutex *m, const struct timespec *end) {
 }
 static int cond_wake(GuestCond *c, int (*wake)(pthread_cond_t *)) {
     pthread_mutex_lock(&c->gate);
+    ++c->wakes;
     const int e = wake(&c->native);
     pthread_mutex_unlock(&c->gate);
     return e;

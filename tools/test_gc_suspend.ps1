@@ -69,10 +69,14 @@ typedef int32_t (ABI *AttrStackFn)(void **, void **, uint64_t *);
 typedef int32_t (ABI *AttrSizeFn)(void **, uint64_t *);
 typedef int32_t (ABI *MutexInitFn)(void **, void **, const char *);
 typedef int32_t (ABI *MutexFn)(void **);
+typedef int32_t (ABI *CondInitFn)(void **, void **, const char *);
+typedef int32_t (ABI *CondTimedFn)(void **, void **, uint32_t);
 
-enum { TARGETS = 5, ROUNDS = 100, SIGUSR1 = 30 };
+enum { TARGETS = 6, ROUNDS = 100, SIGUSR1 = 30 };
 static MutexFn mutex_lock_fn, mutex_unlock_fn;
-static void *gc_lock;
+static void *gc_lock, *timed_lock, *timed_cond;
+static CondTimedFn cond_timed_fn;
+static volatile LONG64 cond_early;
 static SelfFn self_fn;
 static SemWaitFn sem_wait_fn;
 static SemSignalFn sem_signal_fn;
@@ -115,7 +119,8 @@ __attribute__((section(".gtext$b"), noinline)) static void guest_compute(void) {
     volatile double x = 1;
     for (int k = 0; k < 20000; ++k) x *= 1.0000001;
 }
-/* 0 guest computation, 1 semaphore wait, 2 sleep, 3 guest code around a short runtime call, 4 the collector's lock. */
+/* 0 guest computation, 1 semaphore wait, 2 sleep, 3 guest code around a short runtime call, 4 the collector's lock,
+ * 5 a timed condition wait nobody signals. */
 static ABI void *target(void *argument) {
     const int i = (int)(intptr_t)argument;
     {
@@ -144,7 +149,11 @@ static ABI void *target(void *argument) {
         else if (i == 1) { uint32_t timeout = 20000; sem_wait_fn(busy, 1, &timeout); }
         else if (i == 2) runtime_thread_sleep_ns(1000000);
         else if (i == 3) { guest_compute(); self_fn(); }
-        else { mutex_lock_fn(&gc_lock); guest_compute(); mutex_unlock_fn(&gc_lock); }
+        else if (i == 5) {
+            mutex_lock_fn(&timed_lock);
+            if (cond_timed_fn(&timed_cond, &timed_lock, 20000) != (int32_t)0x8002003c) InterlockedIncrement64(&cond_early);
+            mutex_unlock_fn(&timed_lock);
+        } else { mutex_lock_fn(&gc_lock); guest_compute(); mutex_unlock_fn(&gc_lock); }
         InterlockedIncrement64(&progress[i]);
     }
     return NULL;
@@ -176,8 +185,11 @@ int main(void) {
     MutexInitFn mutex_init = (MutexInitFn)runtime_mutex_resolve("cmo1RIYva9o#libkernel");
     mutex_lock_fn = (MutexFn)runtime_mutex_resolve("9UK1vLZQft4#libkernel");
     mutex_unlock_fn = (MutexFn)runtime_mutex_resolve("tn3VlD0hG60#libkernel");
+    CondInitFn cond_init = (CondInitFn)runtime_mutex_resolve("2Tb92quprl0#libkernel");
+    cond_timed_fn = (CondTimedFn)runtime_mutex_resolve("BmMjYxmew1w#libkernel");
     if (!self_fn || !create || !join || !install || !raise_fn || !sem_create || !sem_wait_fn || !sem_signal_fn ||
-        !ef_create || !ef_wait_fn || !ef_set || !ef_clear || !mutex_init || !mutex_lock_fn || !mutex_unlock_fn) {
+        !ef_create || !ef_wait_fn || !ef_set || !ef_clear || !mutex_init || !mutex_lock_fn || !mutex_unlock_fn ||
+        !cond_init || !cond_timed_fn) {
         puts("  [fail] exports are missing");
         return 1;
     }
@@ -186,6 +198,8 @@ int main(void) {
     sem_create(&busy, "busy", 0, 0, 256, NULL);
     ef_create(&gc_flag, "gc", 0x21, 0, NULL);
     mutex_init(&gc_lock, NULL, "gc lock");
+    mutex_init(&timed_lock, NULL, "timed lock");
+    cond_init(&timed_cond, NULL, "timed cond");
     attr_init_fn = (AttrFn)runtime_thread_resolve("nsYoNRywwNg#libkernel");
     attr_get_fn = (AttrGetFn)runtime_thread_resolve("x1X76arYMxU#libkernel");
     attr_stack_fn = (AttrStackFn)runtime_thread_resolve("-quPa4SEJUw#libkernel");
@@ -250,6 +264,7 @@ int main(void) {
     check("the previous base (OS low + creation size) omitted a live frame of every thread", old_wrong);
     check("the reported base covers that frame", new_right);
     check("every target continues after resume", continued);
+    check("a stop does not end a timed condition wait: it returns only at its deadline", cond_early == 0);
 
     InterlockedExchange(&stop, 1);
     sem_signal_fn(busy, TARGETS);

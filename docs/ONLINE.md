@@ -2,8 +2,8 @@
 
 Sons of Sparta PC can turn the game's original two-player local Pit into an invitation-only online session. The original
 game offers local co-op only; the port adds online co-op through an integrated Remote Play of that mode, **exclusively in
-The Pit of Agonies**. The story campaign has no online play. Both players need the same port version and a
-supported game build (`CUSA57767` 1.00 or 1.01); the two builds can play together
+The Pit of Agonies**. The story campaign has no online play. Both players need port versions with the same
+online protocol and a supported game build (`CUSA57767` 1.00 or 1.01); the two builds can play together
 ([Game versions](#game-versions)).
 
 The service is the existing Cloudflare Worker `sons-of-sparta-bug-report`; its report Durable Object is untouched. A
