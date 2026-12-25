@@ -557,6 +557,9 @@ private:
                 Check(accepts(width, height), "the screen manager accepts the target");
                 Check(accepts(1920, 1080), "the screen manager accepts 1920 x 1080");
                 Check(accepts(1920, 800) == (sos_target_needs_height_sites(&target) != 0), "another shape is accepted only by a target that needs it");
+            } else if (site.kind == SOS_SITE_GRAPHICS_HEAP) {
+                Check(Get<uint32_t>(image_, site.offset) == SOS_GRAPHICS_HEAP_MIB && Get<uint32_t>(image_, site.offset + 4) == sos_graphics_heap_mib(&target),
+                      "the graphics heap grows with the target in Pro mode only");
             } else {
                 ++requests;
                 std::memcpy(stubs_ + kPage / 2, ProbeBytes().data(), ProbeBytes().size());

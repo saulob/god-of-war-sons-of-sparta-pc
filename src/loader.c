@@ -590,6 +590,8 @@ static void note_render_target_values(const SosGameBuild *build, const SosRender
         } else if (site->kind == SOS_SITE_SET_RESOLUTION) {
             runtime_redzone_add_volatile(site->offset + 1, 4);
             runtime_redzone_add_volatile(site->offset + 6, 4);
+        } else if (site->kind == SOS_SITE_GRAPHICS_HEAP && sos_budget_growth(target)) {
+            runtime_redzone_add_volatile(site->offset + 4, 4);
         }
     }
 }
@@ -1183,9 +1185,10 @@ int main(int argc, char **argv) {
                                         &requested, error, sizeof(error))) {
                 render_target = requested;
                 note_render_target_values(&game_build, &requested);
-                printf("Patch: render target %dx%d, Pro mode %s, direct memory pool +%llu MiB, %d game resolution requests\n",
+                printf("Patch: render target %dx%d, Pro mode %s, direct memory pool +%llu MiB, graphics heap %u MiB, %d game resolution requests\n",
                        render_target.width, render_target.height, render_target.neo ? "on" : "off",
-                       (unsigned long long)(sos_budget_growth(&render_target) >> 20), SOS_SET_RESOLUTION_SITE_COUNT);
+                       (unsigned long long)(sos_budget_growth(&render_target) >> 20), sos_graphics_heap_mib(&render_target),
+                       SOS_SET_RESOLUTION_SITE_COUNT);
             } else {
                 printf("Display: render resolution ignored: %s, game build %s\n", error, game_build.label);
                 resolution_choice = aspect_choice = 0;

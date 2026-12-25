@@ -465,6 +465,20 @@ run_suite "ultrawide" bash -c "
     '$CXX' -std=c++20 $strict $source_dir '$root/tests/ultrawide_tests.cpp' '$root/launcher/resolution.cpp' '$root/launcher/game_profile.cpp' \
         trg_settings.o trg_platform.o -pthread -ldl -o ultrawide && timeout 60 ./ultrawide
 "
+mkdir "$tmp/b8sl6n"
+run_suite "sos-b8sl6n" bash -c "
+    cd '$tmp/b8sl6n' || exit 1
+    for name in settings platform; do
+        '$CXX' -std=c++17 -O1 -I'$root/third_party/trg-launcher/include' -c '$root/third_party/trg-launcher/src/'\$name.cpp -o trg_\$name.o || exit 1
+    done
+    '$CXX' -std=c++20 $strict -DSOS_SOURCE_DIR='$root' '$root/tests/sos_b8sl6n_tests.cpp' '$root/launcher/resolution.cpp' '$root/launcher/game_profile.cpp' \
+        trg_settings.o trg_platform.o -pthread -ldl -o tests && timeout 60 ./tests || exit 1
+    export_line=\$(./tests --export | tr -d '\r')
+    IFS='|' read -r _ site mib <<<\"\$export_line\"
+    status=0
+    timeout 120 python3 -I -B '$root/tests/unicorn_graphics_heap.py' --heap-site \"\$site\" --heap-mib \"\$mib\" || status=\$?
+    ((status == 0 || status == 77 || status == 127))
+"
 run_suite "graphics-options" bash -c "
     cd '$tmp/patches' &&
     '$CC' -std=gnu11 $strict -c '$root/src/dcp_keys.c' -o dcp_keys.o $sdl_cflags &&

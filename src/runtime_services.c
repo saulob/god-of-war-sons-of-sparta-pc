@@ -6,6 +6,8 @@
  * Every entry here is an explicit contract; unknown functions still stop. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "abnormal_termination.h"
+#include "guest_cpu.h"
 #include "startup_phase.h"
 #include "dcpgpu.h"
 #include "runtime_log.h"
@@ -138,7 +140,16 @@ static ABI int32_t system_event(unsigned char *event) {
 static ABI int32_t hide_splash(void) { NOTE_SYSTEM("sceSystemServiceHideSplashScreen"); note("SystemService: splash screen hidden"); return 0; }
 static ABI int32_t report_abnormal_termination(int32_t reason) {
     NOTE_SYSTEM("sceSystemServiceReportAbnormalTermination");
-    printf("Runtime: SystemService: abnormal termination reported (%d)\n",reason);
+    static unsigned reports;
+    GuestContext guest;
+    const uintptr_t caller=guest_context_get(&guest) ? (uintptr_t)guest.rip : (uintptr_t)__builtin_return_address(0);
+    const char *path=NULL; uint64_t offset=0,image_offset=0,direct=0,flexible=0; int linked=0;
+    char where[256],line[512];
+    runtime_describe_guest_address(caller,where,sizeof(where));
+    if (!runtime_module_signal_locate(caller,&path,&offset,&image_offset,&linked) || !linked) image_offset=0;
+    runtime_memory_usage(&direct,&flexible);
+    if (sos_abnormal_termination_line(line,sizeof(line),reason,__atomic_add_fetch(&reports,1,__ATOMIC_RELAXED),image_offset,where,direct))
+        printf("Runtime: SystemService: %s\n",line);
     return 0;
 }
 static ABI int32_t safe_area(void *info) {

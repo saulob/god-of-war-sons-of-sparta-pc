@@ -142,7 +142,7 @@ uint32_t Le32(const unsigned char* at) {
 
 void TestSites() {
     const std::vector<SosResolutionSite> sites = Sites();
-    Check(sites.size() == 3 + SOS_SET_RESOLUTION_SITE_COUNT, "three player sites and the game's resolution requests");
+    Check(sites.size() == 4 + SOS_SET_RESOLUTION_SITE_COUNT, "four player sites and the game's resolution requests");
     const size_t size = 0xB000000;
     char error[256];
 
@@ -205,7 +205,7 @@ void TestSites() {
 void TestProfile() {
     const std::span<const sos::GameBuild> builds = sos::SupportedBuilds();
     for (const sos::GameBuild& build : builds) {
-        Check(build.resolution_sites.size() == 3 + SOS_SET_RESOLUTION_SITE_COUNT && !sos::RestrictedToNativeResolution(&build),
+        Check(build.resolution_sites.size() == 4 + SOS_SET_RESOLUTION_SITE_COUNT && !sos::RestrictedToNativeResolution(&build),
               std::string("sites enabled for ") + build.label);
     }
     bool same_player_sites = true, own_requests = true;
@@ -218,7 +218,8 @@ void TestProfile() {
     Check(same_player_sites, "1.00 and 1.01 share the player's sites: their executables hold the same bytes there");
     Check(own_requests, "each build has its own resolution requests: the game code moved in 1.01");
     const std::span<const SosResolutionSite> sites = builds[0].resolution_sites;
-    Check(sites[0].offset == 0x9ab0470 && sites[1].offset == 0xaa30fd && sites[2].offset == 0x147c913, "site offsets");
+    Check(sites[0].offset == 0x9ab0470 && sites[1].offset == 0xaa30fd && sites[2].offset == 0x147c913 && sites[3].offset == 0x9ab0488,
+          "site offsets");
 }
 
 struct BootImage {

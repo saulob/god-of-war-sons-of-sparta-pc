@@ -90,7 +90,8 @@ void FillNops(unsigned char *at, size_t length) {
     }
 }
 
-bool Needed(const SosResolutionSite &site, bool height_sites) {
+bool Needed(const SosResolutionSite &site, bool height_sites, bool grows) {
+    if (site.kind == SOS_SITE_GRAPHICS_HEAP) return grows;
     return site.kind == SOS_SITE_WIDTH || site.kind == SOS_SITE_SET_RESOLUTION || height_sites;
 }
 
@@ -105,6 +106,10 @@ bool Fits(const SosResolutionSite &site) {
     case SOS_SITE_HEIGHT_CALC: return site.length >= 9;
     case SOS_SITE_HEIGHT_CHECK: return site.length >= 6;
     case SOS_SITE_SET_RESOLUTION: return site.length == 17 && site.original[0] == 0xBF && site.original[5] == 0xBE;
+    case SOS_SITE_GRAPHICS_HEAP: {
+        const uint32_t original[2] = {SOS_GRAPHICS_HEAP_MIB, SOS_GRAPHICS_HEAP_MIB};
+        return site.length >= sizeof(original) && !std::memcmp(site.original, original, sizeof(original));
+    }
     }
     return false;
 }
@@ -158,6 +163,10 @@ uint64_t sos_budget_growth(const SosRenderTarget *target) {
     return (bytes + kBudgetStep - 1) / kBudgetStep * kBudgetStep;
 }
 
+uint32_t sos_graphics_heap_mib(const SosRenderTarget *target) {
+    return SOS_GRAPHICS_HEAP_MIB + uint32_t(sos_budget_growth(target) >> 20);
+}
+
 int sos_target_needs_height_sites(const SosRenderTarget *target) {
     return target->height != NineSixteenths(target->width);
 }
@@ -165,28 +174,29 @@ int sos_target_needs_height_sites(const SosRenderTarget *target) {
 int sos_apply_render_target(unsigned char *image, uint64_t image_size, const SosResolutionSite *sites, size_t count,
                             const SosRenderTarget *target, char *error, size_t error_size) {
     const bool height_sites = sos_target_needs_height_sites(target);
-    bool has[3] = {false, false, false};
+    const bool grows = sos_budget_growth(target) != 0;
+    bool has[SOS_SITE_GRAPHICS_HEAP + 1] = {};
     size_t requests = 0;
     for (size_t i = 0; i < count; ++i) {
         const SosResolutionSite &site = sites[i];
-        if (site.length > SOS_SITE_MAX_BYTES || site.kind > SOS_SITE_SET_RESOLUTION || !Fits(site))
+        if (site.length > SOS_SITE_MAX_BYTES || site.kind > SOS_SITE_GRAPHICS_HEAP || !Fits(site))
             return Fail(error, error_size, "malformed site", site.offset);
-        if (site.kind == SOS_SITE_SET_RESOLUTION)
-            ++requests;
-        else
-            has[site.kind] = true;
-        if (!Needed(site, height_sites)) continue;
+        if (site.kind == SOS_SITE_SET_RESOLUTION) ++requests;
+        has[site.kind] = true;
+        if (!Needed(site, height_sites, grows)) continue;
         if (uint64_t(site.offset) + site.length > image_size) return Fail(error, error_size, "site outside the image", site.offset);
         if (std::memcmp(image + site.offset, site.original, site.length))
             return Fail(error, error_size, "unexpected instruction", site.offset);
     }
     if (!has[SOS_SITE_WIDTH] || (height_sites && !(has[SOS_SITE_HEIGHT_CALC] && has[SOS_SITE_HEIGHT_CHECK])))
         return Fail(error, error_size, "site missing for this shape", 0);
+    if (grows && !has[SOS_SITE_GRAPHICS_HEAP])
+        return Fail(error, error_size, "the graphics heap size is not known", 0);
     if (requests != SOS_SET_RESOLUTION_SITE_COUNT)
         return Fail(error, error_size, "the game's resolution requests are not all known", 0);
     for (size_t i = 0; i < count; ++i) {
         const SosResolutionSite &site = sites[i];
-        if (!Needed(site, height_sites)) continue;
+        if (!Needed(site, height_sites, grows)) continue;
         unsigned char *at = image + site.offset;
         switch (site.kind) {
         case SOS_SITE_WIDTH: {
@@ -210,6 +220,11 @@ int sos_apply_render_target(unsigned char *image, uint64_t image_size, const Sos
             const uint32_t width = uint32_t(target->width), height = uint32_t(target->height);
             std::memcpy(at + 1, &width, 4);
             std::memcpy(at + 6, &height, 4);
+            break;
+        }
+        case SOS_SITE_GRAPHICS_HEAP: {
+            const uint32_t heap = sos_graphics_heap_mib(target);
+            std::memcpy(at + 4, &heap, 4);
             break;
         }
         }

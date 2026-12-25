@@ -66,11 +66,17 @@ int sos_render_target_wider_than_16_9(const SosRenderTarget *target);
 /* The direct memory the runtime must offer besides its retail pool for the larger render targets. */
 uint64_t sos_budget_growth(const SosRenderTarget *target);
 
+/* Unity keeps its textures and render targets in a heap of a fixed size, the same on a PS4 and a PS4 Pro. It takes the
+ * whole growth of the pool, or the larger targets run out of it and Unity binds a depth buffer that has no texture. */
+#define SOS_GRAPHICS_HEAP_MIB 1920
+uint32_t sos_graphics_heap_mib(const SosRenderTarget *target);
+
 typedef enum {
     SOS_SITE_WIDTH,          /* two ints: the player settings' video out width and base mode width */
     SOS_SITE_HEIGHT_CALC,    /* the first request's height, 9/16 of the width */
     SOS_SITE_HEIGHT_CHECK,   /* SetResolution's refusal of a height that is not 9/16 of the width */
-    SOS_SITE_SET_RESOLUTION  /* the game's own Screen.SetResolution(1920, 1080), run once its settings load */
+    SOS_SITE_SET_RESOLUTION, /* the game's own Screen.SetResolution(1920, 1080), run once its settings load */
+    SOS_SITE_GRAPHICS_HEAP   /* two ints: the player settings' graphics heap in MiB, base and PS4 Pro mode */
 } SosSiteKind;
 
 /* Every target needs all of them: one left at 1920 x 1080 puts the game back at 1080p 16:9. */
@@ -85,7 +91,8 @@ typedef struct {
     uint8_t original[SOS_SITE_MAX_BYTES];  /* what the executable holds there before the patch */
 } SosResolutionSite;
 
-/* The sites a target changes: all of them for a shape other than 16:9, the width and SetResolution sites otherwise. */
+/* 1 for a shape other than 16:9, which also changes the height sites. The graphics heap changes when the pool grows, the
+ * width and SetResolution sites always. */
 int sos_target_needs_height_sites(const SosRenderTarget *target);
 
 /* Checks every site the target needs still holds its original bytes, then writes the target. Returns 0 and a message in

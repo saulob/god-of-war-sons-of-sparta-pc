@@ -44,7 +44,9 @@ constexpr ConsolidatedPackage kConsolidated101 = {{"01.00", "01.01", false}, kUp
       0xc1, 0xfc, 0x04}},                                                                                                 \
     {0x147c913, 20, SOS_SITE_HEIGHT_CHECK,                                                                                \
      {0x8d, 0x14, 0xdb, 0x8b, 0xb5, 0x44, 0xfe, 0xff, 0xff, 0xc1, 0xea, 0x04, 0x39, 0xd6, 0x0f, 0x85, 0x50, 0x01, 0x00,  \
-      0x00}}
+      0x00}},                                                                                                             \
+    {0x9ab0488, 16, SOS_SITE_GRAPHICS_HEAP,                                                                               \
+     {0x80, 0x07, 0x00, 0x00, 0x80, 0x07, 0x00, 0x00, 0x0e, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00}}
 
 constexpr SosResolutionSite kResolutionSites_1_00[] = {SOS_UNITY_RESOLUTION_SITES, SOS_SET_RESOLUTION_SITES_1_00};
 constexpr SosResolutionSite kResolutionSites_1_01[] = {SOS_UNITY_RESOLUTION_SITES, SOS_SET_RESOLUTION_SITES_1_01};
