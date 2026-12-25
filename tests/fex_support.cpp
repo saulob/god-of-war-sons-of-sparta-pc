@@ -18,6 +18,9 @@ extern "C" size_t runtime_signal_describe_guest_address(uintptr_t address, char 
     return used;
 }
 
+// The signal layer is not part of these programs; tests/fex_interrupt_tests.cpp brings its own.
+extern "C" __attribute__((weak)) void runtime_signal_deliver_pending(void) {}
+
 static void on_fault(int sig, siginfo_t *info, void *context) {
     if (guest_cpu_signal(sig, info, context)) return;
     fflush(stdout);

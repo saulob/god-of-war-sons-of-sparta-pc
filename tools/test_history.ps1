@@ -19,6 +19,7 @@ $source = Join-Path $temp 'test_history.c'
 static FILE *capture;
 FILE *sos_stderr_stream(void) { return capture; }
 int32_t runtime_thread_id_current(void) { return 3; }
+int guest_context_get(void *out) { (void)out; return 0; }
 void runtime_describe_guest_address(uintptr_t address, char *out, size_t size) {
     snprintf(out, size, "image+0x%llx", (unsigned long long)address);
 }

@@ -76,6 +76,12 @@ constexpr std::string_view kStartupMarks[] = {
     "Runtime: first graphics pipeline creation ", "Runtime: first guest draw", "Runtime: first present",
     "Frame stall so far: ", "Frame stall cause: ", "Stage event: closed while the game was still loading",
 };
+// The newest freeze report (src/runtime_stall.c): the threads that hold it, the semaphores and the signals.
+constexpr std::string_view kFreezeStart = "Frame stall: no guest flip for ";
+constexpr std::string_view kFreezeEnd = "Frame stall so far: ";
+constexpr std::string_view kFreezeFrame = "Frame stall:   #";
+constexpr std::string_view kFreezeFacts[] = {"BootDiag: ", "BootDiag:   'main' ", "BootDiag:   semaphore "};
+constexpr size_t kMostFreezeBytes = 10 * 1024;
 constexpr size_t kStartupScanBytes = 1024 * 1024;
 constexpr size_t kMostStartupBytes = 8 * 1024;
 constexpr size_t kMostStartupLineChars = 480;
@@ -88,6 +94,7 @@ constexpr size_t kFewestLogDigits = 3, kMostLogDigits = 10;
 constexpr size_t kLogsLookedAt = 200;
 constexpr size_t kSessionHeadBytes = 128 * 1024;
 constexpr size_t kLogTailBytes = 256 * 1024;
+constexpr size_t kMostPrefixBytes = kMostLogBytes * 3 / 8;
 constexpr size_t kMaxReasonChars = 384;
 constexpr size_t kMaxFaultSummaryChars = 512;
 constexpr size_t kMaxStageChars = 96;
@@ -393,16 +400,19 @@ LogDiagnostics AnalyzeLogDiagnostics(std::string_view log_text) {
         if (line.ends_with('\r')) line.remove_suffix(1);
         at = end + 1;
 
+        if (const size_t result = line.find(kOutcomeResult); result != std::string_view::npos) {
+            if (IsCrashResult(LineAfter(line, result + kOutcomeResult.size()))) saw_crash_line = true;
+            continue;
+        }
+        if (AndroidLine stamped; SplitAndroidLine(line, stamped)) line = stamped.text;
+        if (line.starts_with("game boot heartbeat: ")) continue; // its phase is coarser than the stage lines
+
         if (line.starts_with("GPU: selected ")) {
             diag.gpu_name = BoundedSingleLine(line.substr(14), 128);
             continue;
         }
         if (line.starts_with("CRASH:") || line.starts_with(kAndroidFatalSignal)) {
             saw_crash_line = true;
-            continue;
-        }
-        if (const size_t result = line.find(kOutcomeResult); result != std::string_view::npos) {
-            if (IsCrashResult(LineAfter(line, result + kOutcomeResult.size()))) saw_crash_line = true;
             continue;
         }
         if (line.starts_with("  minidump: ")) {
@@ -614,6 +624,44 @@ static std::string StartupLines(std::string_view head) {
     return kept;
 }
 
+static std::string LatestFreezeLines(const fs::path& file) {
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(file, ec);
+    std::ifstream in(file, std::ios::binary);
+    if (ec || !in) return {};
+    if (size > kDisplayScanBytes) in.seekg(std::streamoff(size - kDisplayScanBytes));
+    std::vector<std::string> kept;
+    bool reporting = false;
+    for (std::string line; std::getline(in, line);) {
+        AndroidLine stamped{{}, line};
+        SplitAndroidLine(line, stamped);
+        const std::string_view text = stamped.text;
+        const bool start = text.starts_with(kFreezeStart);
+        if (start) {
+            kept.clear();
+            reporting = true;
+        }
+        const bool fact = reporting && std::any_of(std::begin(kFreezeFacts), std::end(kFreezeFacts), [&](std::string_view mark) {
+                              return text.starts_with(mark) && (text.size() == mark.size() || text[mark.size()] != ' ');
+                          });
+        if (start || fact || (!kept.empty() && text.starts_with("Frame stall"))) kept.push_back(BoundedSingleLine(line, kMostStartupLineChars) + "\n");
+        if (text.starts_with(kFreezeEnd)) reporting = false;
+    }
+    size_t bytes = 0;
+    for (const std::string& line : kept) bytes += line.size();
+    for (size_t i = kept.size(); i-- > 0 && bytes > kMostFreezeBytes;) {
+        if (kept[i].find(kFreezeFrame) == std::string::npos) continue;
+        bytes -= kept[i].size();
+        kept.erase(kept.begin() + std::ptrdiff_t(i));
+    }
+    std::string text;
+    for (const std::string& line : kept) {
+        if (text.size() + line.size() > kMostFreezeBytes) break;
+        text += line;
+    }
+    return text;
+}
+
 static std::string LatestDisplayLines(const fs::path& file) {
     std::error_code ec;
     const uintmax_t size = fs::file_size(file, ec);
@@ -798,6 +846,7 @@ std::string LastBytes(std::string_view text, size_t most) {
     std::string_view tail = text.substr(text.size() - most);
     const size_t line = tail.find('\n');
     if (line != std::string_view::npos && line + 1 < tail.size()) tail.remove_prefix(line + 1);
+    else while (!tail.empty() && (static_cast<unsigned char>(tail.front()) & 0xC0) == 0x80) tail.remove_prefix(1);
     return std::string(tail);
 }
 
@@ -848,7 +897,10 @@ std::optional<BugReportPackage> BuildBugReportPackage(std::string_view descripti
         const size_t line = raw.find('\n');
         if (line != std::string::npos) raw.erase(0, line + 1);
     }
-    const LogDiagnostics diag = AnalyzeLogDiagnostics(raw);
+    LogDiagnostics diag = AnalyzeLogDiagnostics(raw);
+    if (offset > 0 && diag.last_startup_stage.empty()) {
+        diag.last_startup_stage = AnalyzeLogDiagnostics(SessionHead(log.path)).last_startup_stage;
+    }
     const std::string scrubbed = ScrubText(raw, private_facts);
     std::string text = LastBytes(scrubbed, kMostLogBytes);
     if (text.find_first_not_of(" \t\n") == std::string::npos) return std::nullopt;
@@ -858,6 +910,11 @@ std::optional<BugReportPackage> BuildBugReportPackage(std::string_view descripti
         std::string prefix;
         const std::string session_facts = ScrubText(SessionFacts(SessionHead(log.path)), private_facts);
         if (!session_facts.empty()) prefix = "== session facts from the start of the log ==\n" + session_facts;
+        const std::string freeze = ScrubText(LatestFreezeLines(log.path), private_facts);
+        const std::string_view first = std::string_view(freeze).substr(0, freeze.find('\n'));
+        if (!freeze.empty() && LastBytes(text, kMostLogBytes - kMostPrefixBytes).find(first) == std::string::npos) {
+            prefix += "== latest freeze ==\n" + freeze;
+        }
         const std::string startup = ScrubText(StartupLines(SessionHead(log.path, kStartupScanBytes)), private_facts);
         if (!startup.empty()) prefix += "== startup ==\n" + startup;
         const std::string display = ScrubText(LatestDisplayLines(log.path), private_facts);
@@ -878,7 +935,6 @@ std::optional<BugReportPackage> BuildBugReportPackage(std::string_view descripti
         }
         if (!performance.empty()) prefix += ScrubText("== latest performance lines ==\n" + performance, private_facts);
         if (!prefix.empty()) {
-            constexpr size_t kMostPrefixBytes = kMostLogBytes * 3 / 8;
             if (prefix.size() > kMostPrefixBytes) prefix.resize(prefix.rfind('\n', kMostPrefixBytes - 1) + 1);
             prefix += "== end of the log ==\n";
             text = prefix + LastBytes(text, kMostLogBytes - prefix.size());

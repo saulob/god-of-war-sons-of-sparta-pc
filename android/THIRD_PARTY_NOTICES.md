@@ -14,7 +14,7 @@ designs.
 | uncharted-android (NecroArchive/uncharted-android, `aa151a51`; `gpu/shim/bbport_touchpad.cpp`, `src/runtime_pad.c`) | `TouchLayout.java`, `pad_android_map.h` (behaviour adapted) | GPL-2.0-or-later | floating stick and the merge of on-screen and gamepad input |
 | Bachata S4 FEX guest engine (zenithblue-oss/shadps4-arm64, `src/core/fex/fex_guest_engine.cpp`) | design credited in the files above | MIT | origin of the veneer and host-call design that uncharted-android adapted |
 | FEX (FEX-Emu/FEX) at the commit in `android/fex/README.md` | linked into `libsos_android.so` when built with `-Fex` | MIT | x86-64 to ARM64 translation |
-| FEX patches `android/fex/patches/*.patch` | applied to the FEX checkout | MIT (FEX changes) | Android build, `pause` as `wfe`, libraries-only target, cache padding |
+| FEX patches `android/fex/patches/*.patch` | applied to the FEX checkout | MIT (FEX changes) | Android build, `pause` as `wfe`, libraries-only target, cache padding, suspend checks on conditional backward jumps |
 | fmt | static library linked with FEXCore | MIT | text formatting |
 | xxHash | static library linked with FEXCore | BSD-2-Clause | hashing |
 | cpp-optparse | static library linked with FEXCore | MIT | option parsing in FEX's common code |

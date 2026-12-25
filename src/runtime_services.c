@@ -141,8 +141,7 @@ static ABI int32_t hide_splash(void) { NOTE_SYSTEM("sceSystemServiceHideSplashSc
 static ABI int32_t report_abnormal_termination(int32_t reason) {
     NOTE_SYSTEM("sceSystemServiceReportAbnormalTermination");
     static unsigned reports;
-    GuestContext guest;
-    const uintptr_t caller=guest_context_get(&guest) ? (uintptr_t)guest.rip : (uintptr_t)__builtin_return_address(0);
+    const uintptr_t caller=guest_caller((uintptr_t)__builtin_return_address(0));
     const char *path=NULL; uint64_t offset=0,image_offset=0,direct=0,flexible=0; int linked=0;
     char where[256],line[512];
     runtime_describe_guest_address(caller,where,sizeof(where));

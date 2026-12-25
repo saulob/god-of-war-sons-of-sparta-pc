@@ -29,7 +29,11 @@ $reportMutations = @(
     @{ Name = 'no report limit per session'; File = 'src/runtime_stall.c'; Old = ' || t->reports >= SOS_STALL_MAX_REPORTS) return SOS_STALL_NONE;'; New = ') return SOS_STALL_NONE;' },
     @{ Name = 'a jump read as a call'; File = 'src/runtime_stall.c'; Old = 'if (r[-5] == 0xE8) return 1;'; New = 'if (r[-5] == 0xE8 || r[-5] == 0xE9) return 1;' },
     @{ Name = 'stack words kept without a call before them'; File = 'src/runtime_stall.c'; Old = 'if (sos_stall_follows_call(before + sizeof(before))) out[found++] = word;'; New = 'out[found++] = word;' },
-    @{ Name = 'the faulting instruction not described'; File = 'src/runtime_stall.c'; Old = 'if (runtime_is_guest_code(rows[i].object))'; New = 'if (0 && runtime_is_guest_code(rows[i].object))' },
+    @{ Name = 'the faulting instruction not described'; File = 'src/runtime_stall.c'; Old = 'if (runtime_is_guest_code(row->object))'; New = 'if (0 && runtime_is_guest_code(row->object))' },
+    @{ Name = 'six rows at most (v0.3.0)'; File = 'src/runtime_stall.c'; Old = '#define STALL_ROWS 16'; New = '#define STALL_ROWS 6' },
+    @{ Name = 'a stall the player left counted as recovered'; File = 'src/runtime_stall.c'; Old = 'advanced ? SOS_STALL_RESUMED : SOS_STALL_UNRESOLVED;'; New = 'advanced || 1 ? SOS_STALL_RESUMED : SOS_STALL_UNRESOLVED;' },
+    @{ Name = 'Exit Game ends a freeze'; File = 'src/runtime_stall.c'; Old = 'if (advanced) t->frozen = 0;'; New = 't->frozen = 0;' },
+    @{ Name = 'any stall counted as a freeze'; File = 'src/runtime_stall.c'; Old = 'if (stopped >= SOS_STALL_FROZEN_MS) t->frozen = 1;'; New = 't->frozen = 1;' },
     @{ Name = 'the PS4 call history left out of the report'; File = 'src/runtime_stall.c'; Old = "    runtime_history_dump();`n"; New = '' },
     @{ Name = 'a stall cause named by its largest part however small'; File = 'src/runtime_stall.c'; Old = 'if (most * 5 < wall * 2) {'; New = 'if (0) {' },
     @{ Name = 'other threads counted as the main thread'; File = 'src/host_costs.c'; Old = 'if (on_main_thread) add('; New = 'add(' },
@@ -38,8 +42,9 @@ $reportMutations = @(
 $waitMutations = @(
     @{ Name = 'the stack copied without the thread stack bounds'; File = 'src/runtime_thread.c'; Old = 'if (from>=t->stack_low && from<t->stack_high) {'; New = 'if (from) {' },
     @{ Name = 'a GPU fault replaces a recorded wait'; File = 'src/runtime_thread.c'; Old = ' || __atomic_load_n(&t->wait_point,__ATOMIC_RELAXED)) return 0;'; New = ') return 0;' },
-    @{ Name = 'the wait stack not recorded'; File = 'src/runtime_thread.c'; Old = "        __atomic_store_n(&t->wait_stack,(uintptr_t)__builtin_frame_address(0),__ATOMIC_RELAXED);`n"; New = '' },
-    @{ Name = 'the minimum wait ignored'; File = 'src/runtime_thread.c'; Old = ' || now<since || now-since<min_ms) continue;'; New = ') continue;' }
+    @{ Name = 'the wait stack not recorded'; File = 'src/runtime_thread.c'; Old = "        __atomic_store_n(&t->wait_stack,stack,__ATOMIC_RELAXED);`n"; New = '' },
+    @{ Name = 'the main thread listed like any other'; File = 'src/runtime_thread.c'; Old = 'if (t==main_thread && (waits'; New = 'if (0 && (waits' },
+    @{ Name = 'the minimum wait ignored'; File = 'src/runtime_thread.c'; Old = ' && now>=since && now-since>=min_ms;'; New = '!=NULL;'; Expect = 'a wait shorter than the minimum is not listed' }
 )
 
 function New-Workspace([string]$Dir, [string[]]$Files) {
@@ -84,7 +89,7 @@ try {
             Edit-WorkspaceText (Join-Path $work $mutation.File) $mutation.Old $mutation.New
             $mutatedExe = Join-Path $work 'test.exe'
             $build = { & $suite.Build $work $mutatedExe @('-w') }.GetNewClosure()
-            if (Test-MutationDetected $mutation.Name $build $mutatedExe) { $detected++ }
+            if (Test-MutationDetected $mutation.Name $build $mutatedExe -File $mutation.File -Expect "$($mutation['Expect'])") { $detected++ }
         }
         Report "stall $($suite.Name) mutations: $detected of $($suite.Mutations.Count) detected" ($detected -eq $suite.Mutations.Count)
     }

@@ -17,7 +17,10 @@
 static char captured[16384];
 static size_t captured_size;
 static int failures;
-static int thread_dumps, sema_dumps, history_dumps, flushes;
+static int thread_dumps, sema_dumps, signal_dumps, history_dumps, flushes;
+static int odin_stall; /* runtime_thread_waiting reports the Odin2 Portal stop at 10 of 11 threads */
+static int32_t located[4];
+static size_t located_count;
 
 int runtime_log_printf(const char *format, ...) {
     va_list args;
@@ -74,14 +77,53 @@ void runtime_performance_poll(uint64_t now_ms, int paused) { (void)now_ms; (void
 int dcpgpu_paused(void) { return 0; }
 void runtime_thread_diag_dump(void) { ++thread_dumps; }
 void runtime_sema_diag_dump(void) { ++sema_dumps; }
+void runtime_signal_diag_dump(void) { ++signal_dumps; }
+void runtime_thread_locate(int32_t id) { if (located_count < 4) located[located_count++] = id; }
+uint64_t runtime_thread_host_calls(int32_t id, uintptr_t *guest_address) {
+    *guest_address = id == 60 ? at(67) : 0;
+    return id == 60 ? 5 : 0;
+}
 void runtime_history_dump(void) { ++history_dumps; }
 void runtime_log_flush(void) { ++flushes; }
 void dcpgpu_frame_counts(uint64_t *flips, uint64_t *presents) { *flips = *presents = 0; }
 void dcpgpu_progress_summary(char *out, size_t size) { snprintf(out, size, "flip prepared=42, present=40"); }
 void dcpgpu_fault_watch_summary(char *out, size_t size) { snprintf(out, size, "GPU commands: 0 waiting"); }
 
+static size_t odin_rows(RuntimeWaitingThread *rows, size_t max_rows, uintptr_t *words, size_t words_per_row) {
+    static const char *const stopped[] = {"Timer-Scheduler", "SaveDataNotifications", "SaveDataDispatchQueue", "SaveDataProcessQueue",
+                                          "Requests Thread", "Sony Np", "Loading.PreloadManager", "Job.Worker 3", "Job.Worker 1",
+                                          "GC Finalizer"};
+    const size_t count = 2 + sizeof(stopped) / sizeof(*stopped);
+    if (max_rows < count) return 0;
+    memset(rows, 0, count * sizeof(*rows));
+    for (size_t i = 0; i < count; ++i) {
+        snprintf(rows[i].name, sizeof(rows[i].name), "%s", i == 0 ? "main" : i == 1 ? "Job.Worker 0" : stopped[i - 2]);
+        rows[i].stack_address = 0x7000 + i * 0x100;
+        rows[i].stack_words = 1;
+        rows[i].waited_ms = 3173;
+        words[i * words_per_row] = at(calls[i % 9]);
+        if (i > 1) {
+            rows[i].point = "event flag wait";
+            rows[i].need = 1;
+            snprintf(rows[i].object_name, sizeof(rows[i].object_name), "resumeEvent");
+            snprintf(rows[i].signals, sizeof(rows[i].signals), "; in the handler of signal 30 for 3170 ms");
+        }
+    }
+    rows[0].point = "semaphore wait";
+    rows[0].object = 1;
+    rows[0].need = 11;
+    snprintf(rows[0].object_name, sizeof(rows[0].object_name), "SuspendSemaphore");
+    rows[1].id = 60;
+    rows[1].host_calls = 5;
+    rows[1].host_call = "scePthreadSelf";
+    rows[1].host_caller = at(13);
+    snprintf(rows[1].signals, sizeof(rows[1].signals), "; signal 30 not taken for 3172 ms");
+    return count;
+}
+
 size_t runtime_thread_waiting(RuntimeWaitingThread *rows, size_t max_rows, uint64_t min_ms, uintptr_t *words,
                               size_t words_per_row) {
+    if (odin_stall) return odin_rows(rows, max_rows, words, words_per_row);
     if (min_ms != 1000 || max_rows < 2 || words_per_row < 6) return 0;
     memset(rows, 0, 2 * sizeof(*rows));
     snprintf(rows[0].name, sizeof(rows[0].name), "main");
@@ -151,8 +193,35 @@ static void test_episodes(void) {
     ok &= sos_stall_update(&p, 1000 + 10 * SOS_STALL_FIRST_MS, 3, 1) == SOS_STALL_NONE;
     ok &= sos_stall_update(&p, 1000 + 11 * SOS_STALL_FIRST_MS - 1, 3, 0) == SOS_STALL_NONE;
     ok &= sos_stall_update(&p, 1000 + 11 * SOS_STALL_FIRST_MS, 3, 0) == SOS_STALL_REPORT;
-    ok &= sos_stall_update(&p, 1000 + 12 * SOS_STALL_FIRST_MS, 3, 1) == SOS_STALL_RESUMED;
-    check("an excused sample restarts the wait and ends an episode (presents while the guest does not flip)", ok);
+    ok &= sos_stall_update(&p, 1000 + 12 * SOS_STALL_FIRST_MS, 3, 1) == SOS_STALL_UNRESOLVED;
+    ok &= sos_stall_update(&p, 1000 + 12 * SOS_STALL_FIRST_MS + 1, 3, 1) == SOS_STALL_NONE;
+    check("an excused sample restarts the wait and ends an episode as unresolved, once", ok);
+
+    /* The Odin2 Portal session: the last flip, 3 s and 20 s of stall, then Exit Game hides the game. */
+    SosStallTracker g = {0};
+    ok = sos_stall_update(&g, 10000, 4937, 0) == SOS_STALL_NONE;
+    ok &= sos_stall_update(&g, 12999, 4937, 0) == SOS_STALL_NONE && sos_stall_update(&g, 13000, 4937, 0) == SOS_STALL_REPORT;
+    ok &= sos_stall_update(&g, 29999, 4937, 0) == SOS_STALL_NONE && sos_stall_update(&g, 30000, 4937, 0) == SOS_STALL_REPORT;
+    ok &= sos_stall_update(&g, 47300, 4937, 1) == SOS_STALL_UNRESOLVED;
+    check("a stall is reported at 3 s and at 20 s, and leaving the game does not end it as recovered", ok);
+    ok = sos_stall_update(&g, 60000, 4938, 0) == SOS_STALL_NONE && sos_stall_update(&g, 63000, 4938, 0) == SOS_STALL_REPORT;
+    ok &= sos_stall_update(&g, 63250, 4939, 1) == SOS_STALL_RESUMED;
+    check("a new flip is a real recovery, whatever excuses the sample", ok);
+
+    SosStallTracker z = {0};
+    ok = sos_stall_update(&z, 10000, 4937, 0) == SOS_STALL_NONE;
+    sos_stall_update(&z, 19999, 4937, 0);
+    ok &= !z.frozen;
+    sos_stall_update(&z, 20000, 4937, 0);
+    ok &= z.frozen;
+    sos_stall_update(&z, 47300, 4937, 1);
+    ok &= z.frozen;
+    sos_stall_update(&z, 47550, 4938, 1);
+    ok &= !z.frozen;
+    check("a game is frozen from 10 s without a flip until its next one, also while Exit Game hides it", ok);
+    SosStallTracker h = {0};
+    for (uint64_t now = 1000; now < 61000; now += 250) sos_stall_update(&h, now, 7, now > 2000);
+    check("a game waiting in the background is not frozen", !h.frozen);
 }
 
 static void test_return_addresses(void) {
@@ -207,8 +276,49 @@ static void test_report(void) {
     check("a GPU memory fault names the faulting guest instruction",
           contains("'render' in GPU memory fault (0x") && contains(", code+0x3d) for 3500 ms, 1 guest return addresses") &&
               contains("Frame stall:   #0 code+0x2e\n"));
-    check("the thread, semaphore and PS4 call dumps run once, then the log is flushed",
-          thread_dumps == 1 && sema_dumps == 1 && history_dumps == 1 && flushes == 1);
+    check("the thread, semaphore, signal and PS4 call dumps run once, then the log is flushed",
+          thread_dumps == 1 && sema_dumps == 1 && signal_dumps == 1 && history_dumps == 1 && flushes == 1);
+}
+
+static void test_stopped_world_report(void) {
+    odin_stall = 1;
+    capture_report();
+    odin_stall = 0;
+    check("the main thread's wait names its semaphore and what it needs",
+          contains("Frame stall: 'main' in semaphore wait (0x1 'SuspendSemaphore', needs 0xb, had 0x0) for 3173 ms, 1 guest return "
+                   "addresses above 0x7000\n"));
+    check("the thread that did not stop is described by its place in guest code",
+          contains("Frame stall: 'Job.Worker 0' in guest code at code+0x43, no host call since scePthreadSelf from code+0xd; signal 30 "
+                   "not taken for 3172 ms, 1 guest return addresses above 0x7100\n"));
+    check("only the thread outside a wait and a host call is located", located_count == 1 && located[0] == 60);
+    check("every blocked thread is listed, not the first six",
+          contains("'Timer-Scheduler' in event flag wait (0x0 'resumeEvent', needs 0x1, had 0x0) for 3173 ms; in the handler of signal 30") &&
+              contains("'Loading.PreloadManager' in event flag wait") && contains("'Job.Worker 3' in") && contains("'Job.Worker 1' in") &&
+              contains("'GC Finalizer' in event flag wait"));
+    check("the main thread comes first", strstr(captured, "'main' in") < strstr(captured, "'Job.Worker 0' in") &&
+                                              strstr(captured, "'Job.Worker 0' in") < strstr(captured, "'Timer-Scheduler' in"));
+}
+
+static const char *thread_line(const RuntimeWaitingThread *row, uint64_t calls_since, uintptr_t guest_address) {
+    static char line[640];
+    sos_stall_describe_thread(row, calls_since, guest_address, 100, line, sizeof(line));
+    return line;
+}
+static void test_thread_lines(void) {
+    RuntimeWaitingThread row;
+    memset(&row, 0, sizeof(row));
+    check("a native thread outside a wait says what is not known",
+          !strcmp(thread_line(&row, 0, 0), "running, or in a call the runtime does not record"));
+    row.host_calls = 9;
+    row.host_call = "scePthreadYield";
+    row.host_caller = at(13);
+    check("a thread that keeps calling the runtime is running",
+          !strcmp(thread_line(&row, 4000, 0), "running, 4000 host calls in 100 ms, one of them scePthreadYield from code+0xd"));
+    check("a thread in guest code that could not be located says so",
+          !strcmp(thread_line(&row, 0, 0), "in guest code at an unknown guest address, no host call since scePthreadYield from code+0xd"));
+    row.in_host_call = 1;
+    check("a thread inside an unrecorded host call names the call and its guest caller",
+          !strcmp(thread_line(&row, 0, 0), "blocked in scePthreadYield, called from code+0xd"));
 }
 
 static void *read_on_other_thread(void *unused) {
@@ -293,6 +403,8 @@ int main(void) {
     test_episodes();
     test_return_addresses();
     test_report();
+    test_stopped_world_report();
+    test_thread_lines();
     test_costs();
     test_cause();
     if (failures) {

@@ -312,7 +312,7 @@ static ABI int64_t posix_time(int64_t *out) { int64_t t=(int64_t)time(NULL); if 
 /* ---- process ---- */
 static ABI int32_t get_pagesize(void) { return PAGE; }
 static ABI int32_t get_pid(void) { return 1000; }
-static ABI int32_t yield(void) { sched_yield(); return 0; }
+static ABI int32_t yield(void) { sched_yield(); runtime_signal_deliver_pending(); return 0; }
 static ABI int32_t set_gpo(int32_t value) { (void)value; return 0; }
 static ABI int32_t get_gpi(void) { return 0; }
 static ABI uint32_t get_uid(void) { return 1; }
@@ -437,16 +437,23 @@ static ABI int32_t guest_sysctl(const int32_t *name,uint32_t namelen,void *old,u
 /* ---- pthread_once and thread-specific data ---- */
 static ABI int32_t thread_once(int32_t *once,void (ABI *routine)(void)) {
     if (!once || !routine) return ERR(22);
+    int32_t result=0;
+    int waiting=0;
     for (;;) {
         int32_t state=__atomic_load_n(once,__ATOMIC_ACQUIRE);
-        if (state==1) return 0;
+        if (state==1) break;
         if (state==0 && __atomic_compare_exchange_n(once,&state,2,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)) {
             guest_call((uintptr_t)routine,NULL,0);
             __atomic_store_n(once,1,__ATOMIC_RELEASE);
-            return 0;
+            break;
         }
+        if (runtime_is_cancelled()) { result=ERR(85); break; }
+        if (!waiting) { waiting=1; runtime_thread_note_wait("once routine",(uintptr_t)once); }
         sched_yield();
+        runtime_signal_deliver_pending(); /* the thread that runs the routine may be stopped by the same signal */
     }
+    if (waiting) runtime_thread_note_wait(NULL,0);
+    return result;
 }
 static ABI int32_t posix_once(int32_t *once,void (ABI *routine)(void)) { return thread_once(once,routine) ? 22 : 0; }
 #define KEYS 256

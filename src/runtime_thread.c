@@ -86,6 +86,10 @@ typedef struct GuestThread {
     uintptr_t wait_object;
     uint64_t wait_since_ms;
     uintptr_t wait_stack; /* DEBUG_SAULO */
+    char wait_name[32];
+    uint64_t wait_need, wait_have;
+    GuestCpuActivity activity;
+    int stall_class;
     RuntimeThreadSignals signals;
     uintptr_t stack_low, stack_high;
     int guest_bounds; /* stack_low/high hold the guest stack translated code runs on, not the host thread's */
@@ -124,6 +128,10 @@ static size_t host_attached, host_released, host_records;
 static RuntimeGuestFaultHandler fault_handler;
 void runtime_thread_set_fault_handler(RuntimeGuestFaultHandler handler) { fault_handler=handler; }
 static int track_waits;
+/* DEBUG_SAULO, under `lock`: the last thread that started and the last that ended. */
+typedef struct { char name[32]; uint64_t ms; } ThreadNote;
+static ThreadNote last_started, last_ended;
+static GuestThread *main_thread;
 #ifndef _WIN32
 /* Detached threads whose stacks can be reused once they have exited; the host threads stay joinable for that. */
 static GuestThread *to_reap;
@@ -260,6 +268,7 @@ static void attach(GuestThread *t) {
     set_thread_slot(t);
 #endif
     set_gs(tcb);
+    guest_cpu_watch_activity(&t->activity);
     current=t;
 }
 static void init_record(GuestThread *t) {
@@ -334,6 +343,7 @@ void runtime_thread_host_counts(size_t *live,size_t *released,size_t *records) {
 void runtime_thread_attach_main(void) {
     GuestThread *t=runtime_thread_current();
     snprintf(t->name,sizeof(t->name),"main");
+    main_thread=t;
 }
 /* Collectors scan from the guest stack pointer up to the base the guest reads back, so the bounds are those of the stack
  * guest code runs on. Under FEX a host thread the guest did not create runs it on the backend's private guest stack. */
@@ -627,15 +637,40 @@ static uint64_t monotonic_ms(void) {
 }
 void runtime_thread_track_waits(int enabled) { __atomic_store_n(&track_waits,enabled,__ATOMIC_RELEASE); }
 int runtime_thread_tracking_waits(void) { return __atomic_load_n(&track_waits,__ATOMIC_RELAXED); }
-void runtime_thread_note_wait(const char *point,uintptr_t object) {
+void runtime_thread_note_wait_on(const char *point,uintptr_t object,const char *name,uint64_t need,uint64_t have) {
     GuestThread *t=current;
     if (!t || !__atomic_load_n(&track_waits,__ATOMIC_ACQUIRE)) return;
     if (point) {
+        GuestContext guest;
+        const uintptr_t stack=guest_context_get(&guest) ? (uintptr_t)guest.gpr[GUEST_RSP] : (uintptr_t)__builtin_frame_address(0);
         __atomic_store_n(&t->wait_object,object,__ATOMIC_RELAXED);
         __atomic_store_n(&t->wait_since_ms,monotonic_ms(),__ATOMIC_RELAXED);
-        __atomic_store_n(&t->wait_stack,(uintptr_t)__builtin_frame_address(0),__ATOMIC_RELAXED);
+        __atomic_store_n(&t->wait_stack,stack,__ATOMIC_RELAXED);
+        snprintf(t->wait_name,sizeof(t->wait_name),"%s",name ? name : "");
+        t->wait_need=need; t->wait_have=have;
     }
     __atomic_store_n(&t->wait_point,point,__ATOMIC_RELEASE);
+}
+void runtime_thread_note_wait(const char *point,uintptr_t object) { runtime_thread_note_wait_on(point,object,NULL,0,0); }
+void runtime_thread_save_wait(RuntimeWaitNote *out) {
+    const GuestThread *t=current;
+    memset(out,0,sizeof(*out));
+    if (!t || !t->wait_point) return;
+    *out=(RuntimeWaitNote){.point=t->wait_point,.object=t->wait_object,.stack=t->wait_stack,.since_ms=t->wait_since_ms,
+                           .need=t->wait_need,.have=t->wait_have};
+    memcpy(out->name,t->wait_name,sizeof(out->name));
+}
+void runtime_thread_restore_wait(const RuntimeWaitNote *saved) {
+    GuestThread *t=current;
+    if (!t) return;
+    if (saved->point) {
+        __atomic_store_n(&t->wait_object,saved->object,__ATOMIC_RELAXED);
+        __atomic_store_n(&t->wait_since_ms,saved->since_ms,__ATOMIC_RELAXED);
+        __atomic_store_n(&t->wait_stack,saved->stack,__ATOMIC_RELAXED);
+        memcpy(t->wait_name,saved->name,sizeof(t->wait_name));
+        t->wait_need=saved->need; t->wait_have=saved->have;
+    }
+    __atomic_store_n(&t->wait_point,saved->point,__ATOMIC_RELEASE);
 }
 /* DEBUG_SAULO: a GPU memory fault shown as a wait at the faulting instruction and stack, unless a wait is recorded. */
 int runtime_thread_note_fault_begin(uintptr_t rip,uintptr_t rsp) {
@@ -855,6 +890,7 @@ static void *host_start(void *p) {
     dcp_adpf_unregister_current_thread();
 #endif
     pthread_mutex_lock(&lock); t->finished=1; ++exited;
+    memcpy(last_ended.name,t->name,sizeof(last_ended.name)); last_ended.ms=monotonic_ms();
 #ifndef _WIN32
     queue_for_reap_locked(t);
 #endif
@@ -909,6 +945,7 @@ static int32_t create(GuestThread **out,ThreadAttr **attr_slot,GuestEntry entry,
     pthread_mutex_lock(&lock);
     while (!t->ready) pthread_cond_wait(&changed,&lock);
     ++created;
+    memcpy(last_started.name,t->name,sizeof(last_started.name)); last_started.ms=monotonic_ms();
     pthread_mutex_unlock(&lock);
     sos_cost_end(SOS_COST_THREAD_CREATE,cost,1);
     if (log_thread_creation(t->name))
@@ -929,8 +966,12 @@ static ABI int32_t thread_join(GuestThread *t,void **result) {
     t->joined=1;
     runtime_thread_note_wait("join",(uintptr_t)t->unique_id);
     int stopped=0;
-    while (!t->finished && !(self && cancel_requested(self)))
-        if (dcp_cond_wait(&changed,&lock,NULL,CLOCK_REALTIME,DCP_CANCELLED)==ECANCELED) { stopped=1; break; }
+    while (!t->finished && !(self && cancel_requested(self))) {
+        runtime_thread_wait_enter(runtime_thread_wake_condition,&changed,&lock);
+        const int e=dcp_cond_wait(&changed,&lock,NULL,CLOCK_REALTIME,DCP_CANCELLED);
+        runtime_thread_wait_end();
+        if (e==ECANCELED) { stopped=1; break; }
+    }
     if (!t->finished) {
         t->joined=0;
         pthread_mutex_unlock(&lock);
@@ -998,7 +1039,8 @@ static ABI void thread_exit(void *value) {
     /* No host unwinder: guest frames have no registered FDEs. */
     exit_longjmp(t);
 }
-static ABI int32_t thread_yield(void) { sched_yield(); return 0; }
+/* The game's spin locks yield in a loop with no other call, and the lock's owner may already be stopped by the signal. */
+static ABI int32_t thread_yield(void) { sched_yield(); runtime_signal_deliver_pending(); return 0; }
 static ABI int32_t thread_get_prio(GuestThread *t,int *prio) {
     const int32_t r=sched_get_priority(t,prio);
     return r ? ERR(r) : 0;
@@ -1036,6 +1078,7 @@ void runtime_thread_signal_scan(int (*visit)(RuntimeThreadSignals *,void *native
     }
     pthread_mutex_unlock(&lock);
 }
+RuntimeThreadSignals *runtime_thread_own_signals(void) { return current ? &current->signals : NULL; }
 RuntimeThreadSignals *runtime_thread_signals(void *handle) {
     GuestThread *t=handle ? find_live_thread(handle) : runtime_thread_current();
     return t ? &t->signals : NULL;
@@ -1185,62 +1228,146 @@ void runtime_thread_report(void) {
     printf("Runtime: current guest thread=%s\n",current ? current->name : "none");
 }
 #define DIAG_THREADS 192
-/* Copies under the registry lock and prints after it; gives up rather than wait on a lock a stuck thread may hold. */
+/* Gives up rather than wait on a lock a stuck thread may hold. */
+static int lock_registry_for_report(void) {
+    for (int attempt=0;attempt<50;++attempt) {
+        if (!pthread_mutex_trylock(&lock)) return 1;
+        host_sleep(2000000);
+    }
+    return 0;
+}
+static uint64_t age(uint64_t now,uint64_t then) { return now>=then ? now-then : 0; }
+static int untaken_signal(const RuntimeThreadSignals *s) {
+    for (int sig=1;sig<=(int)(sizeof(s->pending)/sizeof(*s->pending));++sig) {
+        const uint32_t mask=__atomic_load_n(&s->mask[(sig-1)>>5],__ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&s->pending[sig-1],__ATOMIC_ACQUIRE) && !((mask>>((sig-1)&31))&1)) return sig;
+    }
+    return 0;
+}
+static void describe_signals(const RuntimeThreadSignals *s,uint64_t now,char *out,size_t size) {
+    const int untaken=untaken_signal(s), handling=__atomic_load_n(&s->handling,__ATOMIC_ACQUIRE);
+    out[0]=0;
+    if (untaken)
+        snprintf(out,size,"; signal %d not taken for %llu ms",untaken,
+                 (unsigned long long)age(now,__atomic_load_n(&s->raised_ms,__ATOMIC_RELAXED)));
+    else if (handling)
+        snprintf(out,size,"; in the handler of signal %d for %llu ms",handling,
+                 (unsigned long long)age(now,__atomic_load_n(&s->handling_ms,__ATOMIC_RELAXED)));
+}
+int runtime_thread_name_by_id(int32_t id,char *out,size_t size) {
+    if (!lock_registry_for_report()) return 0;
+    const GuestThread *t=threads;
+    while (t && t->unique_id!=id) t=t->next;
+    if (t) snprintf(out,size,"%s",t->name);
+    pthread_mutex_unlock(&lock);
+    return t!=NULL;
+}
+uint64_t runtime_thread_host_calls(int32_t id,uintptr_t *guest_address) {
+    *guest_address=0;
+    if (!lock_registry_for_report()) return 0;
+    const GuestThread *t=threads;
+    while (t && t->unique_id!=id) t=t->next;
+    const uint64_t calls=t ? __atomic_load_n(&t->activity.calls,__ATOMIC_ACQUIRE) : 0;
+    if (t) *guest_address=(uintptr_t)__atomic_load_n(&t->activity.rip,__ATOMIC_RELAXED);
+    pthread_mutex_unlock(&lock);
+    return calls;
+}
+void runtime_thread_locate(int32_t id) {
+    if (!lock_registry_for_report()) return;
+    GuestThread *t=threads;
+    while (t && t->unique_id!=id) t=t->next;
+    if (t && !t->finished && (t->ready || t->host_owned)) {
+        __atomic_store_n(&t->activity.rip,0,__ATOMIC_RELAXED);
+        runtime_signal_interrupt(&t->host);
+    }
+    pthread_mutex_unlock(&lock);
+}
+/* Copies under the registry lock and prints after it. */
 void runtime_thread_diag_dump(void) {
-    static struct { char name[32]; const char *point; uintptr_t object; uint64_t since; int finished, host; } rows[DIAG_THREADS];
+    static struct { char name[32], signals[64]; const char *point; uintptr_t object; uint64_t since; int32_t id; int host; } rows[DIAG_THREADS];
     static pthread_mutex_t rows_lock=PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&rows_lock);
-    int locked=0;
-    for (int attempt=0;attempt<50 && !(locked=!pthread_mutex_trylock(&lock));++attempt) host_sleep(2000000);
-    if (!locked) { pthread_mutex_unlock(&rows_lock); puts("BootDiag: thread registry busy, no thread list"); return; }
-    size_t count=0, total=0;
+    if (!lock_registry_for_report()) { pthread_mutex_unlock(&rows_lock); puts("BootDiag: thread registry busy, no thread list"); return; }
+    size_t count=0, total=0, finished=0, untaken=0, handling=0;
+    const uint64_t now=monotonic_ms();
+    const ThreadNote started=last_started, ended=last_ended;
     for (GuestThread *t=threads;t;t=t->next,++total) {
+        if (t->finished) { ++finished; continue; }
+        if (untaken_signal(&t->signals)) ++untaken;
+        else if (__atomic_load_n(&t->signals.handling,__ATOMIC_ACQUIRE)) ++handling;
         if (count==DIAG_THREADS) continue;
         memcpy(rows[count].name,t->name,sizeof(rows[count].name));
         rows[count].name[sizeof(rows[count].name)-1]=0;
         rows[count].point=__atomic_load_n(&t->wait_point,__ATOMIC_ACQUIRE);
         rows[count].object=__atomic_load_n(&t->wait_object,__ATOMIC_RELAXED);
         rows[count].since=__atomic_load_n(&t->wait_since_ms,__ATOMIC_RELAXED);
-        rows[count].finished=t->finished; rows[count].host=t->host_owned;
+        rows[count].id=t->unique_id; rows[count].host=t->host_owned;
+        describe_signals(&t->signals,now,rows[count].signals,sizeof(rows[count].signals));
         ++count;
     }
     pthread_mutex_unlock(&lock);
-    const uint64_t now=monotonic_ms();
-    printf("BootDiag: %zu threads (%zu listed); a wait is shown only where the runtime records it\n",total,count);
+    printf("BootDiag: %zu threads (%zu listed, %zu finished); a wait is shown only where the runtime records it\n",total,count,finished);
+    printf("BootDiag: guest signals: %zu threads in a handler, %zu have not taken one\n",handling,untaken);
+    if (started.ms) printf("BootDiag: last thread started: '%s' %llu ms ago\n",started.name,(unsigned long long)age(now,started.ms));
+    if (ended.ms) printf("BootDiag: last thread ended: '%s' %llu ms ago\n",ended.name,(unsigned long long)age(now,ended.ms));
     for (size_t i=0;i<count;++i) {
-        if (rows[i].finished) { printf("BootDiag:   '%s' finished\n",rows[i].name); continue; }
-        if (!rows[i].point) { printf("BootDiag:   '%s'%s running or in an untracked call\n",rows[i].name,rows[i].host ? " (host)" : ""); continue; }
-        printf("BootDiag:   '%s'%s in %s (0x%llx) for %llu ms\n",rows[i].name,rows[i].host ? " (host)" : "",rows[i].point,
-               (unsigned long long)rows[i].object,(unsigned long long)(now>=rows[i].since ? now-rows[i].since : 0));
+        if (!rows[i].point) {
+            printf("BootDiag:   '%s' %d%s running or in an untracked call%s\n",rows[i].name,rows[i].id,rows[i].host ? " (host)" : "",rows[i].signals);
+            continue;
+        }
+        printf("BootDiag:   '%s' %d%s in %s (0x%llx) for %llu ms%s\n",rows[i].name,rows[i].id,rows[i].host ? " (host)" : "",rows[i].point,
+               (unsigned long long)rows[i].object,(unsigned long long)age(now,rows[i].since),rows[i].signals);
     }
     pthread_mutex_unlock(&rows_lock);
+}
+enum { STALL_MAIN, STALL_SIGNALLED, STALL_RUNNING, STALL_HANDLER, STALL_WAIT, STALL_UNLISTED };
+static int stall_class(const GuestThread *t,uint64_t now,uint64_t min_ms) {
+    const uint64_t since=__atomic_load_n(&t->wait_since_ms,__ATOMIC_RELAXED);
+    const int waits=__atomic_load_n(&t->wait_point,__ATOMIC_ACQUIRE) && now>=since && now-since>=min_ms;
+    if (t->finished) return STALL_UNLISTED;
+    if (t==main_thread && (waits || __atomic_load_n(&t->activity.calls,__ATOMIC_ACQUIRE))) return STALL_MAIN;
+    if (untaken_signal(&t->signals)) return STALL_SIGNALLED;
+    if (!__atomic_load_n(&t->wait_point,__ATOMIC_ACQUIRE) && __atomic_load_n(&t->activity.calls,__ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&t->activity.inside,__ATOMIC_RELAXED)) return STALL_RUNNING;
+    if (!waits) return STALL_UNLISTED;
+    return __atomic_load_n(&t->signals.handling,__ATOMIC_ACQUIRE) ? STALL_HANDLER : STALL_WAIT;
 }
 /* DEBUG_SAULO: copies under the registry lock, which keeps every listed thread and its stack alive. */
 size_t runtime_thread_waiting(RuntimeWaitingThread *rows,size_t max_rows,uint64_t min_ms,uintptr_t *words,
                               size_t words_per_row) {
-    int locked=0;
-    for (int attempt=0;attempt<50 && !(locked=!pthread_mutex_trylock(&lock));++attempt) host_sleep(2000000);
-    if (!locked) return 0;
+    if (!lock_registry_for_report()) return 0;
     const uint64_t now=monotonic_ms();
     size_t count=0;
-    for (GuestThread *t=threads;t && count<max_rows;t=t->next) {
-        const char *point=__atomic_load_n(&t->wait_point,__ATOMIC_ACQUIRE);
-        const uint64_t since=__atomic_load_n(&t->wait_since_ms,__ATOMIC_RELAXED);
-        if (!point || t->finished || now<since || now-since<min_ms) continue;
+    for (GuestThread *t=threads;t;t=t->next) t->stall_class=stall_class(t,now,min_ms);
+    for (int class=STALL_MAIN;class<STALL_UNLISTED;++class) for (GuestThread *t=threads;t && count<max_rows;t=t->next) {
+        if (t->stall_class!=class) continue;
         RuntimeWaitingThread *row=&rows[count];
+        memset(row,0,sizeof(*row));
         memcpy(row->name,t->name,sizeof(row->name));
         row->name[sizeof(row->name)-1]=0;
-        row->point=point;
-        row->object=__atomic_load_n(&t->wait_object,__ATOMIC_RELAXED);
-        row->waited_ms=now-since;
-        const uintptr_t from=__atomic_load_n(&t->wait_stack,__ATOMIC_RELAXED)&~(uintptr_t)7;
+        row->id=t->unique_id;
+        row->point=__atomic_load_n(&t->wait_point,__ATOMIC_ACQUIRE);
+        row->host_calls=__atomic_load_n(&t->activity.calls,__ATOMIC_ACQUIRE);
+        row->host_caller=__atomic_load_n(&t->activity.caller,__ATOMIC_RELAXED);
+        row->host_call=__atomic_load_n(&t->activity.name,__ATOMIC_RELAXED);
+        row->in_host_call=__atomic_load_n(&t->activity.inside,__ATOMIC_RELAXED)!=0;
+        describe_signals(&t->signals,now,row->signals,sizeof(row->signals));
+        uintptr_t from=(uintptr_t)__atomic_load_n(&t->activity.rsp,__ATOMIC_RELAXED);
+        if (row->point) {
+            row->object=__atomic_load_n(&t->wait_object,__ATOMIC_RELAXED);
+            row->waited_ms=age(now,__atomic_load_n(&t->wait_since_ms,__ATOMIC_RELAXED));
+            memcpy(row->object_name,t->wait_name,sizeof(row->object_name));
+            row->object_name[sizeof(row->object_name)-1]=0;
+            row->need=t->wait_need; row->have=t->wait_have;
+            from=__atomic_load_n(&t->wait_stack,__ATOMIC_RELAXED);
+        }
+        from&=~(uintptr_t)7;
         row->stack_address=from;
-        row->stack_words=0;
         if (from>=t->stack_low && from<t->stack_high) {
             const size_t available=(t->stack_high-from)/sizeof(uintptr_t);
             row->stack_words=available<words_per_row ? available : words_per_row;
             memcpy(words+count*words_per_row,(const void *)from,row->stack_words*sizeof(uintptr_t));
-        }
+        } else row->no_stack=from ? "its stack pointer is outside the thread's recorded stack" : "no guest stack pointer is recorded";
         ++count;
     }
     pthread_mutex_unlock(&lock);

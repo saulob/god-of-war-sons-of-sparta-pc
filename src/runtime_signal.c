@@ -14,6 +14,11 @@
 #include <ucontext.h>
 #endif
 
+/* The interrupted host context is the guest's. SOS_GUEST_TEST_TRANSLATED: sos_guest_call.h. */
+#if (defined(_WIN32) || defined(__x86_64__)) && !defined(SOS_GUEST_TEST_TRANSLATED)
+#define SIGNAL_NATIVE_GUEST
+#endif
+
 #define ERR(n) ((int32_t)(UINT32_C(0x80020000) | (n)))
 #define MAX_SIG 128
 enum { SIG_HUP = 1, SIG_ILL = 4, SIG_FPE = 8, SIG_KILL = 9, SIG_BUS = 10, SIG_SEGV = 11, SIG_STOP = 17, SIG_USR1 = 30,
@@ -81,8 +86,10 @@ static int blocked(RuntimeThreadSignals *t, int sig) {
 static void read_mask(RuntimeThreadSignals *t, Sigset *out) {
     for (int i = 0; i < 4; ++i) out->bits[i] = __atomic_load_n(&t->mask[i], __ATOMIC_ACQUIRE);
 }
+/* Full fences here and in queue_signal: either the raiser sees the signal unblocked or this thread sees it pending. */
 static void write_mask(RuntimeThreadSignals *t, const Sigset *mask) {
     for (int i = 0; i < 4; ++i) __atomic_store_n(&t->mask[i], mask->bits[i], __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
 static int find_pending(RuntimeThreadSignals *t, const Sigset *only) {
     for (int sig = 1; sig <= MAX_SIG; ++sig) {
@@ -104,8 +111,16 @@ static int find_deliverable(RuntimeThreadSignals *t) {
 static int consume(RuntimeThreadSignals *t, int sig) {
     uint32_t count = __atomic_load_n(&t->pending[sig - 1], __ATOMIC_ACQUIRE);
     while (count)
-        if (__atomic_compare_exchange_n(&t->pending[sig - 1], &count, count - 1, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+        if (__atomic_compare_exchange_n(&t->pending[sig - 1], &count, count - 1, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            __atomic_sub_fetch(&undelivered, 1, __ATOMIC_RELAXED);
+            return 1;
+        }
     return 0;
+}
+static uint64_t now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 }
 
 static void import_context(Ucontext *uc, void *native) {
@@ -116,7 +131,7 @@ static void import_context(Ucontext *uc, void *native) {
     m->r8 = c->R8; m->r9 = c->R9; m->r10 = c->R10; m->r11 = c->R11; m->r12 = c->R12; m->r13 = c->R13;
     m->r14 = c->R14; m->r15 = c->R15; m->rdi = c->Rdi; m->rsi = c->Rsi; m->rbp = c->Rbp; m->rbx = c->Rbx;
     m->rdx = c->Rdx; m->rax = c->Rax; m->rcx = c->Rcx; m->rsp = c->Rsp; m->rip = c->Rip; m->rflags = c->EFlags;
-#elif defined(__x86_64__)
+#elif defined(SIGNAL_NATIVE_GUEST)
     if (!native) return;
     const ucontext_t *c = native;
     const greg_t *g = c->uc_mcontext.gregs;
@@ -128,7 +143,7 @@ static void import_context(Ucontext *uc, void *native) {
     m->rip = (uint64_t)g[REG_RIP]; m->rflags = (uint64_t)g[REG_EFL];
 #else
     /* Emulating backend (ARM64 + FEX): the host context is the translator's, never guest registers. Handlers see the
-     * guest's own state at the host call that delivers the signal. */
+     * guest's own state at the host call or the check (guest_cpu_interrupt) that delivers the signal. */
     (void)native;
     GuestContext g;
     if (!guest_context_get(&g)) return;
@@ -148,7 +163,7 @@ static void export_context(const Ucontext *uc, void *native) {
     c->R8 = m->r8; c->R9 = m->r9; c->R10 = m->r10; c->R11 = m->r11; c->R12 = m->r12; c->R13 = m->r13;
     c->R14 = m->r14; c->R15 = m->r15; c->Rdi = m->rdi; c->Rsi = m->rsi; c->Rbp = m->rbp; c->Rbx = m->rbx;
     c->Rdx = m->rdx; c->Rax = m->rax; c->Rcx = m->rcx; c->Rsp = m->rsp; c->Rip = m->rip;
-#elif defined(__x86_64__)
+#elif defined(SIGNAL_NATIVE_GUEST)
     if (!native) return;
     ucontext_t *c = native;
     greg_t *g = c->uc_mcontext.gregs;
@@ -191,10 +206,17 @@ static void dispatch(RuntimeThreadSignals *t, int sig, Siginfo *info, Ucontext *
     if (!(action.flags & GUEST_SA_NODEFER)) now.bits[(sig - 1) >> 5] |= 1u << ((sig - 1) & 31);
     write_mask(t, &now);
     if (action.flags & GUEST_SA_RESETHAND) memset(&actions[sig - 1], 0, sizeof(actions[sig - 1]));
+    const int outer = t->handling;
+    RuntimeWaitNote interrupted;
+    runtime_thread_save_wait(&interrupted);
+    __atomic_store_n(&t->handling_ms, now_ms(), __ATOMIC_RELAXED);
+    __atomic_store_n(&t->handling, sig, __ATOMIC_RELEASE);
     if (action.handler == (uintptr_t)exception_trampoline) exception_trampoline(sig, info, uc);
     else if (action.flags & GUEST_SA_SIGINFO)
         SOS_GUEST_CALL_INTS(action.handler, (uint64_t)sig, SOS_GUEST_ARG(info), SOS_GUEST_ARG(uc));
     else SOS_GUEST_CALL_INTS(action.handler, (uint64_t)sig);
+    __atomic_store_n(&t->handling, outer, __ATOMIC_RELEASE);
+    runtime_thread_restore_wait(&interrupted);
     write_mask(t, &old);
     __atomic_add_fetch(&returned, 1, __ATOMIC_RELAXED);
     if (__atomic_load_n(&t->in_sigsuspend, __ATOMIC_ACQUIRE)) __atomic_store_n(&t->suspend_interrupted, 1, __ATOMIC_RELEASE);
@@ -215,7 +237,6 @@ static void dispatch_pending(void *native, int resume) {
     info.address = (void *)(uintptr_t)uc.mcontext.rip;
     for (int sig; (sig = find_deliverable(t));) {
         if (!consume(t, sig)) continue;
-        __atomic_sub_fetch(&undelivered, 1, __ATOMIC_RELAXED);
         info.signo = sig;
         dispatch(t, sig, &info, &uc);
     }
@@ -224,7 +245,7 @@ static void dispatch_pending(void *native, int resume) {
 
 int runtime_signal_deliverable(void) {
     if (!__atomic_load_n(&undelivered, __ATOMIC_RELAXED)) return 0;
-    RuntimeThreadSignals *t = runtime_thread_signals(NULL);
+    RuntimeThreadSignals *t = runtime_thread_own_signals();
     return t && find_deliverable(t) != 0;
 }
 void runtime_signal_deliver_pending(void) {
@@ -234,7 +255,7 @@ void runtime_signal_deliver_pending(void) {
     memset(&context, 0, sizeof(context));
     RtlCaptureContext(&context);
     dispatch_pending(&context, 0);
-#elif defined(__x86_64__)
+#elif defined(SIGNAL_NATIVE_GUEST)
     ucontext_t context;
     dispatch_pending(getcontext(&context) == 0 ? &context : NULL, 0);
 #else
@@ -266,26 +287,27 @@ static LONG queue_apc(void *native) {
 }
 #else
 static int preempt_signal_num(void) { return SIGRTMIN + 1; }
-static uintptr_t interrupted_guest_pc(const ucontext_t *uc) {
-#if defined(__x86_64__)
-    return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
-#else
-    /* Translated guest code runs from the translator's code buffers, never at a guest address, and its guest state is
-     * not safe to touch mid-block: the thread takes its signals at the next delivery point. */
-    (void)uc;
-    return 0;
-#endif
-}
+#ifdef SIGNAL_NATIVE_GUEST
 static void posix_preempt_handler(int sig, siginfo_t *si, void *uc_void) {
     (void)sig; (void)si;
     ucontext_t *uc = (ucontext_t *)uc_void;
-    if (!uc || !runtime_is_guest_code(interrupted_guest_pc(uc))) {
+    if (!uc || !runtime_is_guest_code((uintptr_t)uc->uc_mcontext.gregs[REG_RIP])) {
         __atomic_add_fetch(&apcs_in_host, 1, __ATOMIC_RELAXED);
         return;
     }
     __atomic_add_fetch(&apcs_entered, 1, __ATOMIC_RELAXED);
     dispatch_pending(uc, 1);
 }
+#else
+static void deliver_translated(void) {
+    __atomic_add_fetch(&apcs_entered, 1, __ATOMIC_RELAXED);
+    dispatch_pending(NULL, 0);
+}
+static void posix_preempt_handler(int sig, siginfo_t *si, void *uc_void) {
+    (void)si;
+    if (!guest_cpu_interrupt(sig, uc_void, deliver_translated)) __atomic_add_fetch(&apcs_in_host, 1, __ATOMIC_RELAXED);
+}
+#endif
 static void ensure_preempt_handler(void) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     if (!__atomic_load_n(&apcs_queued, __ATOMIC_RELAXED)) {
@@ -366,11 +388,13 @@ static int queue_signal(void *thread, int sig) {
     RuntimeThreadSignals *t = runtime_thread_signals(thread);
     if (!t) return E_SRCH;
     if (!valid_signal(sig)) return E_INVAL;
+    __atomic_store_n(&t->raised_ms, now_ms(), __ATOMIC_RELAXED);
     __atomic_add_fetch(&undelivered, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&t->pending[sig - 1], 1, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if (blocked(t, sig)) return 0;
     if (wake_thread(thread)) {
-        if (consume(t, sig)) __atomic_sub_fetch(&undelivered, 1, __ATOMIC_RELAXED);
+        consume(t, sig);
         return E_SRCH;
     }
     pump_notify();
@@ -463,6 +487,7 @@ static ABI int32_t sig_suspend(const Sigset *mask) {
     while (!__atomic_load_n(&t->suspend_interrupted, __ATOMIC_ACQUIRE)) runtime_thread_sleep_ns(1000000);
     __atomic_store_n(&t->in_sigsuspend, 0, __ATOMIC_RELEASE);
     write_mask(t, &old);
+    runtime_signal_deliver_pending();
     return fail(4); /* EINTR */
 }
 static ABI int32_t sig_wait(const Sigset *set, int32_t *sig) {
@@ -530,6 +555,13 @@ static const RuntimeExport exports[] = {
     {"sceKernelRaiseException", raise_exception},
 };
 /* Stall diagnostics. */
+void runtime_signal_interrupt(void *native) {
+#ifdef SIGNAL_NATIVE_GUEST
+    (void)native;
+#else
+    queue_posix_preempt(native);
+#endif
+}
 void runtime_signal_diag_dump(void) {
     printf("BootDiag: signals: undelivered %u; APCs queued %u, failed %u, in guest code %u, in runtime code %u; "
            "handlers entered %u, returned %u\n",

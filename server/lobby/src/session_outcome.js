@@ -3,13 +3,13 @@
 // reports get it too and the launcher sends no new field. A log that just stops is never called a crash.
 
 // Raise when a rule changes: stored outcomes of older rules are classified again when the service starts.
-export const SESSION_OUTCOME_RULES = 5;
+export const SESSION_OUTCOME_RULES = 6;
 
 export const SESSION_OUTCOMES = [
   'launcher_no_play', 'play_blocked', 'graphics_preflight_failed', 'settings_save_failed', 'launcher_close_hang',
   'runtime_handoff_failed', 'startup_hang', 'startup_crash', 'black_screen', 'device_lost',
   'gpu_driver_access_violation', 'memory_failure', 'crash',
-  'normal_exit', 'ended_unexpectedly', 'install_failed', 'unknown',
+  'normal_exit', 'ended_unexpectedly', 'install_failed', 'frozen', 'exit_incomplete', 'killed', 'unknown',
 ];
 
 const LABELS = {
@@ -29,6 +29,9 @@ const LABELS = {
   normal_exit: 'Normal exit',
   ended_unexpectedly: 'Ended without a closing record',
   install_failed: 'Game installation failed',
+  frozen: 'Game not responding (no new frames)',
+  exit_incomplete: 'Exit Game, shutdown not finished',
+  killed: 'Ended by the system or the player',
   unknown: 'Not enough information',
 };
 
@@ -110,6 +113,74 @@ function installDetail(install) {
   return parts.filter(Boolean).join('; ');
 }
 
+// Android session logs: "HH:MM:SS.mmm [source] text" (DiagnosticLog.java), one log per launcher start and one per game
+// run. The launcher closes a game's log with "[outcome]" lines (SessionOutcome.java).
+const ANDROID_LINE = /^\d{2}:\d{2}:\d{2}\.\d{3} \[([^\]]+)\] ([^]*)$/;
+const CRASH_SIGNAL = /^ended by SIG(?:ILL|TRAP|ABRT|BUS|FPE|SEGV)\b/;
+const ENDED_FROM_OUTSIDE = /^(?:ended by SIG(?:KILL|TERM)|ended by the system|ended: |closed by the user|stopped by the user)/;
+// A player can choose Exit Game in a short load; from this long without a frame on, the game had stopped.
+const FROZEN_EXIT_SECONDS = 10;
+
+const newAndroid = () => ({ game: false, launcher: false, gameLog: '', result: '', screen: '', exitGame: false, frames: -1, stall: null });
+
+const digitsAfter = (line, key) => /^[0-9.]*/.exec(valueOf(line, key, '\n'))[0];
+const countAfter = (line, key) => Number(digitsAfter(line, key) || -1);
+
+function readAndroid(a, source, line) {
+  if (source === 'session') {
+    if (line.startsWith('game session ')) a.game = true;
+    if (line.startsWith('launcher session ')) a.launcher = true;
+  }
+  if (source === 'outcome') {
+    if (line.startsWith('result: ')) a.result = line.slice(8);
+    if (a.result.startsWith('left with Exit Game')) a.exitGame = true;
+    if (line.startsWith('game screen result: ')) a.screen = line.slice(20);
+  }
+  if (line.startsWith('game session log: ')) a.gameLog = line.slice(18);
+  if (line.startsWith('game boot: Exit Game chosen') || line === 'outcome: Exit Game') a.exitGame = true;
+  if (line.startsWith('Frame stall: no guest flip for ')) {
+    a.stall = { seconds: digitsAfter(line, 'no guest flip for '), flips: countAfter(line, 'after flip ') };
+  } else if (line.startsWith('Frame stall unresolved ')) {
+    a.stall = { seconds: digitsAfter(line, 'after '), flips: countAfter(line, 'flip prepared=') };
+  } else if (line.startsWith('Frame stall ended after ')) {
+    // 0.3.0 also wrote this when the game was only hidden or closed: the frame count tells them apart.
+    const flips = a.stall?.flips ?? a.frames;
+    const stopped = flips >= 0 && countAfter(line, 'flip prepared=') === flips;
+    a.stall = stopped ? { seconds: digitsAfter(line, 'ended after '), flips } : null;
+  } else if (line.startsWith('game boot heartbeat: video: ')) {
+    a.frames = countAfter(line, 'video: ');
+    if (a.stall && a.frames > a.stall.flips) a.stall = null;
+  }
+}
+
+// How the process of a game session ended, in words. A SIGKILL after the game screen gave its result is the app's own.
+function androidEnd(a) {
+  if (!a.result) return NO_RECORD;
+  const own = a.screen && !a.screen.startsWith('unknown (');
+  if (!own || !a.result.startsWith('ended by SIGKILL')) return a.result;
+  return a.exitGame ? 'left with Exit Game; the shutdown did not finish, so the app ended its own process'
+    : 'the game stopped; the app ended its own process';
+}
+
+const androidCrash = (a) => a.result.startsWith('native crash') || a.result.startsWith('Java crash') || CRASH_SIGNAL.test(a.result);
+
+// A game session that neither crashed nor lost its device.
+function androidOutcome(a, { firstPresent, normalExit }, where, out) {
+  const ended = androidEnd(a);
+  const detail = joined(joined(where, a.stall ? `no new frame for ${a.stall.seconds} s` : ''), ended);
+  const clean = normalExit || a.result.startsWith('ended normally');
+  if (a.result.startsWith('ended by the system for low memory')) return out('memory_failure', detail);
+  if (a.result.includes('not responding') ||
+      (a.stall && ((!a.exitGame && !clean) || Number(a.stall.seconds) >= FROZEN_EXIT_SECONDS))) {
+    return out('frozen', detail);
+  }
+  if (a.result.startsWith('failed to start')) return out('startup_crash', detail);
+  if (clean) return out('normal_exit', detail);
+  if (a.exitGame) return out('exit_incomplete', detail);
+  if (!firstPresent) return out('startup_hang', detail);
+  return out(ENDED_FROM_OUTSIDE.test(ended) ? 'killed' : 'ended_unexpectedly', detail);
+}
+
 export function analyzeSessionOutcome(log) {
   const s = {
     launcherShown: false, play: false, playStarting: false, launcherClosed: false, handoff: false, gameChild: false,
@@ -130,9 +201,16 @@ export function analyzeSessionOutcome(log) {
   let closedLoading = false;
   const recent = [];
   let install = newInstall();
+  const android = newAndroid();
 
   for (let line of String(log ?? '').split('\n')) {
     if (line.endsWith('\r')) line = line.slice(0, -1);
+    const stamped = ANDROID_LINE.exec(line);
+    if (stamped) {
+      line = stamped[2];
+      readAndroid(android, stamped[1], line);
+      if (stamped[1] === 'outcome') continue;
+    }
     if (!line) continue;
     install = readInstall(install, line);
     if (line.startsWith('Stage: ')) lastStage = stageOf(line);
@@ -151,7 +229,7 @@ export function analyzeSessionOutcome(log) {
       if (plus >= 0) blocked = blocked.slice(0, plus);
     }
     if (line.startsWith('Stage: play: settings save failed')) blocked = 'settings save failed';
-    if (line.startsWith('Launcher: closed')) s.launcherClosed = true;
+    if (line.startsWith('Launcher: closed') || (android.launcher && line.startsWith('END launcher'))) s.launcherClosed = true;
     if (line.includes('quit requested by the system') || line === 'Launcher: window close requested') {
       s.quitRequested = true;
       if (s.handoff) gameQuit = true;
@@ -180,13 +258,14 @@ export function analyzeSessionOutcome(log) {
       const at = rest.indexOf(' still running');
       watchdogStage = at >= 0 ? rest.slice(0, at) : rest;
     }
-    const fatal = line.startsWith('CRASH:') || line.startsWith('STOP: ');
+    const crashed = line.startsWith('CRASH:') || (android.game && line.startsWith('FATAL signal '));
+    const fatal = crashed || line.startsWith('STOP: ');
     if (accessViolation && !driverModule) driverModule = graphicsFaultModule(line);
     accessViolation = line.startsWith('CRASH: access violation (0xc0000005)') ||
       (accessViolation && line.startsWith('  '));
     if (fatal) {
       if (recent.some(isMemoryLine) || isMemoryLine(line)) s.memoryNearEnd = true;
-      if (line.startsWith('CRASH:')) s.crash = true;
+      if (crashed) s.crash = true;
       else s.fatalStop = true;
     }
     if (!trace && line.startsWith('GPU trace: summary: ')) trace = line.slice(20);
@@ -198,6 +277,8 @@ export function analyzeSessionOutcome(log) {
   }
   if (!s.crash && !s.fatalStop && recent.some((line) => isMemoryLine(line) && line.includes('fatal'))) s.memoryNearEnd = true;
 
+  if (android.game && androidCrash(android)) s.crash = true;
+
   const closedRecord = s.normalExit || s.launcherClosed || s.quitRequested || s.endedBySignal;
   const where = lastStage ? `last stage: ${lastStage}` : '';
   const out = (key, detail) => ({ key, label: sessionOutcomeLabel(key), detail });
@@ -208,10 +289,12 @@ export function analyzeSessionOutcome(log) {
   if ((s.crash || s.fatalStop) && s.memoryNearEnd) return out('memory_failure', joined(where, traced));
   if (s.crash || s.fatalStop) {
     return out(s.firstPresent ? 'crash' : 'startup_crash',
-      joined(joined(where, s.fatalStop && !s.crash ? 'fatal stop' : 'crash report written'), traced));
+      joined(joined(where, s.fatalStop && !s.crash ? 'fatal stop' : android.result || 'crash report written'), traced));
   }
   if (s.blackScreen) return out('black_screen', where);
   if (s.memoryNearEnd) return out('memory_failure', where);
+  if (android.game) return androidOutcome(android, s, where, out);
+  if (android.gameLog) return out('unknown', `a launcher log; the game session has its own, ${android.gameLog}`);
 
   const game = s.handoff || s.gameChild || s.firstPresent;
   if (!game) {

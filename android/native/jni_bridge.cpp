@@ -709,6 +709,10 @@ JNIEXPORT jboolean JNICALL Java_io_github_sonsofspartapc_NativeBridge_nativeGame
     return dcp_game_exit_requested() ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL Java_io_github_sonsofspartapc_NativeBridge_nativeGameExitFrozen(JNIEnv*, jclass) {
+    return dcp_game_exit_frozen() ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jboolean JNICALL Java_io_github_sonsofspartapc_NativeBridge_nativeGameStopping(JNIEnv*, jclass) {
     return dcp_game_boot_stopping() ? JNI_TRUE : JNI_FALSE;
 }

@@ -29,6 +29,7 @@ void runtime_log_exit_request(const char *api, int status, uintptr_t caller) {
 void sos_thread_label_set(const char *name) { (void)name; }
 void runtime_thread_keys_cleanup(void) {}
 void runtime_signal_deliver_pending(void) {}
+void runtime_signal_interrupt(void *native) { (void)native; }
 int runtime_signal_deliverable(void) { return 0; }
 void runtime_module_tls_release(void) {}
 uintptr_t runtime_mutex_resolve(const char *name) { (void)name; return 0; }
@@ -44,6 +45,8 @@ static __thread unsigned char *private_stack, *stack_top;
 
 GuestCpuBackend guest_cpu_backend(void) { return GUEST_CPU_FEX; }
 void guest_set_gs_base(uint64_t base) { (void)base; }
+int guest_context_get(GuestContext *out) { (void)out; return 0; }
+void guest_cpu_watch_activity(GuestCpuActivity *slot) { (void)slot; }
 int guest_cpu_return_now(uint64_t retval) { (void)retval; return 0; }
 int guest_cpu_take_fault_context(GuestFault *out, GuestContext *ctx) { (void)out; (void)ctx; return 0; }
 static __thread int thread_exits;

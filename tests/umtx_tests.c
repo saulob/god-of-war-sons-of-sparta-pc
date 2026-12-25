@@ -31,6 +31,7 @@ int runtime_thread_wait_enter(void (*wake)(void *, void *), void *first, void *s
     return 0;
 }
 void runtime_thread_wait_end(void) {}
+void runtime_thread_note_wait(const char *point, uintptr_t object) { (void)point; (void)object; }
 void runtime_thread_wake_condition(void *first, void *second) { (void)first; (void)second; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
     for (size_t i = 0; i < count; ++i) if (!strcmp(table[i].name, name)) return (uintptr_t)table[i].function;

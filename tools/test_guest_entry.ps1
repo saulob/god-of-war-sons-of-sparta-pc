@@ -110,7 +110,7 @@ try {
     $layoutBody = [regex]::Match($thread, '(?s)typedef void \*\(ABI \*GuestEntry\)\(void \*\);.*?\} GuestThread;\r?\n(?:_Static_assert\([^\n]*\r?\n)+').Value
     if (-not $layoutBody -or ([regex]::Matches($layoutBody, '_Static_assert\(')).Count -lt 7) { throw 'the GuestThread layout and its asserts are not in the expected form' }
     $layoutHead = "#include <stddef.h>`n#include <stdint.h>`n#include <pthread.h>`n#include <setjmp.h>`n#define ABI`n" +
-        "typedef struct { unsigned char opaque[512]; } RuntimeThreadSignals;`ntypedef unsigned long long sos_jmp_buf[32];`n"
+        "typedef struct { unsigned char opaque[512]; } RuntimeThreadSignals;`ntypedef struct { unsigned char opaque[48]; } GuestCpuActivity;`ntypedef unsigned long long sos_jmp_buf[32];`n"
     $layout = Join-Path $temp 'guest_thread_layout.c'
     $layoutMutated = Join-Path $temp 'guest_thread_layout_mutated.c'
     $hostField = 'int detached, finished, joined, host_owned, dtors_ran;'

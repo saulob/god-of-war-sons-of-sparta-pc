@@ -173,31 +173,55 @@ function Test-CrashExitCode([int]$Code) {
     return ($Code -lt 0 -or $Code -eq 3 -or ($Code -ge 132 -and $Code -le 139))
 }
 
+# True when a failure the program reported has the text the mutation should cause.
+function Test-MutationReason([string]$Text, [string]$Expect) {
+    return [bool]@($Text -split "`r?`n" | Where-Object { $_ -match '^\s*(\[fail\s*\]|FAIL\b|not ok\b)' -and $_.Contains($Expect) }).Count
+}
+
 # A crash is no verdict: it counts only when the program had already reported a failed check.
 function Test-CrashOnly([int]$Code, [string]$Text) {
     return ((Test-CrashExitCode $Code) -and $Text -notmatch '(?m)^\s*(\[fail\]|FAIL\b)')
 }
 
-# One mutation: build the test against the mutated workspace, run it, and require it to fail. Returns $true when the
-# mutation was detected. A mutated build that does not compile, a run that hangs and a crash are not detections.
-function Test-MutationDetected([string]$Name, [scriptblock]$Build, [string]$Exe, [int]$Seconds = 60) {
+# Why a mutation does not count as detected, with the failure it should cause and what the program reported; the last failure
+# comes first, where a run that waits in vain gives its verdict.
+function Write-MutationFailure([string]$Name, [string]$Problem, [string]$File = '', [string]$Expect = '', [string]$Text = '') {
+    Write-Host "  [fail] mutation '$Name' $Problem"
+    if ($File) { Write-Host "    file: $File" }
+    if ($Expect) { Write-Host "    expected: $Expect" }
+    $lines = @($Text -split "`r?`n" | Where-Object { $_.Trim() })
+    $seen = @($lines | Where-Object { $_ -match '^\s*(\[fail\s*\]|FAIL\b|not ok\b)' })
+    if (-not $seen.Count) { $seen = @($lines | Select-Object -Last 3) }
+    if (-not $seen.Count) { return }
+    Write-Host "    observed: $($seen[-1].Trim())"
+    $seen | Select-Object -First ([Math]::Min(6, $seen.Count - 1)) | ForEach-Object { Write-Host "    also observed: $($_.Trim())" }
+}
+
+# One mutation: build the test against the mutated workspace, run it, and require it to fail, with -Expect in one of the failures
+# it reports. Returns $true when the mutation was detected. A mutated build that does not compile, a run that hangs and a crash
+# are not detections.
+function Test-MutationDetected([string]$Name, [scriptblock]$Build, [string]$Exe, [int]$Seconds = 60, [string]$File = '', [string]$Expect = '') {
     if (Test-Path -LiteralPath $Exe) { Remove-Item -LiteralPath $Exe -Force }
     & $Build
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Exe)) {
-        Write-Host "  [fail] mutation '$Name' did not compile"
+        Write-MutationFailure $Name 'did not compile' $File $Expect
         return $false
     }
     $run = Invoke-TimedProgram $Exe $Seconds -ReturnTimeout
     if ($run.TimedOut) {
-        Write-Host "  [fail] mutation '$Name' timed out after $Seconds s"
+        Write-MutationFailure $Name "timed out after $Seconds s" $File $Expect
         return $false
     }
     if ($run.Code -eq 0) {
-        Write-Host "  [fail] mutation '$Name' was not detected"
+        Write-MutationFailure $Name 'was not detected' $File $Expect
         return $false
     }
     if (Test-CrashOnly $run.Code $run.Text) {
-        Write-Host "  [fail] mutation '$Name' crashed (exit $($run.Code))"
+        Write-MutationFailure $Name "crashed (exit $($run.Code))" $File $Expect $run.Text
+        return $false
+    }
+    if ($Expect -and -not (Test-MutationReason $run.Text $Expect)) {
+        Write-MutationFailure $Name "failed for another reason (exit $($run.Code))" $File $Expect $run.Text
         return $false
     }
     Write-Host "  mutation detected: $Name"

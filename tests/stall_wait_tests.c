@@ -21,6 +21,7 @@ FILE *sos_stderr_stream(void) { return stdout; }
 void sos_thread_label_set(const char *name) { (void)name; }
 void runtime_thread_keys_cleanup(void) {}
 void runtime_signal_deliver_pending(void) {}
+void runtime_signal_interrupt(void *native) { (void)native; }
 int runtime_signal_deliverable(void) { return 0; }
 void runtime_module_tls_release(void) {}
 void compat_sleep_ns(uint64_t ns) { Sleep((DWORD)(ns / 1000000)); }
@@ -110,6 +111,16 @@ int main(void) {
                        words[index * WORDS + (marker - row->stack_address) / sizeof(uintptr_t)] == MARKER;
     check("the stack words above the wait are copied, including the waiting caller's frame", copied);
     check("the main thread, which is not waiting, is not listed", n == 1);
+
+    runtime_thread_note_wait_on("main wait", 9, "SuspendSemaphore", 11, 10);
+    n = runtime_thread_waiting(rows, 8, 0, words, WORDS);
+    check("a waiting main thread is listed before a thread that started later",
+          n == 2 && !strcmp(rows[0].name, "main") && rows[0].stack_words && !strcmp(rows[1].name, "host"));
+    check("the row has the object's name and counts",
+          n == 2 && !strcmp(rows[0].object_name, "SuspendSemaphore") && rows[0].need == 11 && rows[0].have == 10);
+    n = runtime_thread_waiting(rows, 1, 0, words, WORDS);
+    check("the main thread stays when there is room for one row", n == 1 && !strcmp(rows[0].name, "main"));
+    runtime_thread_note_wait(NULL, 0);
 
     n = runtime_thread_waiting(rows, 8, 600000, words, WORDS);
     check("a wait shorter than the minimum is not listed", n == 0);

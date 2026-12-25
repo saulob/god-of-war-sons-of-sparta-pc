@@ -43,6 +43,7 @@ static int32_t error(int e) {
     case EINVAL: code=22; break;
     case EAGAIN: code=35; break;
     case ETIMEDOUT: code=60; break;
+    case ECANCELED: code=85; break; /* Android: the boot was stopped */
     default: fprintf(stderr,"STOP: unmapped rwlock error %d\n",e); runtime_exit(21);
     }
     return (int32_t)(UINT32_C(0x80020000)|code);
@@ -79,14 +80,17 @@ static void prune_locked(Rwlock *r, Holder *h) {
 enum Operation { READ, WRITE, TRY_READ, TRY_WRITE, TIMED_READ, TIMED_WRITE };
 enum Wait { WAIT, TRY, UNTIL };
 static int native_acquire(Rwlock *r, int writer, enum Wait wait, const struct timespec *deadline) {
-    int e=0, timed_out=0;
+    int e=0, timed_out=0, noted=0;
     pthread_mutex_lock(&r->gate);
     if (writer) ++r->writers_waiting;
     for (;;) {
         const int busy=writer ? (r->writer || r->readers) : (r->writer || (r->writers_waiting && !read_locks_held));
         if (!busy) break;
         if (wait==TRY || timed_out) { e=wait==TRY ? EBUSY : ETIMEDOUT; break; }
+        if (!noted) { noted=1; runtime_thread_note_wait(writer ? "rwlock write lock" : "rwlock read lock",(uintptr_t)r); }
+        runtime_thread_wait_enter(runtime_thread_wake_condition,&r->changed,&r->gate);
         const int waited=dcp_cond_wait(&r->changed,&r->gate,wait==UNTIL ? deadline : NULL,CLOCK_REALTIME,DCP_CANCELLED);
+        runtime_thread_wait_end();
         if (waited==ECANCELED) { e=ECANCELED; break; }
         timed_out=waited==ETIMEDOUT;
     }
@@ -97,6 +101,7 @@ static int native_acquire(Rwlock *r, int writer, enum Wait wait, const struct ti
     }
     if (!e) { if (writer) r->writer=1; else ++r->readers; }
     pthread_mutex_unlock(&r->gate);
+    if (noted) runtime_thread_note_wait(NULL,0);
     return e;
 }
 static void native_release(Rwlock *r, int writer) {

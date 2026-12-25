@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import * as moduleLoader from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-const repo = fileURLToPath(new URL('../../../', import.meta.url));
+const repo = process.env.SOS_SOURCE_ROOT ?? fileURLToPath(new URL('../../../', import.meta.url));
 
 export function registerWorkerModules() {
   if (moduleLoader.registerHooks) moduleLoader.registerHooks({ load, resolve });
@@ -23,6 +23,7 @@ export function resolve(specifier, context, nextResolve) {
 export function load(url, context, nextLoad) {
   if (!url.startsWith('release-worker://')) return nextLoad(url, context);
   const { hostname, pathname } = new URL(url);
-  const source = execFileSync('git', ['show', `${hostname}:server/bug-report${pathname}`], { cwd: repo, encoding: 'utf8' });
+  const folder = hostname.startsWith('v0.1.') ? 'server/bug-report' : 'server/lobby';
+  const source = execFileSync('git', ['show', `${hostname}:${folder}${pathname}`], { cwd: repo, encoding: 'utf8' });
   return { shortCircuit: true, format: 'module', source };
 }

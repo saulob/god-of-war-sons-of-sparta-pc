@@ -84,7 +84,7 @@ static int32_t ensure_mutex(GuestMutex **mutex) {
 }
 /* A contended lock waits in bounded slices: a guest signal must reach a thread blocked on a mutex whose owner is waiting
  * for that signal's handler, as the IL2CPP collector does while holding its allocation lock. */
-static int lock_native(GuestMutex *mutex) {
+static int lock_native(GuestMutex *mutex, const struct timespec *deadline) {
     int e = pthread_mutex_trylock(&mutex->native);
     if (e != EBUSY) return e;
     runtime_thread_note_wait("mutex lock", (uintptr_t)mutex);
@@ -93,8 +93,10 @@ static int lock_native(GuestMutex *mutex) {
         clock_gettime(CLOCK_REALTIME, &end);
         end.tv_nsec += 5000000;
         if (end.tv_nsec >= 1000000000L) { ++end.tv_sec; end.tv_nsec -= 1000000000L; }
-        e = pthread_mutex_timedlock(&mutex->native, &end);
-        if (e != ETIMEDOUT) break;
+        const int last = deadline && (deadline->tv_sec < end.tv_sec ||
+                                      (deadline->tv_sec == end.tv_sec && deadline->tv_nsec <= end.tv_nsec));
+        e = pthread_mutex_timedlock(&mutex->native, last ? deadline : &end);
+        if (e != ETIMEDOUT || last) break;
         if (dcp_stopped(DCP_CANCELLED)) { e = ECANCELED; break; }
         runtime_signal_deliver_pending();
     }
@@ -104,7 +106,7 @@ static int lock_native(GuestMutex *mutex) {
 static ABI int32_t mutex_lock(GuestMutex **mutex) {
     int32_t e = ensure_mutex(mutex);
     if (e) return e;
-    e = orbis_error(lock_native(*mutex));
+    e = orbis_error(lock_native(*mutex, NULL));
     if (!e) ++locks;
     return e;
 }
@@ -160,21 +162,24 @@ static ABI int32_t mutex_timedlock(GuestMutex **mutex, uint32_t usec) {
     if (e) return e;
     struct timespec end;
     if (deadline_after(&end, usec)) return orbis_error(EINVAL);
-    e = timed_error(pthread_mutex_timedlock(&(*mutex)->native, &end));
+    e = timed_error(lock_native(*mutex, &end));
     if (!e) ++locks;
     return e;
 }
-/* Condition variables: opaque handles over host pthread_cond (CLOCK_REALTIME,
- * like FreeBSD's default), sharing the host mutex behind GuestMutex. */
-typedef struct { pthread_cond_t native; } GuestCond;
+/* Condition variables: opaque handles over host pthread_cond (CLOCK_REALTIME, like FreeBSD's default). A waiter sleeps on
+ * `gate` and takes the guest mutex back with lock_native: inside pthread_cond_wait it could not take a signal while the
+ * mutex's owner, already stopped by that signal, keeps it. */
+typedef struct { pthread_mutex_t gate; pthread_cond_t native; } GuestCond;
 static size_t conds, waits, wakeups;
 static ABI int32_t cond_init(GuestCond **out, void **attr, const char *name) {
     (void)attr; (void)name;
     if (!out) return orbis_error(EINVAL);
     GuestCond *c = malloc(sizeof(*c));
     if (!c) return orbis_error(ENOMEM);
-    int e = pthread_cond_init(&c->native, NULL);
+    int e = pthread_mutex_init(&c->gate, NULL);
     if (e) { free(c); return orbis_error(e); }
+    e = pthread_cond_init(&c->native, NULL);
+    if (e) { pthread_mutex_destroy(&c->gate); free(c); return orbis_error(e); }
     *out = c; ++conds; return 0;
 }
 static int32_t ensure_cond(GuestCond **cond) {
@@ -205,22 +210,35 @@ static ABI int32_t cond_destroy(GuestCond **cond) {
     pthread_mutex_unlock(&retired_lock);
     if (oldest) {
         pthread_cond_destroy(&oldest->native);
+        pthread_mutex_destroy(&oldest->gate);
         free(oldest);
     }
     return 0;
 }
 static int cond_block(GuestCond *c, GuestMutex *m, const struct timespec *end) {
-    if (runtime_thread_wait_begin("condition wait", runtime_thread_wake_condition, &c->native, &m->native)) return 0;
+    if (runtime_thread_test_cancel("condition wait")) return 0;
+    pthread_mutex_lock(&c->gate); /* before the guest mutex is free, so no signal is lost */
+    int e = pthread_mutex_unlock(&m->native);
+    if (e) { pthread_mutex_unlock(&c->gate); return e; }
     runtime_thread_note_wait("condition wait", (uintptr_t)c);
-    int e = dcp_cond_wait(&c->native, &m->native, end, CLOCK_REALTIME, DCP_CANCELLED);
+    if (!runtime_thread_wait_enter(runtime_thread_wake_condition, &c->native, &c->gate))
+        e = dcp_cond_wait(&c->native, &c->gate, end, CLOCK_REALTIME, DCP_CANCELLED);
     runtime_thread_note_wait(NULL, 0);
     runtime_thread_wait_end();
+    pthread_mutex_unlock(&c->gate);
+    const int locked = lock_native(m, NULL);
     runtime_thread_test_cancel("condition wait");
     if (dcp_stopped(DCP_CANCELLED)) {
         /* The guest never resumes to unlock it, and every other waiter needs it to leave. */
-        pthread_mutex_unlock(&m->native);
+        if (!locked) pthread_mutex_unlock(&m->native);
         return ECANCELED;
     }
+    return locked ? locked : e;
+}
+static int cond_wake(GuestCond *c, int (*wake)(pthread_cond_t *)) {
+    pthread_mutex_lock(&c->gate);
+    const int e = wake(&c->native);
+    pthread_mutex_unlock(&c->gate);
     return e;
 }
 static ABI int32_t cond_wait(GuestCond **cond, GuestMutex **mutex) {
@@ -245,12 +263,12 @@ static ABI int32_t cond_timedwait(GuestCond **cond, GuestMutex **mutex, uint32_t
 static ABI int32_t cond_signal(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
-    ++wakeups; return orbis_error(pthread_cond_signal(&(*cond)->native));
+    ++wakeups; return orbis_error(cond_wake(*cond, pthread_cond_signal));
 }
 static ABI int32_t cond_broadcast(GuestCond **cond) {
     int32_t e = ensure_cond(cond);
     if (e) return e;
-    ++wakeups; return orbis_error(pthread_cond_broadcast(&(*cond)->native));
+    ++wakeups; return orbis_error(cond_wake(*cond, pthread_cond_broadcast));
 }
 /* PS4 struct timespec is {int64 sec, int64 nsec}, identical to Linux x86-64. */
 typedef struct { int64_t sec, nsec; } GuestTimespec;

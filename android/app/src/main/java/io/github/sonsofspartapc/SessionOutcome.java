@@ -12,7 +12,7 @@ import java.util.Locale;
 /**
  * How a game session ended, as "[outcome]" lines at the end of its session log: what the system recorded about the
  * process (ApplicationExitInfo, read by the caller) and, for a native crash, the crashing thread from the system's
- * tombstone. The Bug Report reads these lines (launcher/incident_report.cpp). Plain Java, testable on a desktop JDK.
+ * tombstone. The Bug Report reads these lines (launcher/session_outcome.h). Plain Java, testable on a desktop JDK.
  */
 final class SessionOutcome {
     static final String SOURCE = "outcome";
@@ -53,6 +53,29 @@ final class SessionOutcome {
         byte[] trace;
     }
 
+    /** How the game screen closed. Its own process then ends itself with SIGKILL, which the system records like any other. */
+    enum Screen {
+        /** The process ended before the screen gave a result. */
+        LOST("ended without a result; the system recorded no reason"),
+        STOPPED("the game stopped before the player left"),
+        EXIT_UNFINISHED("left with Exit Game, but the shutdown did not finish"),
+        EXIT_FROZEN("left with Exit Game while the game was not responding"),
+        CLEAN("ended normally");
+
+        final String text;
+
+        Screen(String text) {
+            this.text = text;
+        }
+    }
+
+    static Screen screen(boolean answered, boolean clean, boolean exitGame, boolean frozen) {
+        if (!answered) return Screen.LOST;
+        if (clean) return Screen.CLEAN;
+        if (!exitGame) return Screen.STOPPED;
+        return frozen ? Screen.EXIT_FROZEN : Screen.EXIT_UNFINISHED;
+    }
+
     private SessionOutcome() {}
 
     /** Ended from outside (SIGKILL, a kill by the system or the player): alone it proves no crash and no lack of memory. */
@@ -87,9 +110,10 @@ final class SessionOutcome {
         }
     }
 
-    /** The one-line result; {@code leftNormally} when the game screen returned its own result. */
-    static String result(Exit exit, boolean leftNormally) {
-        if (exit == null) return leftNormally ? "ended normally" : "ended without a result; the system recorded no reason";
+    /** The one-line result. */
+    static String result(Exit exit, Screen screen) {
+        if (exit == null) return screen.text;
+        boolean lost = screen == Screen.LOST;
         switch (exit.reason) {
             case REASON_CRASH_NATIVE: return "native crash (" + signalName(exit.status) + ")";
             case REASON_CRASH: return "Java crash";
@@ -97,11 +121,12 @@ final class SessionOutcome {
             case REASON_LOW_MEMORY: return "ended by the system for low memory";
             case REASON_EXCESSIVE_RESOURCE_USAGE: return "ended by the system for excessive resource use";
             case REASON_INITIALIZATION_FAILURE: return "failed to start";
-            case REASON_SIGNALED: return leftNormally ? "ended normally" : "ended by " + signalName(exit.status);
+            case REASON_SIGNALED:
+                return lost || (exit.status != 9 && screen != Screen.CLEAN) ? "ended by " + signalName(exit.status) : screen.text;
             case REASON_USER_REQUESTED: return "closed by the user (force stop or recent apps)";
             case REASON_USER_STOPPED: return "stopped by the user";
-            case REASON_EXIT_SELF: return leftNormally ? "ended normally" : "the process exited (status " + exit.status + ")";
-            default: return leftNormally ? "ended normally" : "ended: " + reasonName(exit.reason);
+            case REASON_EXIT_SELF: return lost ? "the process exited (status " + exit.status + ")" : screen.text;
+            default: return lost ? "ended: " + reasonName(exit.reason) : screen.text;
         }
     }
 
@@ -130,14 +155,15 @@ final class SessionOutcome {
     }
 
     /** The block appended to the session log; {@code seconds} is the session's length, negative when unknown. */
-    static String format(String session, Exit exit, boolean leftNormally, String gameResult, long seconds) {
+    static String format(String session, Exit exit, Screen screen, String gameResult, long seconds) {
+        boolean leftNormally = screen == Screen.CLEAN;
         StringBuilder out = new StringBuilder();
         out.append("session: ").append(session);
         if (exit != null && exit.pid > 0) out.append(", pid ").append(exit.pid);
         if (seconds >= 0) out.append(", ").append(seconds).append(" s");
         out.append('\n');
         out.append("failed: ").append(failed(exit, leftNormally) ? "yes" : "no").append('\n');
-        out.append("result: ").append(result(exit, leftNormally)).append('\n');
+        out.append("result: ").append(result(exit, screen)).append('\n');
         if (gameResult != null && !gameResult.isEmpty()) out.append("game screen result: ").append(firstLine(gameResult)).append('\n');
         if (exit == null) {
             out.append("system exit record: not available\n");
@@ -146,6 +172,9 @@ final class SessionOutcome {
         out.append("system exit record: ").append(reasonName(exit.reason)).append(", status ").append(exit.status);
         if (exit.description != null && !exit.description.isEmpty()) out.append(", \"").append(firstLine(exit.description)).append('"');
         out.append('\n');
+        if (screen != Screen.LOST && exit.reason == REASON_SIGNALED && exit.status == 9) {
+            out.append("process end: the app ended its own process after the game screen closed\n");
+        }
         if (exit.pssKb > 0 || exit.rssKb > 0) {
             out.append(String.format(Locale.ROOT, "memory at exit: pss %d MiB, rss %d MiB%n", exit.pssKb / 1024, exit.rssKb / 1024));
         }

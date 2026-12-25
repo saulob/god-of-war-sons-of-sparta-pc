@@ -39,17 +39,18 @@ or sent, and nothing is sent without the player. The launcher sends:
 | `launcher_version` | The PC port version (`0.3.0`) |
 | `game_build`, `game_version`, `cusa` | The installed game build (`CUSA57767` 1.00 or 1.01) |
 | `operating_system` | Windows version or Linux distribution |
-| `log_file` | The selected `sons_of_sparta_NNN.log` |
+| `log_file` | The selected `sons_of_sparta_NNN.log`, or `sos_android_NNN.log` on Android (3 to 10 digits; the Worker refuses any other name) |
 | `log_clipped` | Whether only the end of a long log was sent |
 | `crash_detected`, `crash_kind`, `last_startup_stage`, `device_lost`, `device_lost_reason`, `device_fault_available`, `device_fault_summary`, `dump_available`, `dump_included` | Bounded crash and GPU diagnostics read from the log |
-| `log_text` | At most 64 KiB of the selected log, after privacy filtering; a clipped log begins with its session facts (build, device, GPU, driver, display, VSync, present modes) and the latest display lines (VSync, swapchain recreations, image and window size, window mode) |
+| `log_text` | At most 64 KiB of the selected log, after privacy filtering; a clipped log begins with its session facts (build, device, GPU, driver, display, VSync, present modes) and the latest display lines (VSync, swapchain recreations, image and window size, window mode); a freeze in it also adds the lines of the latest one (stall report, waiting threads, semaphores), at most 10 KiB |
 
 The **session outcome** is not a field: the launcher preview and the dashboard both derive it from `log_text`
 (`launcher/session_outcome.h`, `server/lobby/src/session_outcome.js`, the same cases in
 `tests/fixtures/session_outcome_cases.txt`). It tells apart a launcher left without PLAY, a refused PLAY, a failed
 graphics check or settings save, a hang while the launcher closes, a failed handoff, a startup hang or crash, a black
-screen, a device loss, a memory failure, a crash during play and a normal exit. A log that just stops is "ended
-without a closing record", never a crash. Old reports are classified the same way, and a launcher never sends a field
+screen, a device loss, a memory failure, a crash during play and a normal exit; for an Android game session also a
+frozen game, a shutdown that did not finish and a session closed by Android or the player. A log that just stops is
+"ended without a closing record", never a crash. Old reports are classified the same way, and a launcher never sends a field
 the deployed Worker does not know.
 
 A report is at most 500 description characters, 64 KiB of log and a 160 Ki-character WebSocket frame. The
@@ -81,7 +82,7 @@ session (same folder, matching name, written within two minutes, `MDMP` signatur
 dumps can contain process memory and are **not** scrubbed like the log. They are attached only when the
 **Attach crash report** box is ticked. For a session with a valid paired dump the box is offered ticked, as in
 Dragon's Crown Pro; clearing it sends the log alone, and a dump that cannot pass the pairing check is never
-offered.
+offered. Android writes no dump: such a report never expects one, and the Worker refuses a chunk for it.
 
 The dump is uploaded after the text in 64 KiB binary chunks with a four-byte `DI`, version 1, chunk header. Each
 chunk is appended where the service says its copy ends, so a drop or a launcher restart resumes instead of

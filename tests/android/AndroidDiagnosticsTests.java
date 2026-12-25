@@ -104,6 +104,7 @@ public final class AndroidDiagnosticsTests {
         sizeCap(new File(scratch, "size"));
         sessionHeaders(new File(scratch, "headers"));
         sessionOutcomes();
+        sessionScreens();
         detailedLogging(new File(scratch, "detailed"));
         deviceReport();
         tombstones();
@@ -969,7 +970,8 @@ public final class AndroidDiagnosticsTests {
         check(DiagnosticLog.pid(gameHead) == 5014, "game pid read from the native library line");
         check(DiagnosticLog.pid(launcherHead) == 0, "no pid before the native library line");
         check(!DiagnosticLog.hasOutcome(DiagnosticLog.tail(game)), "no outcome yet");
-        DiagnosticLog.append(game, SessionOutcome.SOURCE, SessionOutcome.format(game.getName(), null, true, "", 12));
+        DiagnosticLog.append(game, SessionOutcome.SOURCE, SessionOutcome.format(game.getName(), null,
+                SessionOutcome.Screen.CLEAN, "", 12));
         String tail = DiagnosticLog.tail(game);
         check(DiagnosticLog.hasOutcome(tail), "outcome recorded");
         check(tail.contains("[outcome] failed: no") && tail.contains("[outcome] result: ended normally"), "outcome lines: " + tail);
@@ -1018,7 +1020,8 @@ public final class AndroidDiagnosticsTests {
 
     private static void sessionOutcomes() {
         check(SessionOutcome.failed(exit(SessionOutcome.REASON_CRASH_NATIVE, 4), false), "native crash failed");
-        check(SessionOutcome.result(exit(SessionOutcome.REASON_CRASH_NATIVE, 4), false).equals("native crash (SIGILL)"),
+        check(SessionOutcome.result(exit(SessionOutcome.REASON_CRASH_NATIVE, 4), SessionOutcome.Screen.LOST)
+                .equals("native crash (SIGILL)"),
                 "native crash names its signal");
         check(SessionOutcome.failed(exit(SessionOutcome.REASON_ANR, 0), false), "ANR failed");
         check(SessionOutcome.failed(exit(SessionOutcome.REASON_LOW_MEMORY, 0), false), "low memory failed");
@@ -1032,7 +1035,7 @@ public final class AndroidDiagnosticsTests {
         crashed.pssKb = 2_698 * 1024;
         crashed.rssKb = 2_803 * 1024;
         crashed.description = "crash\nsecond line";
-        String text = SessionOutcome.format("sos_android_012.log", crashed, false, "", 95);
+        String text = SessionOutcome.format("sos_android_012.log", crashed, SessionOutcome.Screen.LOST, "", 95);
         check(text.startsWith("session: sos_android_012.log, pid 5014, 95 s\nfailed: yes\n"), "outcome header: " + text);
         check(text.contains("memory at exit: pss 2698 MiB, rss 2803 MiB"), "memory at exit");
         check(text.contains("\"crash\"") && !text.contains("second line"), "description cut to one line");
@@ -1041,9 +1044,43 @@ public final class AndroidDiagnosticsTests {
         StringBuilder trace = new StringBuilder();
         for (int i = 0; i < 1000; ++i) trace.append("line ").append(i).append('\n');
         anr.trace = trace.toString().getBytes(StandardCharsets.UTF_8);
-        String anrText = SessionOutcome.format("s", anr, false, "", -1);
+        String anrText = SessionOutcome.format("s", anr, SessionOutcome.Screen.LOST, "", -1);
         check(anrText.contains("ANR trace (first " + SessionOutcome.MOST_TRACE_BYTES), "ANR trace bounded");
         check(anrText.length() < 2 * SessionOutcome.MOST_TRACE_BYTES, "ANR block stays small");
+    }
+
+    private static void sessionScreens() {
+        check(SessionOutcome.screen(false, false, false, false) == SessionOutcome.Screen.LOST
+                && SessionOutcome.screen(false, false, true, true) == SessionOutcome.Screen.LOST, "no answer: the process was lost");
+        check(SessionOutcome.screen(true, true, true, false) == SessionOutcome.Screen.CLEAN, "Exit Game that finished");
+        check(SessionOutcome.screen(true, false, false, false) == SessionOutcome.Screen.STOPPED, "the game stopped by itself");
+        check(SessionOutcome.screen(true, false, true, false) == SessionOutcome.Screen.EXIT_UNFINISHED, "Exit Game cut short");
+        check(SessionOutcome.screen(true, false, true, true) == SessionOutcome.Screen.EXIT_FROZEN, "Exit Game out of a freeze");
+
+        SessionOutcome.Exit killed = exit(SessionOutcome.REASON_SIGNALED, 9);
+        String own = "process end: the app ended its own process after the game screen closed\n";
+        String frozen = SessionOutcome.format("sos_android_014.log", killed, SessionOutcome.Screen.EXIT_FROZEN, "", 304);
+        check(frozen.contains("failed: yes\nresult: left with Exit Game while the game was not responding\n")
+                && frozen.contains(own), "leaving a freeze is a failure with its own result: " + frozen);
+        check(!SessionOutcome.discardsLog(killed, false, false), "leaving a freeze keeps the log");
+        check(SessionOutcome.format("s", killed, SessionOutcome.Screen.EXIT_UNFINISHED, "", 1)
+                .contains("result: left with Exit Game, but the shutdown did not finish\n"), "an unfinished shutdown is named");
+        check(SessionOutcome.format("s", killed, SessionOutcome.Screen.STOPPED, "", 1)
+                .contains("failed: yes\nresult: the game stopped before the player left\n"), "a stopped game is not a kill");
+        String clean = SessionOutcome.format("s", killed, SessionOutcome.Screen.CLEAN, "", 1);
+        check(clean.contains("failed: no\nresult: ended normally\n") && clean.contains(own), "a normal exit: " + clean);
+        String outside = SessionOutcome.format("s", killed, SessionOutcome.Screen.LOST, "", 1);
+        check(outside.contains("failed: yes\nresult: ended by SIGKILL\n") && !outside.contains("process end:"),
+                "a kill from outside is still named: " + outside);
+        for (SessionOutcome.Screen screen : SessionOutcome.Screen.values()) {
+            check(SessionOutcome.result(exit(SessionOutcome.REASON_CRASH_NATIVE, 11), screen).equals("native crash (SIGSEGV)")
+                    && SessionOutcome.result(exit(SessionOutcome.REASON_CRASH, 0), screen).equals("Java crash")
+                    && SessionOutcome.result(exit(SessionOutcome.REASON_ANR, 0), screen).equals("not responding (ANR)")
+                    && SessionOutcome.result(exit(SessionOutcome.REASON_LOW_MEMORY, 0), screen)
+                            .equals("ended by the system for low memory"), "the system's record wins over the screen: " + screen);
+        }
+        check(SessionOutcome.result(exit(SessionOutcome.REASON_SIGNALED, 11), SessionOutcome.Screen.STOPPED).equals("ended by SIGSEGV"),
+                "a signal other than the app's own is named");
     }
 
     private static void varint(ByteArrayOutputStream out, long value) {
@@ -1134,7 +1171,8 @@ public final class AndroidDiagnosticsTests {
                 "a tombstone cut after the crashing thread keeps it: " + cut);
         SessionOutcome.Exit crash = exit(SessionOutcome.REASON_CRASH_NATIVE, 4);
         crash.trace = tomb.toByteArray();
-        check(SessionOutcome.format("s", crash, false, "", 3).contains("crash thread: guest 0"), "format includes the tombstone");
+        check(SessionOutcome.format("s", crash, SessionOutcome.Screen.LOST, "", 3).contains("crash thread: guest 0"),
+                "format includes the tombstone");
     }
 
     private static void appendAndExport(File dir) throws IOException {

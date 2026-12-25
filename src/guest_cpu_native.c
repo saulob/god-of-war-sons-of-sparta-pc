@@ -111,6 +111,8 @@ void guest_set_stack(void *stack_top) { (void)stack_top; }
 void guest_cpu_thread_exit(void) {}
 void guest_cpu_stats(GuestCpuStats *out) { memset(out, 0, sizeof(*out)); }
 void guest_cpu_watch_main_thread(void) {}
+void guest_cpu_watch_activity(GuestCpuActivity *slot) { (void)slot; }
+int guest_cpu_interrupt(int sig, void *context, void (*deliver)(void)) { (void)sig; (void)context; (void)deliver; return 0; }
 void guest_cpu_translate_ahead(const char *file, const char *build, uint64_t code, uint64_t size) {
     (void)file; (void)build; (void)code; (void)size;
 }

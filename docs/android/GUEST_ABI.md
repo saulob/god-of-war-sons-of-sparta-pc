@@ -95,14 +95,24 @@ thread. Three contexts must not be mixed:
 
 | Context | x86-64 hosts | ARM64 hosts |
 |---|---|---|
-| Host interrupt (`SIGRTMIN + 1`, Windows APC) | Its `RIP` is guest code when the thread was running the game | Its PC is in FEXCore's code buffers; guest registers live in the translator's state and are not touched mid-block |
-| What a guest handler receives | The interrupted host registers (`gregs`, Windows `CONTEXT`) | `guest_context_get`: the guest's state at the host call that delivers the signal |
-| What a handler's changes write back | The interrupted host registers | `guest_context_set` |
+| Host interrupt (`SIGRTMIN + 1`, Windows APC) | Its `RIP` is guest code when the thread was running the game | Its PC is in FEXCore's code buffers; the guest registers are exact only at the checks FEXCore emits at block entries and before backward jumps |
+| What a guest handler receives | The interrupted host registers (`gregs`, Windows `CONTEXT`) | `guest_context_get`: the guest's state at the host call or the check that delivers the signal |
+| What a handler's changes write back | The interrupted host registers | `guest_context_set` at a host call; nothing at a check, where every register is put back |
 
-On ARM64 the interrupt therefore never runs a handler: the thread takes its signals at the next delivery point (a
-blocking runtime wait, a mutex wait, a mask change, `sigsuspend`), and the pump interrupts it again until then. A
-guest thread that loops in translated code without calling the runtime gets its signal late. Host fault signals
-(SIGBUS from misaligned guest atomics) are handled first by `guest_cpu_signal` in `guest_cpu_fex.cpp`, as in Dragon.
+On ARM64 a thread takes its signals in one of these places, and the pump interrupts it again until it did:
+
+- a delivery point of the runtime: a blocking wait, a mutex wait, a mask change, `sigsuspend`, the waits for another
+  thread's static initializer or `scePthreadOnce` routine;
+- the end of every host function translated code called (`src\guest_host_return.h`), after the result is in the guest's
+  registers, because the collector's handler scans them;
+- translated code itself (`guest_cpu_interrupt`, `src\guest_interrupt.h`): the interrupt write-protects the thread's
+  check page, the next check faults on it, and the handler runs there with exact guest registers. This is what stops a
+  loop that calls nothing, such as a spin lock.
+
+A thread inside a host function is never stopped there; it takes the signal when the function returns or waits. The
+IL2CPP collector depends on all of this: it signals every registered thread and waits, without a timeout, for as many
+acknowledgements, so one thread that never reaches such a place leaves the whole game waiting. Host fault signals
+(SIGBUS from misaligned guest atomics) are handled by `guest_cpu_signal` in `guest_cpu_fex.cpp`, as in Dragon.
 
 ## Tests
 

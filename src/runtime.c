@@ -313,20 +313,25 @@ static ABI int guard_acquire(uint64_t *guard) {
     /* Dump libc uses the low byte for completion and the dword at +4 as lock.
        The lock word holds a per-thread owner tag so recursion is detectable. */
     if (!guard_owner) guard_owner = atomic_fetch_add(&next_guard_owner, 1);
+    int waiting = 0, acquired = 0;
     for (;;) {
         uint64_t expected = 0;
-        if (atomic_load_explicit(state, memory_order_acquire) & 1) return 0;
+        if (atomic_load_explicit(state, memory_order_acquire) & 1) break;
         if (atomic_compare_exchange_strong_explicit(state, &expected, (uint64_t)guard_owner << 32,
-                                                    memory_order_acq_rel, memory_order_acquire)) break;
-        if (expected & 1) return 0;
+                                                    memory_order_acq_rel, memory_order_acquire)) { acquired = 1; break; }
+        if (expected & 1) break;
         if ((uint32_t)(expected >> 32) == guard_owner) {
             fputs("STOP: recursive static initialization\n", stderr);
             runtime_exit(21);
         }
-        sched_yield(); /* another thread is running the initializer */
+        if (runtime_is_cancelled()) break;
+        if (!waiting) { waiting = 1; runtime_thread_note_wait("static initializer", (uintptr_t)guard); }
+        sched_yield();
+        runtime_signal_deliver_pending(); /* the thread that runs the initializer may be stopped by the same signal */
     }
-    atomic_fetch_add(&guards_acquired, 1);
-    return 1;
+    if (waiting) runtime_thread_note_wait(NULL, 0);
+    if (acquired) atomic_fetch_add(&guards_acquired, 1);
+    return acquired;
 }
 static ABI void guard_release(uint64_t *guard) {
     atomic_store_explicit((_Atomic uint64_t *)guard, 1, memory_order_release);

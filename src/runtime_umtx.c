@@ -77,16 +77,19 @@ static int wait_on(void *addr, uint32_t expect, const void *timeout, int absolut
         if (deadline.tv_nsec >= 1000000000L) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000L; }
         has_deadline = 1;
     }
+    int result = 0;
     pthread_mutex_lock(&q->lock);
+    if (load32(addr) == expect) runtime_thread_note_wait("umtx wait", (uintptr_t)addr);
     while (load32(addr) == expect) {
-        if (runtime_is_cancelled()) { pthread_mutex_unlock(&q->lock); return -ECANCELED; }
+        if (runtime_is_cancelled()) { result = -ECANCELED; break; }
         runtime_thread_wait_enter(runtime_thread_wake_condition, &q->cond, &q->lock);
         int rc = has_deadline ? pthread_cond_timedwait(&q->cond, &q->lock, &deadline) : pthread_cond_wait(&q->cond, &q->lock);
         runtime_thread_wait_end();
-        if (rc == ETIMEDOUT) { pthread_mutex_unlock(&q->lock); return -ETIMEDOUT; }
+        if (rc == ETIMEDOUT) { result = -ETIMEDOUT; break; }
     }
     pthread_mutex_unlock(&q->lock);
-    return 0;
+    runtime_thread_note_wait(NULL, 0);
+    return result;
 }
 
 static void wake_on(void *addr, int count) {
@@ -201,19 +204,19 @@ static SceSem *sce_sem_get(SceSem **slot) { return slot ? *slot : NULL; }
 static ABI int32_t sce_sem_wait(SceSem **slot) {
     SceSem *sem = sce_sem_get(slot);
     if (!sem) return SCE_ERR(22);
+    int result = 0;
     pthread_mutex_lock(&sem->lock);
+    if (sem->value == 0) runtime_thread_note_wait("POSIX semaphore wait", (uintptr_t)sem);
     while (sem->value == 0) {
         runtime_thread_wait_enter(runtime_thread_wake_condition, &sem->changed, &sem->lock);
         const int rc = dcp_cond_wait(&sem->changed, &sem->lock, NULL, CLOCK_REALTIME, DCP_CANCELLED);
         runtime_thread_wait_end();
-        if (rc == ECANCELED) {
-            pthread_mutex_unlock(&sem->lock);
-            return SCE_ERR(4);
-        }
+        if (rc == ECANCELED) { result = SCE_ERR(4); break; }
     }
-    --sem->value;
+    if (!result) --sem->value;
     pthread_mutex_unlock(&sem->lock);
-    return 0;
+    runtime_thread_note_wait(NULL, 0);
+    return result;
 }
 static ABI int32_t sce_sem_trywait(SceSem **slot) {
     SceSem *sem = sce_sem_get(slot);
@@ -235,19 +238,19 @@ static ABI int32_t sce_sem_timedwait(SceSem **slot, uint32_t usec) {
         ++deadline.tv_sec;
         deadline.tv_nsec -= 1000000000L;
     }
+    int result = 0;
     pthread_mutex_lock(&sem->lock);
+    if (sem->value == 0) runtime_thread_note_wait("POSIX semaphore wait", (uintptr_t)sem);
     while (sem->value == 0) {
         runtime_thread_wait_enter(runtime_thread_wake_condition, &sem->changed, &sem->lock);
         const int rc = dcp_cond_wait(&sem->changed, &sem->lock, &deadline, CLOCK_REALTIME, DCP_CANCELLED);
         runtime_thread_wait_end();
-        if (rc == ETIMEDOUT || rc == ECANCELED) {
-            pthread_mutex_unlock(&sem->lock);
-            return SCE_ERR(rc == ETIMEDOUT ? 60 : 4);
-        }
+        if (rc == ETIMEDOUT || rc == ECANCELED) { result = SCE_ERR(rc == ETIMEDOUT ? 60 : 4); break; }
     }
-    --sem->value;
+    if (!result) --sem->value;
     pthread_mutex_unlock(&sem->lock);
-    return 0;
+    runtime_thread_note_wait(NULL, 0);
+    return result;
 }
 static ABI int32_t sce_sem_post(SceSem **slot) {
     SceSem *sem = sce_sem_get(slot);

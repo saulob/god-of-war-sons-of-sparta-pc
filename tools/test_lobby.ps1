@@ -11,7 +11,7 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Write-GroupSkipped 
 
 $lobby = Join-Path $root 'server\lobby'
 $own = 'admin_nav', 'cross_version', 'invite_hold', 'legacy_worker', 'lobby', 'lobby_security', 'session_outcome'
-$others = @('tools\test_crash_report.ps1', 'tools\test_leaderboards.ps1' | ForEach-Object { [IO.File]::ReadAllText((Join-Path $root $_)) }) -join "`n"
+$others = @('tools\test_crash_report.ps1', 'tools\test_leaderboards.ps1', 'tools\test_android_bug_report.ps1' | ForEach-Object { [IO.File]::ReadAllText((Join-Path $root $_)) }) -join "`n"
 $orphans = @(Get-ChildItem -LiteralPath (Join-Path $lobby 'test') -Filter '*.test.js' | Where-Object {
         $own -notcontains $_.Name.Replace('.test.js', '') -and $others -notmatch ('[\\/]' + [regex]::Escape($_.Name)) } | ForEach-Object Name)
 if ($orphans.Count) { throw "no test group runs $($orphans -join ', ')" }

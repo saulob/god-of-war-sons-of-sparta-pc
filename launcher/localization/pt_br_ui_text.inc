@@ -343,6 +343,9 @@ Memory allocation failure	Falha de alocação de memória
 Crash during play	Falha durante o jogo
 Normal exit	Saída normal
 Ended without a closing record	Terminou sem registro de encerramento
+Game not responding (no new frames)	Jogo sem resposta (nenhum quadro novo)
+Exit Game, shutdown not finished	Sair do jogo, encerramento não concluído
+Ended by the system or the player	Encerrado pelo sistema ou pelo jogador
 Not enough information	Informação insuficiente
 PLAY did not start the game	JOGAR não iniciou o jogo
 Online play	Jogo online
@@ -350,6 +353,9 @@ Session ended:	Sessão encerrada:
 native crash (%s)	falha nativa (%s)
 Java crash	falha Java
 not responding (ANR)	sem resposta (ANR)
+the game stopped before the player left	o jogo parou antes de o jogador sair
+left with Exit Game, but the shutdown did not finish	saída por Sair do jogo, mas o encerramento não terminou
+left with Exit Game while the game was not responding	saída por Sair do jogo enquanto o jogo não respondia
 ended by the system for low memory	encerrado pelo sistema por falta de memória
 ended by the system for excessive resource use	encerrado pelo sistema por uso excessivo de recursos
 failed to start	falhou ao iniciar

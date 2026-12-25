@@ -300,6 +300,13 @@ try {
         $script:mutantRun = [pscustomobject]@{ Code = -1073741819; Text = $text; TimedOut = $false }
         Check (Test-MutationDetected 'fails then crashes' $build $mutant) 'a check that failed before the crash is the detection'
     }
+    $shown = New-Object 'System.Collections.Generic.List[string]'
+    function Write-Host($Object = '') { $shown.Add("$Object") }
+    $script:mutantRun = [pscustomobject]@{ Code = 1; Text = "  [ok]   the check`n  [fail] one`n  [fail] two"; TimedOut = $false }
+    Check (-not (Test-MutationDetected 'a name' $build $mutant -File 'src/a.c' -Expect 'the check')) 'a mutated run that fails for another reason is not a detection'
+    Check (($shown -join '|') -eq "  [fail] mutation 'a name' failed for another reason (exit 1)|    file: src/a.c|    expected: the check|    observed: [fail] two|    also observed: [fail] one") 'the report names the mutation, its file, the expected failure and the ones seen'
+    $script:mutantRun = [pscustomobject]@{ Code = 1; Text = '  [fail] the check'; TimedOut = $false }
+    Check (Test-MutationDetected 'a name' $build $mutant -File 'src/a.c' -Expect 'the check') 'the expected failure is the detection'
 } finally { if (Test-Path -LiteralPath $mutant) { Remove-Item -LiteralPath $mutant -Force } }
 
 if ($failures) { Write-Output "$failures of $checks test runner checks failed"; exit 1 }

@@ -95,6 +95,10 @@ void guest_cpu_invalidate_code(uint64_t address, uint64_t size);
 
 /* First look at a fault signal (siginfo_t *, ucontext_t *): 1 when the backend handled it. */
 int guest_cpu_signal(int sig, void *info, void *context);
+/* In the handler of a signal sent to this thread (its ucontext_t). Where translated guest code stands with exact registers,
+ * runs `deliver`, for which guest_context_get reports them, and returns 1. Otherwise 0; a thread in translated code then
+ * gets `sig` again at such a place. Always 0 on native execution: the interrupted context is already the guest's. */
+int guest_cpu_interrupt(int sig, void *context, void (*deliver)(void));
 
 enum { GUEST_RAX, GUEST_RCX, GUEST_RDX, GUEST_RBX, GUEST_RSP, GUEST_RBP, GUEST_RSI, GUEST_RDI,
        GUEST_R8, GUEST_R9, GUEST_R10, GUEST_R11, GUEST_R12, GUEST_R13, GUEST_R14, GUEST_R15 };
@@ -118,6 +122,22 @@ int guest_cpu_return_now(uint64_t retval);
 void guest_cpu_halt(void);
 int guest_cpu_halted(void);
 void guest_cpu_halt_reset(void);
+
+/* The guest address that called the running host function; `native` where guest code calls it natively. */
+static inline uintptr_t guest_caller(uintptr_t native) {
+    GuestContext guest;
+    return guest_context_get(&guest) ? (uintptr_t)*(const uint64_t *)(uintptr_t)guest.gpr[GUEST_RSP] : native;
+}
+
+/* DEBUG_SAULO: a thread's last host call, and where guest_cpu_interrupt last found it in guest code. Only its own thread
+ * writes it (translating backend only: `calls` stays 0 natively); others read it with relaxed atomics. */
+typedef struct {
+    uint64_t calls, caller, rsp, rip;
+    const char *name;
+    uint32_t inside;
+} GuestCpuActivity;
+/* `slot` must outlive the thread's guest calls. */
+void guest_cpu_watch_activity(GuestCpuActivity *slot);
 
 typedef struct {
     uint32_t trap;

@@ -101,9 +101,11 @@ final class NativeBridge {
     static native void nativeGameBackground(boolean background);
     /** True once the title menu's Exit Game ended the boot; the game screen then returns to the launcher. */
     static native boolean nativeGameExitRequested();
+    /** True when the game had stopped presenting frames before Exit Game was chosen. */
+    static native boolean nativeGameExitFrozen();
     /** True from the moment a running boot began to stop, whoever asked for it. */
     static native boolean nativeGameStopping();
-    /** True when the last game boot ended without a fault, an error or guest threads left running. */
+    /** True when the last game boot ended without a fault, an error, a freeze or guest threads left running. */
     static native boolean nativeGameBootClean();
     /** The port's menus (Options, cheats) or one of its dialogs hold the input. */
     static native boolean nativeGameMenuOpen();

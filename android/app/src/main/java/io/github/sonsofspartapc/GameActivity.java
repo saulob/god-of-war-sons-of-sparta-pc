@@ -69,6 +69,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     static final String EXTRA_CLEAN = "clean";
     /** The game's process, which ends shortly after its screen: the next game needs a new one. */
     static final String EXTRA_PID = "pid";
+    static final String EXTRA_EXIT_GAME = "exit_game";
+    static final String EXTRA_EXIT_FROZEN = "exit_frozen";
     private static final long WATCH_MS = 1_000;
     private static final long EXIT_DELAY_MS = 500;
     private static final long SAVE_EXIT_LIMIT_MS = 6_000;
@@ -868,7 +870,9 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private void leave() {
         setResult(RESULT_OK, new Intent().putExtra(EXTRA_RESULT, result == null ? "no result" : result)
-                .putExtra(EXTRA_CLEAN, clean).putExtra(EXTRA_PID, Process.myPid()));
+                .putExtra(EXTRA_CLEAN, clean).putExtra(EXTRA_PID, Process.myPid())
+                .putExtra(EXTRA_EXIT_GAME, ready && NativeBridge.nativeGameExitRequested())
+                .putExtra(EXTRA_EXIT_FROZEN, ready && NativeBridge.nativeGameExitFrozen()));
         finish();
     }
 

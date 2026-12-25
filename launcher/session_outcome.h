@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,7 +25,8 @@ inline const std::vector<std::string_view>& SessionOutcomeKeys() {
         "launcher_no_play",       "play_blocked",      "graphics_preflight_failed", "settings_save_failed",
         "launcher_close_hang",    "runtime_handoff_failed", "startup_hang",          "startup_crash",
         "black_screen",           "device_lost",       "gpu_driver_access_violation", "memory_failure", "crash",
-        "normal_exit",            "ended_unexpectedly", "install_failed",           "unknown",
+        "normal_exit",            "ended_unexpectedly", "install_failed",           "frozen",
+        "exit_incomplete",        "killed",            "unknown",
     };
     return keys;
 }
@@ -46,6 +48,9 @@ inline const char* SessionOutcomeLabel(std::string_view key) {
     if (key == "crash") return "Crash during play";
     if (key == "normal_exit") return "Normal exit";
     if (key == "ended_unexpectedly") return "Ended without a closing record";
+    if (key == "frozen") return "Game not responding (no new frames)";
+    if (key == "exit_incomplete") return "Exit Game, shutdown not finished";
+    if (key == "killed") return "Ended by the system or the player";
     return "Not enough information";
 }
 
@@ -150,6 +155,123 @@ inline bool IsMemoryLine(std::string_view line) {
 
 } // namespace session_outcome_detail
 
+// Android session logs: "HH:MM:SS.mmm [source] text" (DiagnosticLog.java), one log per launcher start and one per game
+// run. The launcher closes a game's log with "[outcome]" lines (SessionOutcome.java).
+struct AndroidLine {
+    std::string_view source, text;
+};
+
+// False for a line without the Android prefix.
+inline bool SplitAndroidLine(std::string_view line, AndroidLine& out) {
+    constexpr std::string_view kShape = "00:00:00.000 [";
+    if (line.size() <= kShape.size()) return false;
+    for (size_t i = 0; i < kShape.size(); ++i) {
+        if (kShape[i] == '0' ? line[i] < '0' || line[i] > '9' : line[i] != kShape[i]) return false;
+    }
+    const size_t end = line.find(']', kShape.size());
+    if (end == std::string_view::npos || end == kShape.size() || end + 1 >= line.size() || line[end + 1] != ' ') return false;
+    out = {line.substr(kShape.size(), end - kShape.size()), line.substr(end + 2)};
+    return true;
+}
+
+namespace session_outcome_detail {
+
+inline constexpr std::string_view kNoRecord =
+    "the log ends without a closing record (the process was killed, hung or ended without a report)";
+// A player can choose Exit Game in a short load; from this long without a frame on, the game had stopped.
+inline constexpr double kFrozenExitSeconds = 10;
+
+inline std::string Joined(std::string a, std::string_view b) {
+    if (!a.empty() && !b.empty()) a += "; ";
+    return a.append(b);
+}
+
+inline std::string DigitsAfter(std::string_view line, std::string_view key) {
+    const std::string value = ValueOf(line, key, "\n");
+    return value.substr(0, value.find_first_not_of("0123456789."));
+}
+
+inline long long CountAfter(std::string_view line, std::string_view key) {
+    const std::string digits = DigitsAfter(line, key);
+    return digits.empty() ? -1 : std::strtoll(digits.c_str(), nullptr, 10);
+}
+
+struct AndroidTrace {
+    bool game = false, launcher = false, exit_game = false, stalled = false;
+    std::string game_log, result, screen, stall_seconds;
+    long long stall_flips = -1, frames = -1;
+
+    void Read(std::string_view source, std::string_view line) {
+        if (source == "session") {
+            if (line.starts_with("game session ")) game = true;
+            if (line.starts_with("launcher session ")) launcher = true;
+        }
+        if (source == "outcome") {
+            if (line.starts_with("result: ")) result = std::string(line.substr(8));
+            if (result.starts_with("left with Exit Game")) exit_game = true;
+            if (line.starts_with("game screen result: ")) screen = std::string(line.substr(20));
+        }
+        if (line.starts_with("game session log: ")) game_log = std::string(line.substr(18));
+        if (line.starts_with("game boot: Exit Game chosen") || line == "outcome: Exit Game") exit_game = true;
+        if (line.starts_with("Frame stall: no guest flip for ")) {
+            stalled = true;
+            stall_seconds = DigitsAfter(line, "no guest flip for ");
+            stall_flips = CountAfter(line, "after flip ");
+        } else if (line.starts_with("Frame stall unresolved ")) {
+            stalled = true;
+            stall_seconds = DigitsAfter(line, "after ");
+            stall_flips = CountAfter(line, "flip prepared=");
+        } else if (line.starts_with("Frame stall ended after ")) {
+            // 0.3.0 also wrote this when the game was only hidden or closed: the frame count tells them apart.
+            if (!stalled) stall_flips = frames;
+            stalled = stall_flips >= 0 && CountAfter(line, "flip prepared=") == stall_flips;
+            stall_seconds = DigitsAfter(line, "ended after ");
+        } else if (line.starts_with("game boot heartbeat: video: ")) {
+            frames = CountAfter(line, "video: ");
+            if (frames > stall_flips) stalled = false;
+        }
+    }
+
+    bool Crashed() const {
+        if (result.starts_with("native crash") || result.starts_with("Java crash")) return true;
+        for (std::string_view signal : {"SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE", "SIGSEGV"}) {
+            if (result.starts_with("ended by " + std::string(signal))) return true;
+        }
+        return false;
+    }
+
+    // How the process of a game session ended, in words. A SIGKILL after the game screen gave its result is the app's own.
+    std::string Ended() const {
+        if (result.empty()) return std::string(kNoRecord);
+        const bool own = !screen.empty() && !screen.starts_with("unknown (");
+        if (!own || !result.starts_with("ended by SIGKILL")) return result;
+        return exit_game ? "left with Exit Game; the shutdown did not finish, so the app ended its own process"
+                         : "the game stopped; the app ended its own process";
+    }
+
+    // The outcome key of a game session that neither crashed nor lost its device.
+    std::string_view Key(bool first_present, bool normal_exit) const {
+        const bool clean = normal_exit || result.starts_with("ended normally");
+        if (result.starts_with("ended by the system for low memory")) return "memory_failure";
+        if (Has(result, "not responding") ||
+            (stalled && ((!exit_game && !clean) || std::strtod(stall_seconds.c_str(), nullptr) >= kFrozenExitSeconds))) {
+            return "frozen";
+        }
+        if (result.starts_with("failed to start")) return "startup_crash";
+        if (clean) return "normal_exit";
+        if (exit_game) return "exit_incomplete";
+        if (!first_present) return "startup_hang";
+        const std::string ended = Ended();
+        for (std::string_view outside : {"ended by SIGKILL", "ended by SIGTERM", "ended by the system", "ended: ",
+                                         "closed by the user", "stopped by the user"}) {
+            if (ended.starts_with(outside)) return "killed";
+        }
+        return "ended_unexpectedly";
+    }
+};
+
+} // namespace session_outcome_detail
+
 inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
     using namespace session_outcome_detail;
     bool launcher_shown = false, play = false, play_starting = false, launcher_closed = false, handoff = false;
@@ -166,12 +288,18 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
     std::string trace;  // the GPU trace summary of a device loss or GPU assertion, without its prefix
     std::vector<std::string> recent;  // the last lines before a crash, for the memory check
     InstallTrace install;
+    AndroidTrace android;
 
     for (size_t at = 0; at < log.size();) {
         const size_t end = std::min(log.find('\n', at), log.size());
         std::string_view line = log.substr(at, end - at);
         at = end + 1;
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (AndroidLine stamped; SplitAndroidLine(line, stamped)) {
+            line = stamped.text;
+            android.Read(stamped.source, line);
+            if (stamped.source == "outcome") continue;
+        }
         if (line.empty()) continue;
 
         install.Read(line);
@@ -192,7 +320,7 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
             if (plus != std::string::npos) blocked.resize(plus);
         }
         if (line.starts_with("Stage: play: settings save failed")) blocked = "settings save failed";
-        if (line.starts_with("Launcher: closed")) launcher_closed = true;
+        if (line.starts_with("Launcher: closed") || (android.launcher && line.starts_with("END launcher"))) launcher_closed = true;
         if (Has(line, "quit requested by the system") || line == "Launcher: window close requested") {
             quit_requested = true;
             if (handoff) game_quit = true;
@@ -222,14 +350,15 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
             watchdog_stage = std::string(rest.substr(0, rest.find(" still running")));
         }
         const bool fatal_line = line.starts_with("CRASH:") || line.starts_with("STOP: ");
+        const bool android_signal = android.game && line.starts_with("FATAL signal ");
         if (access_violation && driver_module.empty()) driver_module = GraphicsFaultModule(line);
         access_violation = line.starts_with("CRASH: access violation (0xc0000005)") ||
                            (access_violation && line.starts_with("  "));
-        if (fatal_line) {
+        if (fatal_line || android_signal) {
             for (const std::string& before : recent) memory_near_end |= IsMemoryLine(before);
             memory_near_end |= IsMemoryLine(line);
-            if (line.starts_with("CRASH:")) crash = true;
-            else fatal_stop = true;
+            if (line.starts_with("STOP: ")) fatal_stop = true;
+            else crash = true;
         }
         if (trace.empty() && line.starts_with("GPU trace: summary: ")) trace = std::string(line.substr(20));
         // The GPU trace (up to 1000 lines) is printed between the failure and its stop line: it is not evidence of its
@@ -242,18 +371,15 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
         for (const std::string& line : recent) memory_near_end |= IsMemoryLine(line) && Has(line, "fatal");
     }
 
+    if (android.game && android.Crashed()) crash = true;
+
     const bool closed_record = normal_exit || launcher_closed || quit_requested || ended_by_signal;
     std::string where = last_stage.empty() ? std::string() : "last stage: " + last_stage;
     const auto with = [&](std::string_view key, std::string detail) {
         return SessionOutcome{std::string(key), SessionOutcomeLabel(key), std::move(detail)};
     };
-    const std::string no_record = "the log ends without a closing record (the process was killed, hung or ended "
-                                  "without a report)";
-    const auto joined = [](std::string a, const std::string& b) {
-        if (a.empty()) return b;
-        if (b.empty()) return a;
-        return a + "; " + b;
-    };
+    const std::string no_record(kNoRecord);
+    const auto joined = [](std::string a, const std::string& b) { return Joined(std::move(a), b); };
 
     const std::string traced = trace.empty() ? std::string() : "GPU trace: " + trace;
     if (device_lost) return with("device_lost", joined(where, traced));
@@ -264,10 +390,20 @@ inline SessionOutcome AnalyzeSessionOutcome(std::string_view log) {
     if (crash || fatal_stop) {
         const bool starting = !first_present;
         return with(starting ? "startup_crash" : "crash",
-                    joined(joined(where, fatal_stop && !crash ? "fatal stop" : "crash report written"), traced));
+                    joined(joined(where, fatal_stop && !crash     ? "fatal stop"
+                                         : android.result.empty() ? "crash report written"
+                                                                  : android.result),
+                           traced));
     }
     if (black_screen) return with("black_screen", where);
     if (memory_near_end) return with("memory_failure", where);
+    if (android.game) {
+        const std::string stopped = android.stalled ? "no new frame for " + android.stall_seconds + " s" : std::string();
+        return with(android.Key(first_present, normal_exit), joined(joined(where, stopped), android.Ended()));
+    }
+    if (!android.game_log.empty()) {
+        return with("unknown", "a launcher log; the game session has its own, " + android.game_log);
+    }
 
     const bool game = handoff || game_child || first_present;
     if (!game) {

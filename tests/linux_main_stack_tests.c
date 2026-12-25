@@ -45,6 +45,7 @@ void runtime_log_exit_request(const char *api, int status, uintptr_t caller) {
 void sos_thread_label_set(const char *name) { (void)name; }
 void runtime_thread_keys_cleanup(void) {}
 void runtime_signal_deliver_pending(void) {}
+void runtime_signal_interrupt(void *native) { (void)native; }
 int runtime_signal_deliverable(void) { return 0; }
 void runtime_module_tls_release(void) {}
 uintptr_t runtime_mutex_resolve(const char *name) { (void)name; return 0; }

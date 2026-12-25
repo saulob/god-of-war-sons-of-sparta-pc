@@ -11,6 +11,7 @@
 #include "dcp_device_state.h"
 #include "guest_cpu.h"
 #include "runtime_performance.h"
+#include "runtime_stall.h"
 #include "runtime.h"
 #include "runtime_online.h"
 #include "startup_overlay.h"
@@ -76,7 +77,7 @@ static BootState g_boot = {.lock = PTHREAD_MUTEX_INITIALIZER};
 static volatile int g_cancel_flag;
 static volatile int g_gpu_active;
 static _Atomic uint64_t g_last_pss_kib;
-static int g_cancel_pending, g_exit_game;
+static int g_cancel_pending, g_exit_game, g_exit_frozen;
 static sigjmp_buf g_boot_jump;
 static int g_loader_ran; /* the loader maps the guest image at fixed addresses once per process */
 static volatile int g_boot_jump_armed;
@@ -349,12 +350,17 @@ int dcp_game_background_blocked(void) { return runtime_online_active() || runtim
 
 int dcp_game_boot_request_exit(void) {
     if (__atomic_exchange_n(&g_exit_game, 1, __ATOMIC_ACQ_REL)) return 0;
+    const int frozen = runtime_stall_frozen();
+    __atomic_store_n(&g_exit_frozen, frozen, __ATOMIC_RELEASE);
     dcp_log("game boot: Exit Game chosen; stopping after any save in progress");
+    if (frozen) dcp_log("game boot: the game was not responding when Exit Game was chosen");
     dcp_game_boot_cancel();
     return 1;
 }
 
 int dcp_game_exit_requested(void) { return __atomic_load_n(&g_exit_game, __ATOMIC_ACQUIRE); }
+
+int dcp_game_exit_frozen(void) { return __atomic_load_n(&g_exit_frozen, __ATOMIC_ACQUIRE); }
 
 int dcp_game_boot_stopping(void) {
     pthread_mutex_lock(&g_boot.lock);
@@ -495,6 +501,7 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     guest_cpu_halt_reset();
     g_cancel_flag = 0;
     __atomic_store_n(&g_exit_game, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_exit_frozen, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&g_boot.lock);
     g_boot.active = 1;
     g_boot.guest_started = 0;
@@ -562,6 +569,7 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     heartbeat_stop(&hb);
     guest_cpu_keep_translated(1);
     const size_t stuck = drain_guest_threads();
+    if (stuck) runtime_thread_diag_dump(); /* names them */
     char hints[DCP_ADPF_DESCRIBE_SIZE];
     dcp_adpf_describe(hints, sizeof(hints));
     dcp_adpf_shutdown();
@@ -578,7 +586,7 @@ int dcp_game_boot(const char *game_dir, char *report, size_t report_size) {
     g_boot.active = 0;
     pthread_mutex_unlock(&g_boot.lock);
     runtime_memory_set_code_invalidate(NULL);
-    const int clean = !stuck && (g_boot.stop_kind == STOP_GUEST_EXIT ? g_boot.stop_code == 0
+    const int clean = !stuck && !dcp_game_exit_frozen() && (g_boot.stop_kind == STOP_GUEST_EXIT ? g_boot.stop_code == 0
                                  : g_boot.stop_kind == STOP_CANCELLED && dcp_game_exit_requested());
     return clean ? 0 : -1;
 }

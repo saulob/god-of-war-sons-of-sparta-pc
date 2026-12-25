@@ -290,7 +290,7 @@ Test-Case ($tuning.Contains('constexpr std::uint32_t kAvioBufferSize = 64 * 1024
     $demux -match '(?s)if \(!ConvertVideoFrame\(\*up_frame, buffer\.value\(\)\)\)' -and $demux -notmatch 'av_frame_get_buffer') 'AvPlayer on Android: 64 KiB AVIO buffer freed with its context, decoder threads set before the codec opens, the demuxer waits on packet consumption instead of polling, frames convert straight into the guest buffer'
 
 
-# Lines of a source file that are only compiled for x86-64 hosts (inside #if/#elif defined(__x86_64__), not its #else).
+# Lines of a source file that are compiled for other hosts too (not inside #if/#elif defined(__x86_64__) or SIGNAL_NATIVE_GUEST).
 function Get-UnguardedLines([string]$Text, [string]$Pattern) {
     $stack = [Collections.Generic.List[bool]]::new()
     $out = @()
@@ -298,8 +298,8 @@ function Get-UnguardedLines([string]$Text, [string]$Pattern) {
     foreach ($line in ($Text -split "`r?`n")) {
         ++$number
         $directive = $line.Trim()
-        if ($directive -match '^#\s*if') { $stack.Add($directive -match 'defined\(__x86_64__\)' -and $directive -notmatch '!\s*defined\(__x86_64__\)') }
-        elseif ($directive -match '^#\s*elif' -and $stack.Count) { $stack[$stack.Count - 1] = $directive -match 'defined\(__x86_64__\)' }
+        if ($directive -match '^#\s*if') { $stack.Add($directive -match 'defined\(__x86_64__\)|SIGNAL_NATIVE_GUEST' -and $directive -notmatch '!\s*defined\(__x86_64__\)|#\s*ifndef') }
+        elseif ($directive -match '^#\s*elif' -and $stack.Count) { $stack[$stack.Count - 1] = $directive -match 'defined\(__x86_64__\)|SIGNAL_NATIVE_GUEST' }
         elseif ($directive -match '^#\s*else' -and $stack.Count) { $stack[$stack.Count - 1] = $false }
         elseif ($directive -match '^#\s*endif' -and $stack.Count) { $stack.RemoveAt($stack.Count - 1) }
         elseif ($line -match $Pattern -and -not $stack.Contains($true)) { $out += $number }
@@ -313,7 +313,10 @@ $loaderHost = @(Get-UnguardedLines $loader 'gregs|REG_[A-Z0-9]+\]')
 Test-Case ($signalHost.Count -eq 0 -and $loaderHost.Count -eq 0) "signals: x86-64 ucontext registers are read only on x86-64 hosts$(if ($signalHost.Count + $loaderHost.Count) { ' (runtime_signal.c ' + ($signalHost -join ',') + '; loader.c ' + ($loaderHost -join ',') + ')' })"
 Test-Case (@(Get-UnguardedLines "#if X`nint a;`n#else`nx = uc.gregs[REG_RIP];`n#endif" 'gregs').Count -eq 1 -and @(Get-UnguardedLines "#if defined(__x86_64__)`nx = uc.gregs[REG_RIP];`n#endif" 'gregs').Count -eq 0) 'signals: the x86-64 guard check finds an unguarded register read'
 Test-Case ($signal.Contains('if (!guest_context_get(&g)) return;') -and $signal.Contains('guest_context_set(&g);') -and $signal.Contains('m->rip = g.rip;')) 'signals: on emulating hosts guest handlers see and may change the guest state of the delivering host call'
-Test-Case ($signal.Contains('if (!uc || !runtime_is_guest_code(interrupted_guest_pc(uc))) {') -and $signal.Contains('dispatch_pending(NULL, 0);')) 'signals: a host interrupt inside translated code defers delivery to the next delivery point'
+Test-Case ($signal.Contains("#if (defined(_WIN32) || defined(__x86_64__)) && !defined(SOS_GUEST_TEST_TRANSLATED)`n#define SIGNAL_NATIVE_GUEST`n#endif") -and
+    ([regex]::Matches($signal, 'define SIGNAL_NATIVE_GUEST')).Count -eq 1) 'signals: only x86-64 hosts read the interrupted context as the guest''s'
+Test-Case ($signal.Contains('if (!guest_cpu_interrupt(sig, uc_void, deliver_translated))') -and $signal.Contains('dispatch_pending(NULL, 0);') -and
+    $fex.Contains('if (!guest_interrupt::AtCheck(t.interrupt, sig, machine.pc)) return 0;')) 'signals: a host interrupt inside translated code is delivered only at a check of the translator'
 Test-Case (@(Get-UnguardedLines $loader 'static const char \*base_name\(').Count -eq 0) 'loader: base_name exists only where the x86-64 fault report uses it (no unused function on Android)'
 
 $thread = Read-Source 'src\runtime_thread.c'

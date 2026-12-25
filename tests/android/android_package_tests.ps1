@@ -958,10 +958,10 @@ $gameBoot = Get-Content -LiteralPath (Join-Path $root 'android\native\game_boot.
 $bootJni = [regex]::Match($jniBridge, '(?s)NativeBridge_nativeGameBoot\(JNIEnv\* env, jclass,.*?\r?\n}').Value
 Test-Case ($gameActivity.Contains('boolean bootClean = NativeBridge.nativeGameBootClean();') -and
     $gameActivity.Contains('clean = bootClean;') -and -not $gameActivity.Contains('clean = true;') -and
-    $gameBoot.Contains('const int clean = !stuck && (g_boot.stop_kind == STOP_GUEST_EXIT') -and
+    $gameBoot.Contains('const int clean = !stuck && !dcp_game_exit_frozen() && (g_boot.stop_kind == STOP_GUEST_EXIT') -and
     $bootJni.Contains('g_game_boot_status.store(result, std::memory_order_release);') -and
     $jniBridge.Contains('return g_game_boot_status.load(std::memory_order_acquire) == 0 ? JNI_TRUE : JNI_FALSE;') -and
-    $launcherJava.Contains('SessionOutcome.discardsLog(exit, clean, DiagnosticLog.detailed(new File(gamePath())))')) 'Bug Report: an Exit Game whose shutdown faulted or left guest threads keeps its session log with Detailed logging off'
+    $launcherJava.Contains('SessionOutcome.discardsLog(exit, clean, DiagnosticLog.detailed(new File(gamePath())))')) 'Bug Report: an Exit Game whose shutdown faulted, left guest threads or closed a frozen game keeps its session log with Detailed logging off'
 # The two screens keep native state: a recreation ends the running game, or starts a second launcher beside the first.
 [xml]$manifest = Get-Content -LiteralPath (Join-Path $root 'android\app\src\main\AndroidManifest.xml') -Raw
 $handled = @{}

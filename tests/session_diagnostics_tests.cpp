@@ -20,6 +20,7 @@
 #include "graphics_probe.h"
 #include "launcher_input.h"
 #include "session_outcome.h"
+#include "session_outcome_cases.h"
 #include "sos_launcher.h"
 #include "startup_phase.h"
 #include "system_report.h"
@@ -471,40 +472,11 @@ void TestGraphicsProbe(const std::filesystem::path& folder) {
 }
 
 // --- session_outcome.h against the shared cases -------------------------------------------------------------------
-struct Case {
-    std::string name, expect, detail;
-    std::string log;
-};
-
-std::vector<Case> FixtureCases(const std::filesystem::path& file) {
-    std::vector<Case> cases;
-    std::ifstream in(file, std::ios::binary);
-    std::string line;
-    bool any_log = false;
-    while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.starts_with("=== ")) {
-            cases.push_back({line.substr(4), "", "", ""});
-            any_log = false;
-        } else if (cases.empty()) {
-            continue;
-        } else if (line.starts_with("expect: ") && cases.back().expect.empty()) {
-            cases.back().expect = line.substr(8);
-        } else if (line.starts_with("detail: ") && cases.back().detail.empty() && !any_log) {
-            cases.back().detail = line.substr(8);
-        } else {
-            cases.back().log += line + "\n";
-            any_log = true;
-        }
-    }
-    return cases;
-}
-
 void TestSessionOutcome(const std::filesystem::path& fixtures) {
-    const std::vector<Case> cases = FixtureCases(fixtures);
+    const std::vector<SessionOutcomeCase> cases = ReadSessionOutcomeCases(fixtures);
     Check(cases.size() >= 18, "the shared cases were read (" + std::to_string(cases.size()) + ")");
     std::vector<std::string> seen;
-    for (const Case& c : cases) {
+    for (const SessionOutcomeCase& c : cases) {
         const sos::SessionOutcome outcome = sos::AnalyzeSessionOutcome(c.log);
         Check(outcome.key == c.expect, c.name + ": expected " + c.expect + ", got " + outcome.key);
         Check(outcome.label == sos::SessionOutcomeLabel(c.expect), c.name + ": label");

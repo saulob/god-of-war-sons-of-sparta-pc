@@ -2,6 +2,7 @@
  * Priority-ordered semaphores are approximated by FIFO order. */
 #define _GNU_SOURCE
 #include "runtime.h"
+#include "guest_cpu.h"
 #include "runtime_wait.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,9 +17,16 @@ typedef struct Waiter {
     pthread_cond_t event;
     struct Waiter *next;
 } Waiter;
+#define SIGNALLERS 16
+typedef struct { int32_t thread; uint64_t ms; } Signaller;
 typedef struct Sema {
     uint32_t id, attr;
     int32_t count, initial, maximum;
+    /* DEBUG_SAULO */
+    char name[32];
+    uintptr_t creator;
+    Signaller signallers[SIGNALLERS];
+    unsigned signals;
     unsigned active;
     int deleted;
     Waiter *first;
@@ -56,6 +64,8 @@ static ABI int32_t sem_create(uint32_t *out,const char *name,uint32_t attr,
     pthread_mutex_lock(&lock);
     if (next_id==UINT32_MAX) { pthread_mutex_unlock(&lock); free(s); return ERR(28); }
     s->id=next_id++; s->attr=attr; s->count=s->initial=initial; s->maximum=maximum;
+    snprintf(s->name,sizeof(s->name),"%s",name);
+    s->creator=guest_caller((uintptr_t)__builtin_return_address(0));
     s->next=registry; registry=s; *out=s->id; ++created;
     printf("Runtime: semaphore id=%u, attr=%u, initial=%d, max=%d\n",s->id,attr,initial,maximum);
     pthread_mutex_unlock(&lock);
@@ -88,7 +98,7 @@ static int32_t wait_count(uint32_t id,int32_t need,uint32_t *timeout,int block) 
         *tail=&w; ++s->active;
         uint64_t deadline=timeout ? now_ns()+(uint64_t)*timeout*1000 : 0;
         struct timespec end={.tv_sec=(time_t)(deadline/1000000000),.tv_nsec=(long)(deadline%1000000000)};
-        runtime_thread_note_wait("semaphore wait",id);
+        runtime_thread_note_wait_on("semaphore wait",id,s->name,(uint64_t)need,(uint64_t)s->count);
         while (!w.done) {
             if (runtime_thread_wait_enter(runtime_thread_wake_condition,&w.event,&lock)) {
                 runtime_thread_wait_end();
@@ -133,6 +143,8 @@ static ABI int32_t sem_signal(uint32_t id,int32_t count) {
     else if (count<=0 || count>s->maximum-s->count) result=ERR(22);
     else {
         s->count+=count; ++signaled;
+        if (runtime_thread_tracking_waits())
+            s->signallers[s->signals++%SIGNALLERS]=(Signaller){runtime_thread_id_current(),now_ns()/1000000};
         Waiter **p=&s->first;
         while (*p) {
             Waiter *w=*p;
@@ -188,7 +200,10 @@ unsigned runtime_sema_waiters(uint32_t id) {
 }
 void runtime_sema_diag_dump(void) {
     enum { ROWS=64 };
-    struct { uint32_t id; int32_t count, maximum, need; unsigned waiters; } rows[ROWS];
+    struct {
+        uint32_t id; int32_t count, maximum, need; unsigned waiters, signals; char name[32]; uintptr_t creator;
+        Signaller signallers[SIGNALLERS];
+    } rows[ROWS];
     int locked=0;
     for (int attempt=0;attempt<50 && !(locked=!pthread_mutex_trylock(&lock));++attempt) {
         const struct timespec pause={0,2000000};
@@ -201,13 +216,31 @@ void runtime_sema_diag_dump(void) {
         unsigned n=0;
         for (Waiter *w=s->first;w;w=w->next) ++n;
         rows[count].id=s->id; rows[count].count=s->count; rows[count].maximum=s->maximum;
-        rows[count].need=s->first->need; rows[count].waiters=n; ++count;
+        rows[count].need=s->first->need; rows[count].waiters=n;
+        rows[count].signals=s->signals; rows[count].creator=s->creator;
+        memcpy(rows[count].name,s->name,sizeof(s->name));
+        memcpy(rows[count].signallers,s->signallers,sizeof(s->signallers));
+        ++count;
     }
     pthread_mutex_unlock(&lock);
     printf("BootDiag: %zu semaphores with waiters\n",count);
-    for (size_t i=0;i<count;++i)
-        printf("BootDiag:   semaphore %u: count %d/%d, %u waiting, first needs %d\n",rows[i].id,rows[i].count,
-               rows[i].maximum,rows[i].waiters,rows[i].need);
+    const uint64_t now=now_ns()/1000000;
+    for (size_t i=0;i<count;++i) {
+        char creator[192];
+        runtime_describe_guest_address(rows[i].creator,creator,sizeof(creator));
+        printf("BootDiag:   semaphore %u '%s': count %d/%d, %u waiting, first needs %d; created by %s\n",rows[i].id,rows[i].name,
+               rows[i].count,rows[i].maximum,rows[i].waiters,rows[i].need,creator);
+        char line[SIGNALLERS*56]="";
+        size_t used=0;
+        for (unsigned k=0;k<rows[i].signals && k<SIGNALLERS && used<sizeof(line);++k) {
+            const Signaller by=rows[i].signallers[(rows[i].signals-1-k)%SIGNALLERS];
+            char name[32]="?";
+            runtime_thread_name_by_id(by.thread,name,sizeof(name));
+            used+=(size_t)snprintf(line+used,sizeof(line)-used,"%s'%s' %llu ms ago",k ? ", " : "",name,
+                                   (unsigned long long)(now>=by.ms ? now-by.ms : 0));
+        }
+        if (used) printf("BootDiag:     signalled by %s\n",line);
+    }
 }
 uintptr_t runtime_sema_resolve(const char *name) {
     if (!strcmp(name,"188x57JYp0g#libkernel")) return (uintptr_t)sem_create;

@@ -26,6 +26,7 @@ changes and carry FEX's MIT license, as that project states.
 | `fex-0003-smoke-optional.patch` | the FEXCore-only target without a smoke executable (libraries only) |
 | `fex-0004-code-cache-pad-only-when-generating.patch` | constant padding only where code is compiled for a cache |
 | `fex-0005-embedded-no-manpage-gzip-use-found-python.patch` | written for this project: `BUILD_FEXCORE_ONLY` builds skip the compressed man page (it needs `gzip` and is never installed by an embedded build), and FEXCore's generators run with the interpreter `find_package(Python)` selected instead of a bare `python3`; other configurations are unchanged |
+| `fex-0006-suspend-check-on-conditional-back-edges.patch` | written for this project: with FEXCore's suspend checks on, a conditional jump back into the same translation reaches one too. Without it a guest loop of "compare, jump back" could not be stopped |
 
 Authorship lines of 0001 to 0004 are kept as published; one trailer line naming an assistant tool was removed from 0003's
 message, which `git apply` ignores.
@@ -58,6 +59,11 @@ committed as code fills it) instead of 16 MiB, whose every doubling dropped all 
 not used: it is marked work in progress, relocates the live buffer and needs a separate generating context. What the port
 keeps between sessions is only the list of translated guest addresses (`src/guest_block_list.h`), translated again with
 `Context::CompileRIP` on a background thread; the list is tied to the game build and to the size of its code.
+
+It also sets `GDBSERVER`, which FEXCore itself reads for one thing: translated code then stores to a page of its thread at
+block entries and before backward jumps. No debugger server exists in the package. The port write-protects that page to stop
+a thread where its x86 registers are exact ([GUEST_ABI.md](../../docs/android/GUEST_ABI.md#signals-on-arm64)). The cost is one
+store per block entry and backward jump; it has not been measured on a device.
 
 ## Confirmed on Windows
 

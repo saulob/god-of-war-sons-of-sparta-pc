@@ -148,7 +148,7 @@ static ABI int32_t ef_wait(EventFlag *ef,uint64_t pattern,uint32_t mode,uint64_t
         EfWaiter **tail=&ef->queue;
         while (*tail) tail=&(*tail)->next;
         *tail=&self;
-        runtime_thread_note_wait("event flag wait",(uintptr_t)ef);
+        runtime_thread_note_wait_on("event flag wait",(uintptr_t)ef,ef->name,pattern,ef->bits);
         while (!self.released && !self.canceled && !ef->deleted) {
             if (runtime_thread_wait_enter(runtime_thread_wake_condition,&ef->cond,&ef->lock)) {
                 runtime_thread_wait_end();

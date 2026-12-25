@@ -1,6 +1,6 @@
 # The native hooks and the guest CPU on the real FEXCore: the portable guest-code tests (hook engine, every hook and every
-# instruction patch on both boot images, cheats, Skip Dialogue, Reveal Full Map points, the CPU self-test) built for ARM64 with the NDK and the FEXCore of
-# build-android.ps1 -Fex, then run on a connected Android device as plain command-line programs through adb shell. Nothing is
+# instruction patch on both boot images, cheats, Skip Dialogue, Reveal Full Map points, the CPU self-test, the stop of
+# translated loops by a signal) built for ARM64 with the NDK and the FEXCore of build-android.ps1 -Fex, then run on a connected Android device as plain command-line programs through adb shell. Nothing is
 # installed, no Activity, launcher or game is started; everything lives in one new folder under /data/local/tmp that is
 # removed at the end. Mutated copies of production sources must then fail on the same device.
 #   FEX|test|PASS, FAIL, CRASH, TIMEOUT or BLOCKED|detail
@@ -21,6 +21,7 @@ $builds = @('CUSA57767-1.00', 'CUSA57767-1.01')
 $engine = 'src/sos_cheat_patch.c'
 $tests = @(
     @{ Name = 'selftest'; Sources = @('tests/fex_support.cpp', 'src/guest_selftest.c', $engine); Define = '-DSOS_FEX_SELFTEST' }
+    @{ Name = 'interrupt'; Sources = @('tests/fex_interrupt_tests.cpp') }
     @{ Name = 'hooks'; Sources = @('tests/hook_engine_tests.c', $engine) }
     @{ Name = 'map-points'; Sources = @('tests/reveal_map_points_model_tests.c', $engine) }
     @{ Name = 'skip-dialogue'; Sources = @('tests/skip_dialogue_tests.c', $engine, 'src/sos_skip_intro.c', 'src/sos_reveal_full_map.c'); Images = 'paths' }
@@ -33,6 +34,10 @@ $tests = @(
             'third_party/trg-launcher/src/settings.cpp', 'third_party/trg-launcher/src/platform.cpp') }
 )
 $mutations = @(
+    @{ Test = 'interrupt'; File = 'src\guest_cpu_fex.cpp'; Old = 'FEXCore::Config::Set(FEXCore::Config::CONFIG_GDBSERVER, "1");'; New = ''
+        What = 'translated code has no checks (v0.3.0)'; Expect = 'conditional back-edge: translated code without a host call is stopped' }
+    @{ Test = 'interrupt'; File = 'src\guest_cpu_fex.cpp'; Old = 'state.gregs[i] = machine.regs[registers.SRAGPRMapping[i]];'; New = '(void)machine.regs[registers.SRAGPRMapping[i]];'
+        What = 'the handler sees the registers of an earlier host call'; Expect = "the handler sees the guest's registers" }
     @{ Test = 'hooks'; File = 'src\sos_cheat_patch.c'; Old = 'if (result == SOS_CHEAT_WRITE_DONE) sos_guest_code_changed(block, SOS_CHEAT_ATOMIC_BLOCK);'; New = ''
         What = 'a written hook does not invalidate the translated code'; Expect = 'plain stub' }
     @{ Test = 'hooks'; File = 'src\guest_cpu_fex.cpp'; Old = 'for (auto* thread : g_threads) g_context'; New = 'for (auto* thread : g_threads) if (thread == t_host.fex) g_context'

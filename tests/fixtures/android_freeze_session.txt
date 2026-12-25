@@ -1,0 +1,160 @@
+09:00:00.100 [session] game session sos_android_014.log, build 20260101-000000-example, launcher log sos_android_013.log, started at 1767258000100 ms
+09:00:00.100 [device] Android 13 (API 33), security patch 2024-01-01
+09:00:00.100 [device] device: Example Handheld
+09:00:00.100 [device] ABIs: arm64-v8a, armeabi-v7a, armeabi, APK ABI arm64-v8a
+09:00:00.100 [device] SoC: Example SoC
+09:00:00.100 [device] CPU cores: 8
+09:00:00.100 [device] GPU hardware: Adreno740v2 (kgsl) (the Vulkan driver may report another name; see the GPU lines)
+09:00:00.100 [device] memory: total 15000 MiB, available 10000 MiB, low-memory threshold 216 MiB, app memory class 512 MiB
+09:00:00.100 [device] display: 1080x1920 at 60.0 Hz (up to 120.0 Hz), 369 dpi, density 2.31
+09:00:00.100 [device] APK: 0.3.0 (300), build 20260101-000000-example
+09:00:00.160 [native] native library: Sons of Sparta PC 0.3.0 (Android arm64-v8a), build 20260101-000000-example, pid 4100
+09:00:00.160 [native] guest CPU backend: FEXCore JIT (ARM64)
+09:00:00.160 [native] Stage: configuration load started +0 ms (after process start, 0 ms)
+09:00:00.160 [native] Stage: renderer initialization started +136 ms (after runtime initialization, 56 ms)
+09:00:00.160 [native] GPU: selected Turnip Adreno (TM) 740
+09:00:00.160 [native] GPU: driver MesaTurnip (turnip Mesa driver), info "Mesa 26.3.1"
+09:00:00.160 [native] Swapchain: surface present modes Mailbox, Fifo
+09:00:00.160 [native] Swapchain: VSync on (Fifo)
+09:00:00.160 [native] Swapchain: images requested 4, got 5 (surface min 3, max 64), Fifo, default count, extent 1080x1920
+09:00:00.160 [native] VideoOut: vblank 60 Hz, frame rate 60, new frames up to 60 a second, VSync on
+09:00:00.160 [native] Startup: first present +649 ms (process +413 ms)
+09:00:00.160 [native] Stage: guest entry started +460 ms (after linked modules initialization, 6 ms)
+09:00:00.160 [native] Runtime: first present
+09:00:00.160 [native] Startup: first game frame presented +1053 ms (process +818 ms)
+09:00:00.160 [native] Stage: game running started +818 ms (after guest entry, 358 ms)
+@@830 09:02:00.000 [native] game boot heartbeat: video: {n} guest flips, {n} presented | draws=2000000 shaders=140 pipes=136 tex=512 bc=0 non_black=off (pixel diagnostics disabled)
+@@480 09:02:00.000 [native] game boot heartbeat: phase='guest code', guest_started=yes, threads=54 active (62 created), files=3000 opened / 33000 reads (1000.0 MiB), last='first shader translated'
+@@9 09:02:00.000 [native] Performance: last 30 s: window {n}, 60.0 frames/s
+09:04:20.000 [native] Skip Dialogue: spoken line skipped (waitForContinue=1)
+09:04:27.153 [native] Frame stall: no guest flip for 3.0 s after flip 15000; VideoOut open=1, VideoOut buffers=3, guest submit=83000, GPU submission=18000, stage B packet=0, flip prepared=15000, flip taken=15000, present=15000, vblank=16000, title tick=0, pending flips=0; presented a repeated frame
+09:04:27.153 [native] Frame stall: GPU commands: 0 waiting -1 ms, last taken 38000 ms ago, 14 run; draw pipe drain -1 ms
+09:04:27.153 [native] BootDiag: 66 threads (66 listed); a wait is shown only where the runtime records it
+@@12 09:04:27.153 [native] BootDiag:   'IL2CPP Threadpool worker' finished
+@@38 09:04:27.153 [native] BootDiag:   'Background Job.Worker {n}' running or in an untracked call
+09:04:27.153 [native] BootDiag:   'Job.Worker 0' running or in an untracked call
+09:04:27.153 [native] BootDiag:   'Job.Worker 2' running or in an untracked call
+09:04:27.153 [native] BootDiag:   'Job.Worker 4' running or in an untracked call
+09:04:27.153 [native] BootDiag:   'UnityGfxDeviceWorker' running or in an untracked call
+09:04:27.153 [native] BootDiag:   'Timer-Scheduler' in event flag wait (0x7000000dc0) for 3173 ms
+09:04:27.153 [native] BootDiag:   'SaveDataNotifications' in event flag wait (0x7000000dc0) for 3173 ms
+09:04:27.153 [native] BootDiag:   'SaveDataDispatchQueue' in event flag wait (0x7000000dc0) for 3173 ms
+09:04:27.153 [native] BootDiag:   'SaveDataProcessQueue' in event flag wait (0x7000000dc0) for 3173 ms
+09:04:27.153 [native] BootDiag:   'Requests Thread' in event flag wait (0x7000000dc0) for 3173 ms
+09:04:27.153 [native] BootDiag:   'Sony Np' in event flag wait (0x7000000dc0) for 3173 ms
+09:04:27.153 [native] BootDiag:   'Loading.PreloadManager' in event flag wait (0x7000000dc0) for 3173 ms
+09:04:27.153 [native] BootDiag:   'Job.Worker 3' in event flag wait (0x7000000dc0) for 3173 ms
+09:04:27.153 [native] BootDiag:   'Job.Worker 1' in event flag wait (0x7000000dc0) for 3173 ms
+09:04:27.153 [native] BootDiag:   'GC Finalizer' in event flag wait (0x7000000dc0) for 3173 ms
+09:04:27.153 [native] BootDiag:   'main' (host) in semaphore wait (0x1) for 3173 ms
+09:04:27.153 [native] Frame stall: 'Timer-Scheduler' in event flag wait (0x7000000dc0) for 3173 ms, 12 guest return addresses above 0x6000000890
+@@12 09:04:27.153 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:27.153 [native] Frame stall: 'SaveDataNotifications' in event flag wait (0x7000000dc0) for 3173 ms, 12 guest return addresses above 0x6000001890
+@@12 09:04:27.153 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:27.153 [native] Frame stall: 'SaveDataDispatchQueue' in event flag wait (0x7000000dc0) for 3173 ms, 12 guest return addresses above 0x6000002890
+@@12 09:04:27.153 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:27.153 [native] Frame stall: 'SaveDataProcessQueue' in event flag wait (0x7000000dc0) for 3173 ms, 12 guest return addresses above 0x6000003890
+@@12 09:04:27.153 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:27.153 [native] Frame stall: 'Requests Thread' in event flag wait (0x7000000dc0) for 3173 ms, 12 guest return addresses above 0x6000004890
+@@12 09:04:27.153 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:27.153 [native] Frame stall: 'Sony Np' in event flag wait (0x7000000dc0) for 3173 ms, 12 guest return addresses above 0x6000005890
+@@12 09:04:27.153 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:27.153 [native] BootDiag: 2 semaphores with waiters
+09:04:27.153 [native] BootDiag:   semaphore 7: count 0/65535, 1 waiting, first needs 1
+09:04:27.153 [native] BootDiag:   semaphore 1: count 10/256, 1 waiting, first needs 11
+09:04:27.153 [native] Recent PS4 calls (newest last):
+@@64 09:04:27.153 [native]   sceKernelWaitSema from Il2cppUserAssemblies.prx+0x1278{n}
+09:04:27.153 [native] Frame stall so far: the main thread waiting; main thread in 3013 ms: 2 ms of CPU (0%), files 0 ms (0 reads, 0.0 MiB), modules 0 ms (0), memory maps 0 ms (0), sleeps 0 ms, GPU faults 0 ms (0); all threads read 0.0 MiB
+@@5 09:04:40.000 [native] Forcing submitDone to avoid TRC R4089 breach
+09:04:44.182 [native] Frame stall: no guest flip for 20.0 s after flip 15000; VideoOut open=1, VideoOut buffers=3, guest submit=83000, GPU submission=18005, stage B packet=0, flip prepared=15000, flip taken=15000, present=15000, vblank=16000, title tick=0, pending flips=0; presented a repeated frame
+09:04:44.182 [native] Frame stall: GPU commands: 0 waiting -1 ms, last taken 38000 ms ago, 14 run; draw pipe drain -1 ms
+09:04:44.182 [native] BootDiag: 66 threads (66 listed); a wait is shown only where the runtime records it
+@@12 09:04:44.182 [native] BootDiag:   'IL2CPP Threadpool worker' finished
+@@38 09:04:44.182 [native] BootDiag:   'Background Job.Worker {n}' running or in an untracked call
+09:04:44.182 [native] BootDiag:   'Job.Worker 0' running or in an untracked call
+09:04:44.182 [native] BootDiag:   'Job.Worker 2' running or in an untracked call
+09:04:44.182 [native] BootDiag:   'Job.Worker 4' running or in an untracked call
+09:04:44.182 [native] BootDiag:   'UnityGfxDeviceWorker' running or in an untracked call
+09:04:44.182 [native] BootDiag:   'Timer-Scheduler' in event flag wait (0x7000000dc0) for 20202 ms
+09:04:44.182 [native] BootDiag:   'SaveDataNotifications' in event flag wait (0x7000000dc0) for 20202 ms
+09:04:44.182 [native] BootDiag:   'SaveDataDispatchQueue' in event flag wait (0x7000000dc0) for 20202 ms
+09:04:44.182 [native] BootDiag:   'SaveDataProcessQueue' in event flag wait (0x7000000dc0) for 20202 ms
+09:04:44.182 [native] BootDiag:   'Requests Thread' in event flag wait (0x7000000dc0) for 20202 ms
+09:04:44.182 [native] BootDiag:   'Sony Np' in event flag wait (0x7000000dc0) for 20202 ms
+09:04:44.182 [native] BootDiag:   'Loading.PreloadManager' in event flag wait (0x7000000dc0) for 20202 ms
+09:04:44.182 [native] BootDiag:   'Job.Worker 3' in event flag wait (0x7000000dc0) for 20202 ms
+09:04:44.182 [native] BootDiag:   'Job.Worker 1' in event flag wait (0x7000000dc0) for 20202 ms
+09:04:44.182 [native] BootDiag:   'GC Finalizer' in event flag wait (0x7000000dc0) for 20202 ms
+09:04:44.182 [native] BootDiag:   'main' (host) in semaphore wait (0x1) for 20202 ms
+09:04:44.182 [native] Frame stall: 'Timer-Scheduler' in event flag wait (0x7000000dc0) for 20202 ms, 12 guest return addresses above 0x6000000890
+@@12 09:04:44.182 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:44.182 [native] Frame stall: 'SaveDataNotifications' in event flag wait (0x7000000dc0) for 20202 ms, 12 guest return addresses above 0x6000001890
+@@12 09:04:44.182 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:44.182 [native] Frame stall: 'SaveDataDispatchQueue' in event flag wait (0x7000000dc0) for 20202 ms, 12 guest return addresses above 0x6000002890
+@@12 09:04:44.182 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:44.182 [native] Frame stall: 'SaveDataProcessQueue' in event flag wait (0x7000000dc0) for 20202 ms, 12 guest return addresses above 0x6000003890
+@@12 09:04:44.182 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:44.182 [native] Frame stall: 'Requests Thread' in event flag wait (0x7000000dc0) for 20202 ms, 12 guest return addresses above 0x6000004890
+@@12 09:04:44.182 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:44.182 [native] Frame stall: 'Sony Np' in event flag wait (0x7000000dc0) for 20202 ms, 12 guest return addresses above 0x6000005890
+@@12 09:04:44.182 [native] Frame stall:   #{n} Il2cppUserAssemblies.prx+0x125{n} (guest image+0x9125{n})
+09:04:44.182 [native] BootDiag: 2 semaphores with waiters
+09:04:44.182 [native] BootDiag:   semaphore 7: count 0/65535, 1 waiting, first needs 1
+09:04:44.182 [native] BootDiag:   semaphore 1: count 10/256, 1 waiting, first needs 11
+09:04:44.182 [native] Recent PS4 calls (newest last):
+@@64 09:04:44.182 [native]   sceKernelWaitSema from Il2cppUserAssemblies.prx+0x1278{n}
+09:04:44.182 [native] Frame stall so far: the main thread waiting; main thread in 20042 ms: 2 ms of CPU (0%), files 0 ms (0 reads, 0.0 MiB), modules 0 ms (0), memory maps 0 ms (0), sleeps 0 ms, GPU faults 0 ms (0); all threads read 0.0 MiB
+09:04:49.784 [native] game boot heartbeat: video: 15000 guest flips, 15600 presented | draws=2000000 shaders=140 pipes=136 tex=512 bc=0 non_black=off (pixel diagnostics disabled)
+09:04:49.785 [native] game boot heartbeat: phase='guest code', guest_started=yes, threads=54 active (62 created), files=3000 opened / 33000 reads (1000.0 MiB), last='first shader translated' (273.4 s ago)
+@@4 09:04:50.896 [native] Forcing submitDone to avoid TRC R4089 breach
+09:04:54.290 [native] Exit Game: host exit scheduled
+09:04:54.290 [native] Exit Game: game menu
+09:04:54.290 [native] game boot: Exit Game chosen; stopping after any save in progress
+09:04:54.290 [native] game surface: close requested (Exit Game)
+09:04:54.290 [native] game boot: save shutdown: waited 0 ms, no save in progress
+09:04:54.290 [native] Runtime: guest entry unexpectedly returned; entry=guest image+0x13550, startup phase=game running, module operation=none
+09:04:54.290 [native] Runtime: graphics progress: VideoOut=1 buffers=3 submit=18005 flip_prepare=15000 flip=15000 present=15000
+09:04:59.390 [native] Runtime: guest threads created=62, live=1, exited=61, joined=0
+09:04:59.390 [native] Runtime: mutexes created=28000, locks=45000000, unlocks=45000000
+09:04:59.390 [native] Runtime: semaphores created=17, deleted=0, acquired=41000, signals=43000, timeouts=0
+09:04:59.390 [native] Runtime: files opened=3000, reads=33000 (1000000000 bytes), writes=6, not found=3
+09:04:59.390 [native] game boot: finished (status -1)
+09:04:59.390 [native] installed game: CUSA57767 1.01 USA, region USA, version APP_VER 1.01 · VERSION 01.00, files valid
+09:04:59.390 [native] driver request: auto
+09:04:59.390 [native] Android API: 33
+09:04:59.390 [native] KGSL GPU device: present (Adreno generation 7)
+09:04:59.390 [native] compatibility: Adreno without bundled Turnip: system or imported driver
+09:04:59.390 [native] bundled Turnip Legacy: Turnip Legacy (Mesa) 26.3.1
+09:04:59.390 [native] selection: Auto: bundled legacy package Turnip Legacy (Mesa) 26.3.1 (Turnip (Mesa) 26.3.1 needs Android API 34; this device has API 33)
+09:04:59.390 [native] --- game boot summary ---
+09:04:59.390 [native] boot phase: guest code
+09:04:59.390 [native] guest execution started: yes
+09:04:59.390 [native] guest threads: 1 active, 62 created, 61 exited
+09:04:59.390 [native] outcome: Exit Game
+09:04:59.390 [native] android_performance_hints: enabled=1 available=1 support=yes active=1 status="active" android_api=33 preferred_rate_ns=16666666
+09:04:59.390 [native] guest threads still running: 1 (they end with the game process)
+09:04:59.390 [worker 4100] END Boot game
+09:04:59.440 [worker 4000] game ended: native build: 20260101-000000-example
+09:04:59.440 [worker 4000] installed game: CUSA57767 1.01 USA, region USA, version APP_VER 1.01 · VERSION 01.00, files valid
+09:04:59.440 [worker 4000] driver request: auto
+09:04:59.440 [worker 4000] Android API: 33
+09:04:59.440 [worker 4000] KGSL GPU device: present (Adreno generation 7)
+09:04:59.440 [worker 4000] compatibility: Adreno without bundled Turnip: system or imported driver
+09:04:59.440 [worker 4000] bundled Turnip Legacy: Turnip Legacy (Mesa) 26.3.1
+09:04:59.440 [worker 4000] selection: Auto: bundled legacy package Turnip Legacy (Mesa) 26.3.1 (Turnip (Mesa) 26.3.1 needs Android API 34; this device has API 33)
+09:04:59.440 [worker 4000] --- game boot summary ---
+09:04:59.440 [worker 4000] boot phase: guest code
+09:04:59.440 [worker 4000] guest execution started: yes
+09:04:59.440 [worker 4000] guest threads: 1 active, 62 created, 61 exited
+09:04:59.440 [worker 4000] outcome: Exit Game
+09:04:59.440 [worker 4000] android_performance_hints: enabled=1 available=1 support=yes active=1 status="active" android_api=33 preferred_rate_ns=16666666
+09:04:59.440 [worker 4000] guest threads still running: 1 (they end with the game process)
+09:05:01.464 [native] game screen: in the background; offline play waits, online play keeps running
+09:05:01.464 [native] Frame stall ended after 37.3 s; VideoOut open=1, VideoOut buffers=3, guest submit=83000, GPU submission=18005, stage B packet=0, flip prepared=15000, flip taken=15000, present=15000, vblank=18000, title tick=0, pending flips=0; presented a repeated frame
+09:05:01.464 [native] Frame stall cause: unknown (no main thread CPU time); main thread in 37316 ms: CPU time unknown, files 0 ms (0 reads, 0.0 MiB), modules 0 ms (0), memory maps 0 ms (0), sleeps 0 ms, GPU faults 0 ms (0); all threads read 0.6 MiB
+09:05:03.954 [outcome] session: sos_android_014.log, pid 4100, 303 s
+09:05:03.954 [outcome] failed: yes
+09:05:03.954 [outcome] result: ended by SIGKILL
+09:05:03.954 [outcome] game screen result: native build: 20260101-000000-example
+09:05:03.954 [outcome] system exit record: signaled, status 9
+09:05:03.954 [outcome] memory at exit: pss 5000 MiB, rss 5100 MiB

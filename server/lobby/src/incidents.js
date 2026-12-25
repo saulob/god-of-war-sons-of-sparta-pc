@@ -57,7 +57,9 @@ export const INCIDENT_LIMITED = {
 const HOUR_MS = 3600 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const ENVELOPE = new Set(['op', 'seq']);
-const LOG_FILE = /^sons_of_sparta_[0-9]{3,10}\.log$/;
+// The session logs of the desktop (runtime_log.h) and of the Android app (DiagnosticLog.java).
+const DESKTOP_LOG = /^sons_of_sparta_[0-9]{3,10}\.log$/;
+const LOG_FILE = /^(?:sons_of_sparta|sos_android)_[0-9]{3,10}\.log$/;
 const DUMP_KEYS = new Set(['dump_file', 'dump_bytes']);
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 const CUSA = /^(?:CUSA57767)?$/;
@@ -75,13 +77,13 @@ export function logDownloadName(incident) {
   return LOG_FILE.test(incident.log_file) ? `${incident.ticket}-${incident.log_file}` : `${incident.ticket}.log`;
 }
 
-// The dump of a log is named after it; the server never takes the launcher's word for the name.
-export const dumpNameOf = (logFile) => `${logFile.slice(0, -4)}.dmp`;
+// The dump of a log is named after it; the server never takes the launcher's word for the name. Only the desktop writes
+// minidumps, so any other log has none ('').
+export const dumpNameOf = (logFile) => (DESKTOP_LOG.test(logFile) ? `${logFile.slice(0, -4)}.dmp` : '');
 
 export function dumpDownloadName(incident) {
-  return isTicket(incident.ticket) && LOG_FILE.test(incident.log_file)
-    ? `${incident.ticket}-${dumpNameOf(incident.log_file)}`
-    : `${incident.ticket}.dmp`;
+  const dump = dumpNameOf(incident.log_file);
+  return isTicket(incident.ticket) && dump ? `${incident.ticket}-${dump}` : `${incident.ticket}.dmp`;
 }
 
 export const isMinidump = (bytes) => bytes.length >= MINIDUMP_MAGIC.length && MINIDUMP_MAGIC.every((b, i) => bytes[i] === b);
@@ -179,7 +181,8 @@ function readDump(msg, logFile) {
   const sized = Object.hasOwn(msg, 'dump_bytes');
   if (!named && !sized) return null;
   if (!named || !sized) throw new Refusal('bad_request', 'dump_file and dump_bytes go together');
-  if (msg.dump_file !== dumpNameOf(logFile)) throw new Refusal('bad_request', 'dump_file');
+  const expected = dumpNameOf(logFile);
+  if (!expected || msg.dump_file !== expected) throw new Refusal('bad_request', 'dump_file');
   const bytes = msg.dump_bytes;
   if (!Number.isInteger(bytes) || bytes < INCIDENT.dumpMinBytes) throw new Refusal('bad_request', 'dump_bytes');
   if (bytes > INCIDENT.dumpBytes) throw new Refusal('too_large', 'dump_bytes');

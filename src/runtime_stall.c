@@ -3,7 +3,6 @@
 #include "runtime_stall.h"
 
 #include "dcpgpu.h"
-#include "runtime.h"
 #include "runtime_log.h"
 #include "runtime_performance.h"
 
@@ -12,22 +11,28 @@
 #include <stdio.h>
 #include <time.h>
 
-#define STALL_ROWS 6
+#define STALL_ROWS 16
 #define STALL_WORDS 2048
 #define STALL_FRAMES 12
+#define STALL_FULL_ROWS 4 /* the later, less relevant rows show half the frames */
 #define STALL_MIN_WAIT_MS 1000
+#define STALL_CALLS_MS 100
+
+static int game_frozen;
 
 SosStallAction sos_stall_update(SosStallTracker *t, uint64_t now_ms, uint64_t count, int excused) {
     if (!count) return SOS_STALL_NONE;
     if (count != t->count || excused) {
-        const int was_active = t->active;
+        const int was_active = t->active, advanced = count != t->count;
         t->count = count;
+        if (advanced) t->frozen = 0;
         t->advanced_ms = now_ms;
         t->active = 0;
         t->episode_reports = 0;
-        return was_active ? SOS_STALL_RESUMED : SOS_STALL_NONE;
+        return !was_active ? SOS_STALL_NONE : advanced ? SOS_STALL_RESUMED : SOS_STALL_UNRESOLVED;
     }
     const uint64_t stopped = now_ms - t->advanced_ms;
+    if (stopped >= SOS_STALL_FROZEN_MS) t->frozen = 1;
     const unsigned due = stopped >= SOS_STALL_SECOND_MS ? 2u : stopped >= SOS_STALL_FIRST_MS ? 1u : 0u;
     if (due <= t->episode_reports || t->reports >= SOS_STALL_MAX_REPORTS) return SOS_STALL_NONE;
     if (!t->active) {
@@ -89,19 +94,69 @@ static uint64_t now_ms(void) {
     return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
 }
 
+void sos_stall_describe_thread(const RuntimeWaitingThread *row, uint64_t calls_since, uintptr_t guest_address, unsigned since_ms,
+                               char *out, size_t size) {
+    if (row->point) {
+        char object[192] = "", counts[96] = "";
+        if (runtime_is_guest_code(row->object)) runtime_describe_guest_address(row->object, object, sizeof(object));
+        if (row->need)
+            snprintf(counts, sizeof(counts), " '%s', needs 0x%llx, had 0x%llx", row->object_name, (unsigned long long)row->need,
+                     (unsigned long long)row->have);
+        snprintf(out, size, "in %s (0x%llx%s%s%s) for %llu ms", row->point, (unsigned long long)row->object, object[0] ? ", " : "",
+                 object, counts, (unsigned long long)row->waited_ms);
+        return;
+    }
+    if (!row->host_calls) {
+        snprintf(out, size, "running, or in a call the runtime does not record");
+        return;
+    }
+    char caller[192], at[192] = "an unknown guest address";
+    const char *call = row->host_call ? row->host_call : "?";
+    if (guest_address) runtime_describe_guest_address(guest_address, at, sizeof(at));
+    runtime_describe_guest_address((uintptr_t)row->host_caller, caller, sizeof(caller));
+    if (calls_since)
+        snprintf(out, size, "running, %llu host calls in %u ms, one of them %s from %s", (unsigned long long)calls_since, since_ms,
+                 call, caller);
+    else if (row->in_host_call)
+        snprintf(out, size, "blocked in %s, called from %s", call, caller);
+    else
+        snprintf(out, size, "in guest code at %s, no host call since %s from %s", at, call, caller);
+}
+
+/* Threads outside a tracked wait are looked at twice, which tells a spinning thread from a blocked one. */
+static void look_again(const RuntimeWaitingThread *rows, size_t count, uint64_t *since, uintptr_t *guest_address) {
+    int running = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (rows[i].point || !rows[i].host_calls) continue;
+        running = 1;
+        if (!rows[i].in_host_call) runtime_thread_locate(rows[i].id);
+    }
+    if (!running) return;
+    const struct timespec pause = {0, STALL_CALLS_MS * 1000000L};
+    nanosleep(&pause, NULL);
+    for (size_t i = 0; i < count; ++i) {
+        if (rows[i].point || !rows[i].host_calls) continue;
+        const uint64_t calls = runtime_thread_host_calls(rows[i].id, &guest_address[i]);
+        since[i] = calls > rows[i].host_calls ? calls - rows[i].host_calls : 0;
+    }
+}
+
 static void report_waiting_threads(void) {
     static RuntimeWaitingThread rows[STALL_ROWS];
     static uintptr_t words[STALL_ROWS * STALL_WORDS];
     const size_t count = runtime_thread_waiting(rows, STALL_ROWS, STALL_MIN_WAIT_MS, words, STALL_WORDS);
+    uint64_t calls_since[STALL_ROWS] = {0};
+    uintptr_t guest_address[STALL_ROWS] = {0};
+    look_again(rows, count, calls_since, guest_address);
     for (size_t i = 0; i < count; ++i) {
         uintptr_t frames[STALL_FRAMES];
-        const size_t found = sos_stall_return_addresses(words + i * STALL_WORDS, rows[i].stack_words, read_guest_code,
-                                                        frames, STALL_FRAMES);
-        char object[192] = "";
-        if (runtime_is_guest_code(rows[i].object)) runtime_describe_guest_address(rows[i].object, object, sizeof(object));
-        printf("Frame stall: '%s' in %s (0x%llx%s%s) for %llu ms, %zu guest return addresses above 0x%llx\n",
-               rows[i].name, rows[i].point, (unsigned long long)rows[i].object, object[0] ? ", " : "", object,
-               (unsigned long long)rows[i].waited_ms, found, (unsigned long long)rows[i].stack_address);
+        const size_t found = sos_stall_return_addresses(words + i * STALL_WORDS, rows[i].stack_words, read_guest_code, frames,
+                                                        i < STALL_FULL_ROWS ? STALL_FRAMES : STALL_FRAMES / 2);
+        char state[640], stack[128];
+        sos_stall_describe_thread(&rows[i], calls_since[i], guest_address[i], STALL_CALLS_MS, state, sizeof(state));
+        if (rows[i].no_stack) snprintf(stack, sizeof(stack), "no guest stack: %s", rows[i].no_stack);
+        else snprintf(stack, sizeof(stack), "%zu guest return addresses above 0x%llx", found, (unsigned long long)rows[i].stack_address);
+        printf("Frame stall: '%s' %s%s, %s\n", rows[i].name, state, rows[i].signals, stack);
         for (size_t f = 0; f < found; ++f) {
             char where[192];
             runtime_describe_guest_address(frames[f], where, sizeof(where));
@@ -120,6 +175,7 @@ void sos_stall_report(uint64_t stopped_ms, uint64_t flips) {
     runtime_thread_diag_dump();
     report_waiting_threads();
     runtime_sema_diag_dump();
+    runtime_signal_diag_dump();
     runtime_history_dump();
     runtime_log_flush();
 }
@@ -224,9 +280,15 @@ static void *watch(void *unused) {
             print_progress("Frame stall ended after", (now - frames.since_ms) / 1000.0);
             print_cause("cause", &last_flip);
             break;
+        case SOS_STALL_UNRESOLVED:
+            print_progress("Frame stall unresolved when the game was hidden or closed, after", (now - frames.since_ms) / 1000.0);
+            print_cause("so far", &last_flip);
+            runtime_log_flush();
+            break;
         case SOS_STALL_NONE:
             break;
         }
+        __atomic_store_n(&game_frozen, frames.frozen, __ATOMIC_RELEASE);
         if (flips != sampled_flips) {
             sampled_flips = flips;
             take_sample(&last_flip);
@@ -242,6 +304,9 @@ static void *watch(void *unused) {
         case SOS_STALL_RESUMED:
             print_progress("Presentation stall ended after", (now - presents.since_ms) / 1000.0);
             break;
+        case SOS_STALL_UNRESOLVED:
+            print_progress("Presentation stall unresolved when the guest flips stopped, after", (now - presents.since_ms) / 1000.0);
+            break;
         case SOS_STALL_NONE:
             break;
         }
@@ -249,6 +314,8 @@ static void *watch(void *unused) {
     }
     return NULL;
 }
+
+int runtime_stall_frozen(void) { return __atomic_load_n(&game_frozen, __ATOMIC_ACQUIRE); }
 
 void runtime_stall_watch_start(void) {
     sos_cost_watch();

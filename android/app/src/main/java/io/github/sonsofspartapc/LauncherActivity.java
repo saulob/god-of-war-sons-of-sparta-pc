@@ -463,6 +463,9 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         String text = data != null ? data.getStringExtra(GameActivity.EXTRA_RESULT) : null;
         boolean clean = data != null && data.getBooleanExtra(GameActivity.EXTRA_CLEAN, false);
         lastGamePid = data != null ? data.getIntExtra(GameActivity.EXTRA_PID, 0) : 0;
+        SessionOutcome.Screen screen = SessionOutcome.screen(data != null, clean,
+                data != null && data.getBooleanExtra(GameActivity.EXTRA_EXIT_GAME, false),
+                data != null && data.getBooleanExtra(GameActivity.EXTRA_EXIT_FROZEN, false));
         String ended = "game ended: " + (text != null ? text : "without a result (its process ended)");
         NativeWorkerService.mark(log, ended);
         if (!clean) gameFailed = true;
@@ -474,13 +477,14 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         if (!gameLog.isEmpty() && new File(gameLog).isFile()) {
             NativeWorkerService.mark(gameLog, ended);
             File game = new File(gameLog);
-            new Thread(() -> recordOutcome(game, started, clean, text), "sos-session-outcome").start();
+            new Thread(() -> recordOutcome(game, started, screen, text), "sos-session-outcome").start();
         }
         if (ready) startLauncher();
     }
 
     /** What the system recorded about the game's process, for the "[outcome]" lines; bounded wait for the tombstone. */
-    private void recordOutcome(File game, long started, boolean clean, String gameResult) {
+    private void recordOutcome(File game, long started, SessionOutcome.Screen screen, String gameResult) {
+        boolean clean = screen == SessionOutcome.Screen.CLEAN;
         int pid = DiagnosticLog.pid(DiagnosticLog.head(game));
         long deadline = SystemClock.elapsedRealtime() + OUTCOME_WAIT_MS;
         SessionOutcome.Exit exit;
@@ -499,7 +503,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
         long seconds = started > 0 ? ((exit != null && exit.timestamp > 0 ? exit.timestamp : System.currentTimeMillis())
                 - started) / 1000 : -1;
         settleDriver(new DriverHealth.Ending(pid, !clean, SessionOutcome.killed(exit), endingText(gameResult, exit)));
-        if (writeOutcome(game, SessionOutcome.format(game.getName(), exit, clean, gameResult, seconds))
+        if (writeOutcome(game, SessionOutcome.format(game.getName(), exit, screen, gameResult, seconds))
                 && SessionOutcome.discardsLog(exit, clean, DiagnosticLog.detailed(new File(gamePath())))
                 && DiagnosticLog.discard(logDir(), game))
             NativeWorkerService.mark(log, "game session log " + game.getName() + " discarded (Detailed logging is off)");
@@ -575,7 +579,7 @@ public final class LauncherActivity extends Activity implements SurfaceHolder.Ca
                 String result = "unknown (the launcher was not running when the game ended)";
                 settleDriver(new DriverHealth.Ending(exit.pid, exit.reason != SessionOutcome.REASON_EXIT_SELF
                         || exit.status != 0, SessionOutcome.killed(exit), endingText(result, exit)));
-                writeOutcome(game, SessionOutcome.format(game.getName(), exit, false, result, seconds));
+                writeOutcome(game, SessionOutcome.format(game.getName(), exit, SessionOutcome.Screen.LOST, result, seconds));
             }
             settleDriver(null);
             LogCopies.all(this);

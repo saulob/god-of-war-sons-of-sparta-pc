@@ -12,6 +12,8 @@
 #include "guest_block_list.h"
 #include "guest_cpu.h"
 #include "guest_cpu_stop.h"
+#include "guest_host_return.h"
+#include "guest_interrupt.h"
 
 #include "Common/Config.h"
 #include "Common/HostFeatures.h"
@@ -37,6 +39,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -198,6 +201,9 @@ struct HostThread {
   FEXCore::Core::CpuStateFrame* hle_frame = nullptr; // inside a host function the guest called
   uint32_t hle_id = 0;
   bool hle_replaced = false;
+  uint64_t interrupted_rip = 0; // hle_frame is a thread stopped in translated code there, not a host call
+  guest_interrupt::Thread interrupt;
+  GuestCpuActivity* activity = nullptr;
   bool left_early = false; // guest_cpu_return_now abandoned the guest frames of this outermost call
   bool has_fault = false;
   GuestFault fault {};
@@ -293,6 +299,15 @@ bool LeaveGuestLevel(HostThread& t, FEXCore::Core::CPUState& st, uint64_t retval
   return true;
 }
 
+void NoteHostCall(GuestCpuActivity* a, const char* name, uint64_t rsp) {
+  if (!a) return;
+  __atomic_store_n(&a->name, name, __ATOMIC_RELAXED);
+  __atomic_store_n(&a->caller, *reinterpret_cast<const uint64_t*>(rsp), __ATOMIC_RELAXED);
+  __atomic_store_n(&a->rsp, rsp, __ATOMIC_RELAXED);
+  __atomic_store_n(&a->inside, 1u, __ATOMIC_RELAXED);
+  __atomic_store_n(&a->calls, a->calls + 1, __ATOMIC_RELEASE);
+}
+
 struct BlockHistory {
   uint64_t code = 0, size = 0, identity = 0;
   std::string file;
@@ -328,6 +343,7 @@ public:
 
   uint64_t HandleSyscall(FEXCore::Core::CpuStateFrame* frame, FEXCore::HLE::SyscallArguments*) override {
     auto& st = frame->State;
+    const guest_interrupt::HostCall host_call(t_host.interrupt);
     if (g_halted.load(std::memory_order_acquire) && LeaveGuestLevel(t_host, st, 0)) return 0;
     const uint32_t id = static_cast<uint32_t>(st.gregs[REG_RAX]);
     const HostFunction* const f = FindFunction(id);
@@ -350,19 +366,16 @@ public:
     auto* const saved_frame = t.hle_frame;
     const uint32_t saved_id = t.hle_id;
     const bool saved_replaced = t.hle_replaced;
-    t.hle_frame = frame; t.hle_id = id; t.hle_replaced = false;
+    const uint64_t saved_rip = t.interrupted_rip;
+    t.hle_frame = frame; t.hle_id = id; t.hle_replaced = false; t.interrupted_rip = 0;
+    NoteHostCall(t.activity, f->name, rsp);
     dcp_call_host(f->fn, x, d, out, stack);
-    const bool replaced = t.hle_replaced;
-    t.hle_frame = saved_frame; t.hle_id = saved_id; t.hle_replaced = saved_replaced;
+    if (!t.hle_replaced) guest_host_return::Finish(st, out); // else guest_context_set wrote the whole state
+    if (t.activity) __atomic_store_n(&t.activity->inside, saved_frame ? 1u : 0u, __ATOMIC_RELAXED);
+    t.hle_frame = saved_frame; t.hle_id = saved_id; t.hle_replaced = saved_replaced; t.interrupted_rip = saved_rip;
     // Halted during the call: the guest must not consume its result.
     if (g_halted.load(std::memory_order_acquire) && LeaveGuestLevel(t, st, 0)) return 0;
-    if (replaced) return st.gregs[REG_RAX]; // guest_context_set wrote the whole state
-
-    st.gregs[REG_RDX] = out[1];
-    st.xmm.sse.data[0][0] = out[2];
-    st.xmm.sse.data[1][0] = out[3];
-    st.gregs[REG_RAX] = out[0];
-    return out[0];
+    return st.gregs[REG_RAX];
   }
 
   FEXCore::HLE::ExecutableRangeInfo QueryGuestExecutableRange(FEXCore::Core::InternalThreadState*, uint64_t) override {
@@ -406,6 +419,7 @@ bool EnsureThread() {
   if (!t.fex) return false;
   g_contexts_created.fetch_add(1, std::memory_order_relaxed);
   t.fex->CallRetStackBase = t.callret;
+  t.interrupt.page = &t.fex->InterruptFaultPage;
   t.stats = new FEXCore::SHMStats::ThreadStats {};
   t.fex->ThreadStats = t.stats;
   {
@@ -444,6 +458,7 @@ bool NoteGuestStop(HostThread& t, uint64_t exit_rsp) {
   t.hle_frame = nullptr;
   t.hle_id = 0;
   t.hle_replaced = false;
+  t.interrupted_rip = 0;
   if (guest_stop_is_return(&stop, g_exit_hlt, exit_rsp)) return true;
   if (!t.has_fault) {
     t.has_fault = true;
@@ -498,7 +513,9 @@ uint64_t CallOutermost(uintptr_t entry, const CallArgs& call, uint64_t rsp_top, 
   state.callret_sp = PushEmptyCallRet(CallRetHome(t));
   t.depth = 1;
   t.left_early = false;
+  t.interrupt.translated = true;
   g_context->ExecuteThread(t.fex);
+  t.interrupt.translated = false;
   if (NoteGuestStop(t, rsp + 8) && !t.left_early && state.callret_sp != CallRetHome(t))
     g_callret_unbalanced.fetch_add(1, std::memory_order_relaxed);
   if (xmm_out) {
@@ -598,6 +615,8 @@ int guest_cpu_init(char* error, size_t error_size) {
       // Only its effect on the code buffer is used: it starts at its largest size (pages are committed as code fills
       // them) instead of 16 MiB, whose every doubling discards all translations.
       FEXCore::Config::Set(FEXCore::Config::CONFIG_ENABLECODECACHINGWIP, "1");
+      // FEXCore's only use of it is to emit the checks guest_cpu_interrupt stops at (guest_interrupt.h).
+      FEXCore::Config::Set(FEXCore::Config::CONFIG_GDBSERVER, "1");
       g_features = FEX::FetchHostFeatures();
       g_context = FEXCore::Context::Context::CreateNewContext(g_features).release();
       void* space = g_context ? mmap(nullptr, kVeneerSpace, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)
@@ -695,7 +714,9 @@ uint64_t guest_call_full(uintptr_t entry, const uint64_t* args, unsigned count, 
   const uint64_t saved_callback_rsp = t.callback_rsp;
   t.callback_rsp = rsp - 16; // ExecuteJITCallback stores its return address there
   ++t.depth;
+  t.interrupt.translated = true;
   g_context->HandleCallback(t.fex, entry);
+  t.interrupt.translated = false;
   --t.depth;
   t.callback_rsp = saved_callback_rsp;
   const uint64_t result = state.gregs[REG_RAX];
@@ -741,6 +762,7 @@ void guest_set_gs_base(uint64_t base) {
 }
 
 void guest_set_stack(void* stack_top) { t_host.stack_top = static_cast<uint8_t*>(stack_top); }
+void guest_cpu_watch_activity(GuestCpuActivity* slot) { t_host.activity = slot; }
 
 void guest_cpu_thread_exit(void) {
   HostThread& t = t_host;
@@ -781,12 +803,73 @@ void guest_cpu_invalidate_code(uint64_t address, uint64_t size) {
   for (auto* thread : g_threads) g_context->InvalidateThreadCachedCodeRange(thread, address, size);
 }
 
+// Runs `deliver` as if the guest had called it here, then puts every register back. `machine` stands at a check, where each
+// x86 register is in its fixed ARM64 register.
+static void DeliverTranslated(HostThread& t, const mcontext_t& machine, void (*deliver)(void)) {
+  // The translator's scalar float modes (FPCR.NEP, AH, FIZ) are not the host ABI's; the kernel restores them.
+  uint64_t fpcr = 0;
+  __asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+  __asm volatile("msr fpcr, %0" : : "r"(fpcr & ~uint64_t(7)));
+
+  auto* const frame = t.fex->CurrentFrame;
+  auto& state = frame->State;
+  alignas(FEXCore::Core::CPUState) std::byte saved[sizeof(state)];
+  std::memcpy(saved, &state, sizeof(state));
+  const uint64_t saved_syscall = frame->InSyscallInfo;
+  const auto& registers = g_signals->GetConfig();
+  for (size_t i = 0; i < registers.SRAGPRCount; ++i) state.gregs[i] = machine.regs[registers.SRAGPRMapping[i]];
+  state.callret_sp = machine.regs[kCallRetSpRegister];
+  state.rip = g_context->RestoreRIPFromHostPC(t.fex, machine.pc);
+  state.flags[FEXCore::X86State::RFLAG_DF_RAW_LOC] = 1; // forward, as a called function expects it
+
+  auto* const saved_frame = t.hle_frame;
+  const uint32_t saved_id = t.hle_id;
+  const bool saved_replaced = t.hle_replaced;
+  const uint64_t saved_rip = t.interrupted_rip;
+  t.hle_frame = frame; t.hle_replaced = false; t.interrupted_rip = state.rip;
+  {
+    const guest_interrupt::HostCall host_call(t.interrupt);
+    deliver();
+  }
+  t.hle_frame = saved_frame; t.hle_id = saved_id; t.hle_replaced = saved_replaced; t.interrupted_rip = saved_rip;
+
+  const uint64_t l1_pointer = state.L1Pointer, l1_mask = state.L1Mask; // the handler's translations may have grown it
+  std::memcpy(static_cast<void*>(&state), saved, sizeof(state));
+  state.L1Pointer = l1_pointer;
+  state.L1Mask = l1_mask;
+  frame->InSyscallInfo = saved_syscall;
+}
+
+// Translated code, with FEXCore not in a section that defers signals.
+static bool InTranslatedCode(const HostThread& t, uint64_t pc) {
+  return t.interrupt.translated && !t.fex->CurrentFrame->State.DeferredSignalRefCount.Load() &&
+         g_context->IsAddressInCodeBuffer(t.fex, pc);
+}
+
+int guest_cpu_interrupt(int sig, void* context_, void (*deliver)(void)) {
+  HostThread& t = t_host;
+  if (!t.fex || !context_) return 0;
+  const auto& machine = static_cast<ucontext_t*>(context_)->uc_mcontext;
+  if (t.activity && InTranslatedCode(t, machine.pc))
+    __atomic_store_n(&t.activity->rip, g_context->RestoreRIPFromHostPC(t.fex, machine.pc), __ATOMIC_RELAXED);
+  if (!guest_interrupt::AtCheck(t.interrupt, sig, machine.pc)) return 0;
+  DeliverTranslated(t, machine, deliver);
+  return 1;
+}
+
 int guest_cpu_signal(int sig, void* info_, void* context_) {
   auto* info = static_cast<siginfo_t*>(info_);
   auto* context = static_cast<ucontext_t*>(context_);
   HostThread& t = t_host;
   if (!info || !context || !t.fex) return 0;
   const auto pc = static_cast<uintptr_t>(context->uc_mcontext.pc);
+  if (sig == SIGSEGV && t.interrupt.armed) {
+    uint64_t next = pc;
+    if (guest_interrupt::OnFault(t.interrupt, reinterpret_cast<uintptr_t>(info->si_addr), next, InTranslatedCode(t, pc))) {
+      context->uc_mcontext.pc = next;
+      return 1;
+    }
+  }
   // Re-centring loses only predictions; every pop is still checked against the real return address.
   if (sig == SIGSEGV && InCallRetGuard(t, reinterpret_cast<uintptr_t>(info->si_addr)) &&
       g_context->IsAddressInCodeBuffer(t.fex, pc) && IsCallRetAccess(*reinterpret_cast<const uint32_t*>(pc))) {
@@ -810,7 +893,8 @@ int guest_context_get(GuestContext* out) {
   if (!t.hle_frame) return 0;
   const auto& st = t.hle_frame->State;
   std::memcpy(out->gpr, st.gregs, sizeof(out->gpr));
-  out->rip = FindFunction(t.hle_id)->veneer + kVeneerRetOffset; // resumes at the veneer's ret
+  // A host call resumes at the veneer's ret.
+  out->rip = t.interrupted_rip ? t.interrupted_rip : FindFunction(t.hle_id)->veneer + kVeneerRetOffset;
   out->mxcsr = st.mxcsr;
   out->fcw = st.FCW;
   return 1;
@@ -818,7 +902,7 @@ int guest_context_get(GuestContext* out) {
 
 int guest_context_set(const GuestContext* in) {
   HostThread& t = t_host;
-  if (!t.hle_frame) return 0;
+  if (!t.hle_frame || t.interrupted_rip) return 0;
   auto& st = t.hle_frame->State;
   std::memcpy(st.gregs, in->gpr, sizeof(in->gpr));
   // The JIT continues with the veneer's ret: a state that resumes elsewhere gets its rip pushed for that ret.

@@ -48,6 +48,7 @@ void sos_thread_label_set(const char *name) { (void)name; }
 static volatile LONG thread_cleanups;
 void runtime_thread_keys_cleanup(void) { InterlockedIncrement(&thread_cleanups); }
 void runtime_signal_deliver_pending(void) {}
+void runtime_signal_interrupt(void *native) { (void)native; }
 int runtime_signal_deliverable(void) { return 0; }
 void runtime_module_tls_release(void) {}
 

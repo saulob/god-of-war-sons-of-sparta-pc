@@ -1295,7 +1295,8 @@ export const ADMIN_JS = String.raw`(function () {
     runtime_handoff_failed: 'Handoff failed', startup_hang: 'Startup hang', startup_crash: 'Startup crash',
     black_screen: 'Black screen', device_lost: 'Device lost', gpu_driver_access_violation: 'Graphics driver access violation',
     memory_failure: 'Out of memory', crash: 'Crash',
-    normal_exit: 'Normal exit', ended_unexpectedly: 'No closing record', install_failed: 'Install failed', unknown: '-'
+    normal_exit: 'Normal exit', ended_unexpectedly: 'No closing record', install_failed: 'Install failed',
+    frozen: 'Not responding', exit_incomplete: 'Exit not finished', killed: 'Ended from outside', unknown: '-'
   };
 
   function removeBugReport(ticket) {

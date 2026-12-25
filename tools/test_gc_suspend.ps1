@@ -39,6 +39,9 @@ uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *n
     return 0;
 }
 uintptr_t runtime_eventflag_resolve(const char *name);
+void runtime_describe_guest_address(uintptr_t address, char *out, size_t size) {
+    snprintf(out, size, "0x%llx", (unsigned long long)address);
+}
 
 /* Stand-in guest code: functions placed between these markers count as guest code for signal delivery. */
 __attribute__((section(".gtext$a"), used)) static void guest_code_begin(void) {}

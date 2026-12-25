@@ -8,7 +8,7 @@
 #include <time.h>
 
 typedef int (*DcpCancelled)(void);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(SOS_GUEST_TEST_TRANSLATED)
 #define DCP_CANCELLED runtime_is_cancelled
 #else
 #define DCP_CANCELLED ((DcpCancelled)0)

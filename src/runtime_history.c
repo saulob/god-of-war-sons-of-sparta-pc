@@ -1,5 +1,6 @@
 /* Small fixed ring of the last platform transitions, printed only at a fatal STOP. */
 #include "runtime.h"
+#include "guest_cpu.h"
 #include "startup_phase.h"
 #include <stdatomic.h>
 #include <stdio.h>
@@ -35,7 +36,7 @@ void runtime_history_note(const char *api, const char *library, uintptr_t caller
     HistoryEntry *entry = &entries[slot % HISTORY_ENTRIES];
     snprintf(entry->api, sizeof(entry->api), "%s", api ? api : "?");
     entry->library = library;
-    entry->caller = caller;
+    entry->caller = caller ? guest_caller(caller) : 0;
     entry->thread = runtime_thread_id_current();
     entry->ms = now_ms();
 }

@@ -1,0 +1,25 @@
+Subject: [PATCH] dcp-android: conditional back-edges reach the suspend check too
+
+With NeedsPendingInterruptFaultCheck the JIT stores to the thread's interrupt page at block entries
+and before backward jumps, so that a write-protected page stops the thread where its x86 registers
+are exact. A conditional jump back into the same translation had no such store: a guest loop of
+"compare, jump back" could not be stopped.
+---
+ FEXCore/Source/Interface/Core/JIT/BranchOps.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+--- a/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
++++ b/FEXCore/Source/Interface/Core/JIT/BranchOps.cpp
+@@ -244,6 +244,11 @@
+ 
+   auto TrueTargetLabel = JumpTarget(Op->TrueBlock);
+ 
++  // A conditional back-edge would otherwise be the only loop that never reaches a suspend check.
++  if (TrueTargetLabel->Backward.Location) {
++    EmitSuspendInterruptCheck();
++  }
++
+   if (Op->FromNZCV) {
+     b_OrRestart(MapCC(Op->Cond), TrueTargetLabel);
+   } else {

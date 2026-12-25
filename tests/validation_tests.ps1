@@ -926,7 +926,9 @@ $texts = @($found | ForEach-Object { $_.Text })
 Check (@($texts | Where-Object { $_ -match 'a failed file keeps|only a passing line|expected compile failure' }).Count -eq 0) 'lines that report a pass are not listed as errors'
 Check (@($found | Where-Object { $_.Text -match 'sos_guest_call.h' }).Count -eq 1) 'one cause repeated in 36 folders is one entry'
 Check ((@($found | Where-Object { $_.Text -match 'sos_guest_call.h' })[0]).Count -eq 36) 'with its count'
-Check (@($found | Where-Object { $_.Text -match "mutation '\*' compiles" })[0].Count -eq 36) 'mutation failures are grouped whatever the mutation name'
+$grouped = @($found | Where-Object { $_.Text -match "mutation 'tree \d+' compiles" })
+Check ($grouped.Count -eq 1 -and $grouped[0].Count -eq 36) 'mutation failures are grouped whatever the mutation name'
+Check ($grouped[0].Text -match "mutation 'tree 0' compiles" -and "$($grouped[0].Context)" -match "also: 'tree 1', 'tree 2'.* and 30 more") 'and the group names its mutations'
 Check (@($found | Where-Object { $_.Text -match 'did not compile' }).Count -eq 1) '[fail] lines with terminal colours are recognised'
 Check (@($found | Where-Object { $_.Text -match 'mutation text not found' }).Count -eq 1) 'a broken mutation anchor is an error'
 $rank = @{}

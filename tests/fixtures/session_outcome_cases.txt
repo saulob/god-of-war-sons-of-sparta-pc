@@ -417,3 +417,195 @@ expect: gpu_driver_access_violation
 detail: faulting module: nvoglv64.dll
 CRASH: access violation (0xc0000005) read at 0x0
   host module: module=NVoglv64.DLL module_offset=0x1234
+=== Android: the game froze and the player left with Exit Game (0.3.0 called the freeze ended when the screen closed)
+expect: frozen
+detail: last stage: game running; no new frame for 37.3 s; left with Exit Game; the shutdown did not finish, so the app ended its own process
+13:06:19.426 [session] game session sos_android_014.log, build 20261224-195906-bda9e526, launcher log sos_android_013.log, started at 1798200379426 ms
+13:06:19.429 [device] Android 13 (API 33), security patch 2024-01-01
+13:06:20.247 [native] Runtime: first present
+13:06:20.248 [native] Stage: game running started +818 ms (after guest entry, 358 ms)
+13:10:47.153 [native] Frame stall: no guest flip for 3.0 s after flip 15101; VideoOut open=1, flip prepared=15101, flip taken=15101
+13:10:49.781 [native] game boot heartbeat: video: 15101 guest flips, 15644 presented | draws=2015575
+13:11:04.182 [native] Frame stall: no guest flip for 20.0 s after flip 15101; VideoOut open=1, flip prepared=15101, flip taken=15101
+13:11:14.294 [native] game boot: Exit Game chosen; stopping after any save in progress
+13:11:19.398 [native] outcome: Exit Game
+13:11:21.464 [native] Frame stall ended after 37.3 s; VideoOut open=1, flip prepared=15101, flip taken=15101, present=15101
+13:11:23.954 [outcome] session: sos_android_014.log, pid 25632, 304 s
+13:11:23.954 [outcome] failed: yes
+13:11:23.954 [outcome] result: ended by SIGKILL
+13:11:23.954 [outcome] game screen result: native build: 20261224-195906-bda9e526
+13:11:23.954 [outcome] system exit record: signaled, status 9
+=== Android: the game froze and its launcher named the exit
+expect: frozen
+detail: no new frame for 37.3 s; left with Exit Game while the game was not responding
+13:06:19.426 [session] game session sos_android_015.log, build x
+13:06:20.247 [native] Runtime: first present
+13:11:04.182 [native] Frame stall: no guest flip for 20.0 s after flip 15101; flip prepared=15101
+13:11:14.294 [native] game boot: Exit Game chosen; stopping after any save in progress
+13:11:21.464 [native] Frame stall unresolved when the game was hidden or closed, after 37.3 s; flip prepared=15101
+13:11:23.954 [outcome] failed: yes
+13:11:23.954 [outcome] result: left with Exit Game while the game was not responding
+=== Android: a clipped 0.3.0 log that lost the start of the freeze
+expect: frozen
+detail: no new frame for 412.0 s; left with Exit Game
+13:06:19.426 [session] game session sos_android_035.log, build x
+13:06:20.247 [native] Runtime: first present
+13:17:30.182 [native] game boot heartbeat: video: 15101 guest flips, 15644 presented | draws=2015575
+13:17:31.294 [native] game boot: Exit Game chosen; stopping after any save in progress
+13:17:36.464 [native] Frame stall ended after 412.0 s; flip prepared=15101, flip taken=15101
+13:17:38.954 [outcome] result: ended by SIGKILL
+13:17:38.954 [outcome] game screen result: native build: x
+=== Android: a clipped log that lost the start of a load
+expect: normal_exit
+detail: ended normally
+13:06:19.426 [session] game session sos_android_036.log, build x
+13:06:20.247 [native] Runtime: first present
+13:17:30.182 [native] game boot heartbeat: video: 900 guest flips, 1000 presented | draws=2015
+13:17:31.464 [native] Frame stall ended after 12.0 s; flip prepared=901, flip taken=901
+13:17:38.954 [outcome] result: ended normally
+=== Android: a frozen game closed from outside
+expect: frozen
+detail: no new frame for 3.0 s; closed by the user (force stop or recent apps)
+13:06:19.426 [session] game session sos_android_016.log, build x
+13:06:20.247 [native] Runtime: first present
+13:10:47.153 [native] Frame stall: no guest flip for 3.0 s after flip 15101; flip prepared=15101
+13:11:23.954 [outcome] failed: no
+13:11:23.954 [outcome] result: closed by the user (force stop or recent apps)
+=== Android: not responding (ANR)
+expect: frozen
+detail: not responding (ANR)
+13:06:19.426 [session] game session sos_android_017.log, build x
+13:06:20.247 [native] Runtime: first present
+13:11:23.954 [outcome] failed: yes
+13:11:23.954 [outcome] result: not responding (ANR)
+=== Android: a long load that ended, then a normal Exit Game
+expect: normal_exit
+detail: ended normally
+13:06:19.426 [session] game session sos_android_018.log, build x
+13:06:20.247 [native] Runtime: first present
+13:07:04.182 [native] Frame stall: no guest flip for 20.0 s after flip 900; flip prepared=900
+13:07:09.182 [native] Frame stall ended after 25.0 s; flip prepared=901, flip taken=901
+13:11:14.294 [native] game boot: Exit Game chosen; stopping after any save in progress
+13:11:23.954 [outcome] failed: no
+13:11:23.954 [outcome] result: ended normally
+=== Android: a freeze while hidden, then more frames
+expect: normal_exit
+13:06:19.426 [session] game session sos_android_019.log, build x
+13:06:20.247 [native] Runtime: first present
+13:07:04.182 [native] Frame stall: no guest flip for 20.0 s after flip 900; flip prepared=900
+13:07:09.182 [native] Frame stall unresolved when the game was hidden or closed, after 25.0 s; flip prepared=900
+13:07:30.182 [native] game boot heartbeat: video: 1290 guest flips, 1400 presented | draws=2015
+13:11:14.294 [native] game boot: Exit Game chosen; stopping after any save in progress
+13:11:23.954 [outcome] result: ended normally
+=== Android: Exit Game in a short load
+expect: normal_exit
+detail: no new frame for 3.0 s; ended normally
+13:06:19.426 [session] game session sos_android_020.log, build x
+13:06:20.247 [native] Runtime: first present
+13:07:04.182 [native] Frame stall: no guest flip for 3.0 s after flip 900; flip prepared=900
+13:07:05.294 [native] game boot: Exit Game chosen; stopping after any save in progress
+13:07:07.954 [outcome] result: ended normally
+=== Android: Exit Game, but the shutdown did not finish
+expect: exit_incomplete
+detail: left with Exit Game; the shutdown did not finish, so the app ended its own process
+13:06:19.426 [session] game session sos_android_021.log, build x
+13:06:20.247 [native] Runtime: first present
+13:11:14.294 [native] game boot: Exit Game chosen; stopping after any save in progress
+13:11:23.954 [outcome] failed: yes
+13:11:23.954 [outcome] result: ended by SIGKILL
+13:11:23.954 [outcome] game screen result: The boot did not stop in time; the worker process was ended. See the diagnostic log.
+=== Android: Exit Game, unfinished, as the launcher writes it now
+expect: exit_incomplete
+detail: left with Exit Game, but the shutdown did not finish
+13:06:19.426 [session] game session sos_android_033.log, build x
+13:06:20.247 [native] Runtime: first present
+13:11:23.954 [outcome] failed: yes
+13:11:23.954 [outcome] result: left with Exit Game, but the shutdown did not finish
+=== Android: the game stopped by itself
+expect: ended_unexpectedly
+detail: the game stopped before the player left
+13:06:19.426 [session] game session sos_android_034.log, build x
+13:06:20.247 [native] Runtime: first present
+13:11:23.954 [outcome] failed: yes
+13:11:23.954 [outcome] result: the game stopped before the player left
+=== Android: a SIGKILL from outside
+expect: killed
+detail: ended by SIGKILL
+13:06:19.426 [session] game session sos_android_022.log, build x
+13:06:20.247 [native] Runtime: first present
+13:11:23.954 [outcome] failed: yes
+13:11:23.954 [outcome] result: ended by SIGKILL
+13:11:23.954 [outcome] system exit record: signaled, status 9
+=== Android: a SIGKILL found when the launcher came back
+expect: killed
+detail: ended by SIGKILL
+13:06:19.426 [session] game session sos_android_023.log, build x
+13:06:20.247 [native] Runtime: first present
+13:11:23.954 [outcome] result: ended by SIGKILL
+13:11:23.954 [outcome] game screen result: unknown (the launcher was not running when the game ended)
+=== Android: closed by the player
+expect: killed
+detail: closed by the user
+13:06:19.426 [session] game session sos_android_024.log, build x
+13:06:20.247 [native] Runtime: first present
+13:11:23.954 [outcome] failed: no
+13:11:23.954 [outcome] result: closed by the user (force stop or recent apps)
+=== Android: low memory
+expect: memory_failure
+detail: ended by the system for low memory
+13:06:19.426 [session] game session sos_android_025.log, build x
+13:06:20.247 [native] Runtime: first present
+13:11:23.954 [outcome] failed: yes
+13:11:23.954 [outcome] result: ended by the system for low memory
+=== Android: a native crash while playing
+expect: crash
+detail: last stage: game running; native crash (SIGSEGV)
+13:06:19.426 [session] game session sos_android_026.log, build x
+13:06:20.247 [native] Runtime: first present
+13:06:20.248 [native] Stage: game running started +818 ms (after guest entry, 358 ms)
+FATAL signal 0xb address 0x64de353000 pc 0x78aea13024
+13:11:23.954 [outcome] failed: yes
+13:11:23.954 [outcome] result: native crash (SIGSEGV)
+13:11:23.954 [outcome] abort message: Out of memory
+=== Android: a native crash the system recorded only as a signal
+expect: crash
+detail: ended by SIGABRT
+13:06:19.426 [session] game session sos_android_027.log, build x
+13:06:20.247 [native] Runtime: first present
+13:11:23.954 [outcome] result: ended by SIGABRT
+=== Android: a Java crash before the first frame
+expect: startup_crash
+detail: Java crash
+13:06:19.426 [session] game session sos_android_028.log, build x
+13:06:19.900 [native] Stage: renderer initialization started +136 ms (after runtime initialization, 56 ms)
+13:06:23.954 [outcome] failed: yes
+13:06:23.954 [outcome] result: Java crash
+=== Android: killed before the first frame
+expect: startup_hang
+detail: last stage: renderer initialization
+13:06:19.426 [session] game session sos_android_029.log, build x
+13:06:19.900 [native] Stage: renderer initialization started +136 ms (after runtime initialization, 56 ms)
+13:06:23.954 [outcome] result: ended by SIGKILL
+=== Android: the device was lost
+expect: device_lost
+13:06:19.426 [session] game session sos_android_030.log, build x
+13:06:20.247 [native] Runtime: first present
+13:06:30.247 [native] GPU device lost: first detected in vkQueueSubmit (site submit)
+13:06:33.954 [outcome] result: the process exited (status 25)
+=== Android: no outcome was written yet
+expect: ended_unexpectedly
+detail: without a closing record
+13:06:19.426 [session] game session sos_android_031.log, build x
+13:06:20.247 [native] Runtime: first present
+=== Android: the launcher's own log, no PLAY
+expect: launcher_no_play
+detail: the launcher was closed
+13:06:10.000 [session] launcher session sos_android_032.log, build x
+13:06:11.000 [native] Launcher: shown
+13:06:15.000 [worker 100] END launcher (0)
+=== Android: the launcher's own log after a game
+expect: unknown
+detail: the game session has its own, sos_android_014.log
+13:06:10.000 [session] launcher session sos_android_013.log, build x
+13:06:11.000 [native] Launcher: shown
+13:06:19.426 [worker 100] game session log: sos_android_014.log

@@ -11,7 +11,7 @@ tc_names_cached=()
 tc_run_note=''
 
 # Suites whose verdict follows the timing or the load of the machine: run every time, reused only inside one validation run.
-tc_timing_suites=' frame-pacing frame-stall map-screenshots umtx runtime-hot-path stream '
+tc_timing_suites=' frame-pacing frame-stall map-screenshots umtx runtime-hot-path stream android-tutorial-freeze '
 
 tc_sha() { sha256sum | cut -d' ' -f1; }
 tc_text_sha() { printf '%s' "$1" | tc_sha; }
@@ -70,6 +70,7 @@ tc_state_digest() {
         for tool in "$CC" "$CXX" cmake ninja python3 pwsh javac git; do
             command -v "$tool" >/dev/null && echo "$tool=$("$tool" --version 2>&1 | head -n 1)" || echo "$tool=absent"
         done
+        echo "report_node=${report_node:-absent}"
         ldd --version 2>&1 | head -n 1
         pkg-config --modversion sdl3 openssl zlib 2>&1 | tr '\n' ' '
         echo

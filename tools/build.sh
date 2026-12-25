@@ -141,6 +141,17 @@ pass=0
 fail=0
 skipped=0
 now_ms() { date +%s%3N; }
+# The Node.js that can run the lobby server: the one of this Linux, or in WSL the one of its Windows.
+find_report_node() {
+    local candidate
+    for candidate in "$(command -v node || true)" '/mnt/c/Program Files/nodejs/node.exe'; do
+        [[ -x $candidate ]] || continue
+        timeout 20 "$candidate" -e 'const [a, b] = process.versions.node.split("."); process.exit(a * 100 + +b >= 2213 ? 0 : 1)' </dev/null >/dev/null 2>&1 || continue
+        printf '%s' "$candidate"
+        return 0
+    done
+}
+report_node=$(find_report_node)
 . "$root/tools/_test_cache.sh"
 tc_init
 if ((tc_enabled)); then echo "==> Linux result cache ($tc_mode): $tc_root"; else echo "==> Linux result cache: off (${tc_why:-disabled})"; fi
@@ -223,6 +234,18 @@ run_suite "umtx" bash -c "
     '$CC' -std=gnu11 -Wall -Wextra -O1 -pthread -I'$root/src' -I'$root/launcher' -I'$root/gpu/shim' \
         '$root/tests/umtx_tests.c' '$root/src/runtime_umtx.c' -o '$tmp/umtx_tests' &&
     '$tmp/umtx_tests'
+"
+
+stall_report_test="
+    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -pthread -I'$root/src' \
+        '$root/tests/stall_report_tests.c' '$root/src/runtime_stall.c' '$root/src/host_costs.c' -o '$tmp/stall_report_tests' &&
+    timeout 60 '$tmp/stall_report_tests'
+"
+# The collector's stop of all threads over a translating backend, as on Android, and the report of a freeze (mutations:
+# tools/test_android_tutorial_freeze.ps1 and tools/test_frame_stall.ps1)
+run_suite "android-tutorial-freeze" bash -c "
+    CC='$CC' CXX='$CXX' sh '$root/tests/translated_gc_stop_build.sh' '$root' '$tmp/translated_gc_stop' &&
+    timeout 120 '$tmp/translated_gc_stop/translated_gc_stop_tests' && $stall_report_test
 "
 
 run_suite "posix-sigpipe" bash -c "
@@ -334,11 +357,7 @@ run_suite "save-backup" bash -c "
 "
 
 # SOS-8RNBA6 (DEBUG_SAULO, temporary): frame stall report logic; the thread-layer half is Windows-only in tools/test.ps1.
-run_suite "frame-stall" bash -c "
-    '$CC' -std=gnu11 -Wall -Wextra -Werror -O1 -pthread -I'$root/src' \
-        '$root/tests/stall_report_tests.c' '$root/src/runtime_stall.c' '$root/src/host_costs.c' -o '$tmp/stall_report_tests' &&
-    '$tmp/stall_report_tests'
-"
+run_suite "frame-stall" bash -c "$stall_report_test"
 run_suite "performance" bash -c "
     '$CXX' -std=c++23 -Wall -Wextra -O1 -pthread -I'$root/src' -I'$root/gpu/shim' -DSOS_SOURCE_DIR=$root \
         '$root/tests/performance_tests.cpp' -o '$tmp/performance_tests' &&
@@ -638,6 +657,26 @@ run_suite "android-storage" bash -c "
         '$root/launcher/crypto_openssl.cpp' '$root/launcher/log_scrubber.cpp' \
         $ssl_libs $zlib_libs -o '$tmp/android_storage_tests' &&
     timeout 300 '$tmp/android_storage_tests'
+"
+# The Bug Report of the Android app: its package, then the way through a local service (mutations: tools/test_android_bug_report.ps1).
+report_suite=android-bug-report
+if [[ -z $report_node ]]; then
+    report_suite=android-bug-report-package # not a pass of the whole suite
+    selected android-bug-report && [[ -n $only ]] && only_patterns+=("$report_suite")
+    skip_suite "android-bug-report" missing-dependency \
+        "only its package is tested; the local service needs Node.js 22.13 or newer in this Linux, or in Windows under C:\\Program Files\\nodejs"
+fi
+run_suite "$report_suite" bash -c "
+    mkdir '$tmp/android_report' &&
+    '$CXX' -std=c++20 -Wall -Wextra -Werror -O1 -pthread -I'$root/launcher' -I'$root/src' -I'$root/tests' $ssl_cflags \
+        '$root/tests/android_bug_report_tests.cpp' '$root/launcher/bug_report.cpp' '$root/launcher/bug_report_link.cpp' \
+        '$root/launcher/report_history.cpp' '$root/launcher/log_scrubber.cpp' '$root/launcher/game_profile.cpp' \
+        '$root/launcher/localization/ui_text.cpp' '$root/launcher/crypto_openssl.cpp' '$root/src/net/json.cpp' \
+        '$root/src/net/websocket.cpp' '$root/src/net/websocket_posix.cpp' '$root/src/net/report_link.cpp' \
+        $ssl_libs -o '$tmp/android_bug_report_tests' &&
+    timeout 60 '$tmp/android_bug_report_tests' '$root/tests/fixtures' '$tmp/android_report' &&
+    { [[ -z '$report_node' ]] || bash '$root/tests/android_bug_report_service.sh' '$root' '$report_node' \
+        '$tmp/android_bug_report_tests' '$tmp/android_report_service'; }
 "
 mkdir "$tmp/mobile_launcher"
 mobile_objects=()

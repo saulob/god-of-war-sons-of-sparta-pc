@@ -121,17 +121,46 @@ void runtime_thread_wake_condition(void *cond, void *mutex);
 void runtime_thread_track_waits(int enabled);
 int runtime_thread_tracking_waits(void);
 void runtime_thread_note_wait(const char *point, uintptr_t object);
+/* DEBUG_SAULO: the same with the object's name (copied), what the wait needs and what the object had. */
+void runtime_thread_note_wait_on(const char *point, uintptr_t object, const char *name, uint64_t need, uint64_t have);
+typedef struct {
+    const char *point;
+    uintptr_t object, stack;
+    uint64_t since_ms, need, have;
+    char name[32];
+} RuntimeWaitNote;
+/* Around a signal handler, whose own waits replace the interrupted one's note. */
+void runtime_thread_save_wait(RuntimeWaitNote *out);
+void runtime_thread_restore_wait(const RuntimeWaitNote *saved);
+/* DEBUG_SAULO: the name of the thread with this id into `out`; 0 when there is none or the registry stays busy. */
+int runtime_thread_name_by_id(int32_t id, char *out, size_t size);
+/* `guest_address`: where runtime_thread_locate found it since; 0 outside translated guest code. */
+uint64_t runtime_thread_host_calls(int32_t id, uintptr_t *guest_address);
+void runtime_thread_locate(int32_t id);
 void runtime_thread_diag_dump(void);
 void runtime_sema_diag_dump(void);
 void runtime_signal_diag_dump(void);
-/* DEBUG_SAULO: a thread in a tracked wait for at least min_ms, with the stack words above the wait copied. */
+/* Interrupts a guest thread (its pthread_t) so that its GuestCpuActivity.rip is current; nothing on native execution. */
+void runtime_signal_interrupt(void *native);
+/* DEBUG_SAULO: a thread a stall report lists, with the stack words above its wait or last host call copied. In this
+ * order: the guest main thread, threads that have not taken a signal, threads in guest code, threads inside a signal
+ * handler, other threads in a tracked wait for at least min_ms. */
 typedef struct {
     char name[32];
-    const char *point;
+    const char *point; /* NULL: not in a tracked wait */
     uintptr_t object;
     uint64_t waited_ms;
     uintptr_t stack_address;
     size_t stack_words;
+    const char *no_stack; /* why stack_words is 0 */
+    char object_name[32];
+    uint64_t need, have;
+    char signals[64];
+    int32_t id;
+    uint64_t host_calls; /* 0: not known on this backend; the rest is about the last one */
+    uint64_t host_caller;
+    const char *host_call;
+    int in_host_call;
 } RuntimeWaitingThread;
 size_t runtime_thread_waiting(RuntimeWaitingThread *rows, size_t max_rows, uint64_t min_ms, uintptr_t *words,
                               size_t words_per_row);
@@ -373,9 +402,13 @@ typedef struct RuntimeThreadSignals {
     uint64_t alt_size;
     uint32_t alt_flags;
     int in_sigwait, in_sigsuspend, suspend_interrupted;
+    int handling; /* the signal whose handler runs */
+    uint64_t raised_ms, handling_ms;
 } RuntimeThreadSignals;
 /* NULL handle: the calling thread. NULL result: not a live guest thread. */
 RuntimeThreadSignals *runtime_thread_signals(void *handle);
+/* The calling thread's, without giving a host thread a guest record: NULL when it has none. */
+RuntimeThreadSignals *runtime_thread_own_signals(void);
 void *runtime_thread_native_handle(void *handle);
 uintptr_t runtime_signal_resolve(const char *name);
 /* Delivers signals queued for the calling thread before it was able to receive them. */

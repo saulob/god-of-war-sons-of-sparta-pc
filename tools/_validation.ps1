@@ -188,12 +188,13 @@ function Get-ValidationFailureRank([string]$Line) {
     return 1
 }
 
-# The same failure told in the folder of each temporary workspace is one failure: directories and numbers of a mutation
-# are dropped from the key, never from the log.
-function Get-ValidationFailureKey([string]$Line) {
-    $key = $Line -replace '(?:[A-Za-z]:)?(?:[\\/][^\\/\s:"''<>|]+)+[\\/]([^\\/\s:"''<>|]+)', '$1'
-    $key = $key -replace "(?<=^\[fail\s*\]\s+mutation\s)'.*'(?=\s+(compiles|did not compile|was not detected))", "'*'"
-    return $key
+# The same failure told in the folder of each temporary workspace is one failure, and so is one failure of many mutations: the
+# directories are left out of the text, and the mutation's name out of the key only.
+function Get-ValidationFailureText([string]$Line) {
+    return $Line -replace '(?:[A-Za-z]:)?(?:[\\/][^\\/\s:"''<>|]+)+[\\/]([^\\/\s:"''<>|]+)', '$1'
+}
+function Get-ValidationFailureKey([string]$Text) {
+    return $Text -replace "(?<=^\[fail\s*\]\s+mutation\s)'.*'(?=\s+(compiles|did not compile|was not detected))", "'*'"
 }
 
 # Every failure line with what explains it below, repeats counted and ranked by what they say. A line a test prints for a
@@ -214,10 +215,16 @@ function Get-ValidationFailures([string]$Path) {
         while ($null -ne ($line = $reader.ReadLine())) {
             $line = $line -replace "$([char]27)\[[0-9;?]*[A-Za-z]", ''
             if ($line -cnotmatch $passed -and $line -cmatch $pattern) {
-                $last = Get-ValidationFailureKey $line.Trim()
-                if ($found.Contains($last)) { $found[$last].Count++; $context = 0; continue }
+                $text = Get-ValidationFailureText $line.Trim()
+                $last = Get-ValidationFailureKey $text
+                if ($found.Contains($last)) {
+                    $found[$last].Count++
+                    if ($text -cne $found[$last].Text -and -not $found[$last].Others.Contains($text)) { $found[$last].Others.Add($text) }
+                    $context = 0
+                    continue
+                }
                 if ($found.Count -ge 100) { break }
-                $found[$last] = [pscustomobject]@{ Text = $last; Line = $line.Trim(); Count = 1; Context = @(); Rank = (Get-ValidationFailureRank $last); Order = $found.Count }
+                $found[$last] = [pscustomobject]@{ Text = $text; Line = $line.Trim(); Count = 1; Context = @(); Others = (New-Object 'System.Collections.Generic.List[string]'); Rank = (Get-ValidationFailureRank $last); Order = $found.Count }
                 $loose = $line -cmatch '^\* What went wrong:'
                 $context = 5
             } elseif ($context -gt 0 -and $line.Trim() -and $line -cnotmatch $passed -and ($loose -or $line -cmatch '^\s+\S|^\s*>>>|^(expected|actual|observed|got|value|symbol|location)\b')) {
@@ -226,6 +233,11 @@ function Get-ValidationFailures([string]$Path) {
             } else { $context = 0 }
         }
     } finally { $reader.Dispose() }
+    foreach ($entry in $found.Values) {
+        if (-not $entry.Others.Count) { continue }
+        $names = @($entry.Others | Select-Object -First 5 | ForEach-Object { [regex]::Match($_, "'.*'").Value }) -join ', '
+        $entry.Context += "also: $names$(if ($entry.Others.Count -gt 5) { " and $($entry.Others.Count - 5) more" })"
+    }
     return @($found.Values | Sort-Object -Property @{ Expression = { $_.Rank } }, @{ Expression = { $_.Order } })
 }
 

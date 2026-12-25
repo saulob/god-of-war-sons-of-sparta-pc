@@ -31,6 +31,7 @@ FILE *sos_stderr_stream(void) { return stdout; }
 void sos_thread_label_set(const char *name) { (void)name; }
 void runtime_thread_keys_cleanup(void) {}
 void runtime_signal_deliver_pending(void) {}
+void runtime_signal_interrupt(void *native) { (void)native; }
 int runtime_signal_deliverable(void) { return 0; }
 void runtime_module_tls_release(void) {}
 void compat_sleep_ns(uint64_t ns) { Sleep((DWORD)(ns / 1000000)); }
