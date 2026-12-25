@@ -21,7 +21,7 @@ $builds = @('CUSA57767-1.00', 'CUSA57767-1.01')
 $engine = 'src/sos_cheat_patch.c'
 $tests = @(
     @{ Name = 'selftest'; Sources = @('tests/fex_support.cpp', 'src/guest_selftest.c', $engine); Define = '-DSOS_FEX_SELFTEST' }
-    @{ Name = 'interrupt'; Sources = @('tests/fex_interrupt_tests.cpp') }
+    @{ Name = 'interrupt'; Sources = @('tests/fex_interrupt_tests.cpp', 'src/runtime_signal.c') }
     @{ Name = 'hooks'; Sources = @('tests/hook_engine_tests.c', $engine) }
     @{ Name = 'map-points'; Sources = @('tests/reveal_map_points_model_tests.c', $engine) }
     @{ Name = 'skip-dialogue'; Sources = @('tests/skip_dialogue_tests.c', $engine, 'src/sos_skip_intro.c', 'src/sos_reveal_full_map.c'); Images = 'paths' }
@@ -35,9 +35,12 @@ $tests = @(
 )
 $mutations = @(
     @{ Test = 'interrupt'; File = 'src\guest_cpu_fex.cpp'; Old = 'FEXCore::Config::Set(FEXCore::Config::CONFIG_GDBSERVER, "1");'; New = ''
-        What = 'translated code has no checks (v0.3.0)'; Expect = 'conditional back-edge: translated code without a host call is stopped' }
+        What = 'translated code has no checks (v0.3.0)'; Expect = 'conditional back-edge: translated code without a host call is stopped'; Show = 'ns per turn' }
     @{ Test = 'interrupt'; File = 'src\guest_cpu_fex.cpp'; Old = 'state.gregs[i] = machine.regs[registers.SRAGPRMapping[i]];'; New = '(void)machine.regs[registers.SRAGPRMapping[i]];'
         What = 'the handler sees the registers of an earlier host call'; Expect = "the handler sees the guest's registers" }
+    # bionic keeps the signals below SIGRTMIN for itself and never blocks them, so the stop is lost in the fault handler.
+    @{ Test = 'interrupt'; File = 'src\runtime_signal.c'; Old = 'static int preempt_signal_num(void) { return SIGRTMIN + 1; }'; New = 'static int preempt_signal_num(void) { return SIGRTMIN - 2; }'
+        What = 'the interrupt uses a signal bionic does not block'; Expect = 'a signal that is still pending does not hold the thread' }
     @{ Test = 'hooks'; File = 'src\sos_cheat_patch.c'; Old = 'if (result == SOS_CHEAT_WRITE_DONE) sos_guest_code_changed(block, SOS_CHEAT_ATOMIC_BLOCK);'; New = ''
         What = 'a written hook does not invalidate the translated code'; Expect = 'plain stub' }
     @{ Test = 'hooks'; File = 'src\guest_cpu_fex.cpp'; Old = 'for (auto* thread : g_threads) g_context'; New = 'for (auto* thread : g_threads) if (thread == t_host.fex) g_context'
@@ -61,7 +64,7 @@ $mutations = @(
 )
 
 foreach ($test in $tests) { foreach ($key in 'Define', 'Images', 'Sandbox') { if (-not $test.ContainsKey($key)) { $test[$key] = '' } } }
-foreach ($m in $mutations) { if (-not $m.ContainsKey('With')) { $m.With = @() } }
+foreach ($m in $mutations) { if (-not $m.ContainsKey('With')) { $m.With = @() }; if (-not $m.ContainsKey('Show')) { $m.Show = '' } }
 foreach ($name in $Only) { if (-not @($tests | Where-Object { $_.Name -eq $name }).Count) { throw "unknown test '$name': $(($tests | ForEach-Object { $_.Name }) -join ', ')" } }
 $selected = @($tests | Where-Object { -not $Only.Count -or $Only -contains $_.Name })
 
@@ -209,6 +212,7 @@ try {
                 $images += $build
             }
         }
+        $passed = @()
         foreach ($test in $selected) {
             Send-File (Join-Path $temp "fex_$($test.Name)") "fex_$($test.Name)"
             $run = Invoke-DeviceTest $test "fex_$($test.Name)" ($images.Count -eq $builds.Count)
@@ -217,13 +221,17 @@ try {
             $last = @($run.Text -split "`r?`n" | Where-Object { $_ -match 'checks?,|passed' } | Select-Object -Last 1)
             $detail = if ($run.State -eq 'PASS') { "$last" } else { "exit $($run.Code) $($run.Error)" }
             Write-Host "FEX|$($test.Name)|$($run.State)|$($detail.Trim())"
-            if ($run.State -ne 'PASS') { Write-Host "  [fail] $($test.Name) on the real FEXCore: $($run.State)"; $result = 1 }
+            if ($run.State -ne 'PASS') { Write-Host "  [fail] $($test.Name) on the real FEXCore: $($run.State)"; $result = 1 } else { $passed += $test.Name }
         }
         $index = 0
         $detected = 0
         $chosen = @($mutations | Where-Object { -not $NoMutations -and (-not $Only.Count -or $Only -contains $_.Test) })
         $mutants = @()
-        foreach ($m in $chosen) {
+        foreach ($m in @($chosen | Where-Object { $passed -notcontains $_.Test })) {
+            Write-Host "  [fail] FEX mutation '$($m.What)' not judged: $($m.Test) does not pass unchanged"
+            $result = 1
+        }
+        foreach ($m in @($chosen | Where-Object { $passed -contains $_.Test })) {
             $index++
             $folder = Join-Path $temp "mutation$index"
             $copy = Copy-ToWorkspace $folder (Join-Path $root $m.File) $m.File
@@ -256,15 +264,20 @@ try {
                     $run = Invoke-DeviceTest $mutant.Test 'mutant' ($images.Count -eq $builds.Count)
                     $expected = @($run.Text -split "`r?`n" | Where-Object { $_ -match '\[fail\]|FAIL|^CRASH' -and $_.Contains($m.Expect) }).Count
                     if ($run.State -eq 'PASS') { Write-Host "  [fail] FEX mutation '$($m.What)' was not detected"; $result = 1 }
+                    elseif ($run.State -eq 'TIMEOUT') { Write-Host "  [fail] FEX mutation '$($m.What)' timed out: not a detection"; $result = 1 }
                     elseif (-not $expected) {
                         Write-Host "  [fail] FEX mutation '$($m.What)' failed for another reason ($($run.State))"
                         $run.Text -split "`r?`n" | Select-Object -Last 12 | ForEach-Object { Write-Host "    $_" }
                         $result = 1
-                    } else { Write-Host "  FEX mutation detected: $($m.What)"; $detected++ }
+                    } else {
+                        Write-Host "  FEX mutation detected: $($m.What)"
+                        if ($m.Show) { $run.Text -split "`r?`n" | Where-Object { $_.Contains($m.Show) } | ForEach-Object { Write-Host "    mutant: $($_.Trim())" } }
+                        $detected++
+                    }
                 }
             }
-            Write-Host "FEX mutations: $detected of $($mutants.Count) rejected for the expected reason"
         }
+        if ($chosen.Count) { Write-Host "FEX mutations: $detected of $($chosen.Count) rejected for the expected reason" }
         Write-Host "Real FEXCore: $($selected.Count) programs on $($images -join ' and ') boot images"
     }
 } finally {

@@ -90,7 +90,9 @@ try {
     $tc = Resolve-Toolchain 'auto'
     $env:PATH = "$($tc.Bin);$env:PATH"
     $clangxx = Join-Path $tc.Bin 'clang++.exe'
-    $flags = @('--target=x86_64-w64-mingw32', '-std=c++20', '-Wall', '-Wextra', '-O1')
+    $version = [regex]::Match((Get-Content -LiteralPath (Join-Path $root 'CMakeLists.txt') -Raw),
+        'project\(sons_of_sparta_pc VERSION (\d+\.\d+\.\d+)').Groups[1].Value
+    $flags = @('--target=x86_64-w64-mingw32', '-std=c++20', '-Wall', '-Wextra', '-O1', (Get-StringDefine 'SOS_PORT_VERSION' $version))
     $includes = @('-I', (Join-Path $root 'launcher'), '-I', (Join-Path $root 'src'), '-I', (Join-Path $root 'tests'), '-I', (Join-Path (Split-Path $tc.Bin -Parent) 'include'))
     $test = Join-Path $root 'tests\android_bug_report_tests.cpp'
     $report = Join-Path $root 'launcher\bug_report.cpp'

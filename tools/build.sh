@@ -684,7 +684,8 @@ if [[ -z $report_node ]]; then
 fi
 run_suite "$report_suite" bash -c "
     mkdir '$tmp/android_report' &&
-    '$CXX' -std=c++20 -Wall -Wextra -Werror -O1 -pthread -I'$root/launcher' -I'$root/src' -I'$root/tests' $ssl_cflags \
+    '$CXX' -std=c++20 -Wall -Wextra -Werror -O1 -pthread -DSOS_PORT_VERSION='\"$port_version\"' \
+        -I'$root/launcher' -I'$root/src' -I'$root/tests' $ssl_cflags \
         '$root/tests/android_bug_report_tests.cpp' '$root/launcher/bug_report.cpp' '$root/launcher/bug_report_link.cpp' \
         '$root/launcher/report_history.cpp' '$root/launcher/log_scrubber.cpp' '$root/launcher/game_profile.cpp' \
         '$root/launcher/localization/ui_text.cpp' '$root/launcher/crypto_openssl.cpp' '$root/src/net/json.cpp' \

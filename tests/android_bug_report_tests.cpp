@@ -84,7 +84,7 @@ bool IsValidUtf8(std::string_view text) {
     return true;
 }
 
-ReportFacts Facts() { return {"0.3.1", "CUSA57767 1.01", "1.01", "CUSA57767", "Android 13 (API 33)"}; }
+ReportFacts Facts() { return {SOS_PORT_VERSION, "CUSA57767 1.01", "1.01", "CUSA57767", "Android 13 (API 33)"}; }
 
 // The package of one log, as the Bug Report page builds it from the app's log folder.
 std::optional<BugReportPackage> PackageOf(const fs::path& logs, std::string_view content, const PrivateFacts& private_facts = {}) {
