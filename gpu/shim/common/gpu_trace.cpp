@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include "common/gpu_trace.h"
+#include "common/gpu_trace_ring.h"
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -25,18 +26,7 @@ namespace {
 
 constexpr s32 DeviceLostResult = DeviceLost::DeviceLostResult;
 
-// One ring slot. `seq` is 0 while a writer fills the slot and the event's sequence number once it is complete; `check`
-// covers every field, so a slot two writers raced over (the ring wrapped under a stalled writer) is never printed.
-struct Entry {
-    std::atomic<u64> seq{};
-    std::atomic<u64> check{};
-    std::atomic<u32> event{};
-    std::atomic<u32> thread{};
-    std::atomic<u64> args[4]{};
-};
-
-std::array<Entry, Capacity> ring;
-std::atomic<u64> next_seq{1};
+constinit EventRing<Capacity, MaxWriters> ring;
 
 struct GraphicsUse {
     std::atomic<u64> vs{}, gs{}, ps{};
@@ -70,15 +60,6 @@ std::atomic<bool> dumped{};
 
 char device_identity[192];
 
-u64 Mix(u64 seq, u32 event, u32 thread, const u64 (&args)[4]) noexcept {
-    u64 hash = (seq + 0x9E3779B97F4A7C15ull) ^ (u64(event) << 32 | thread);
-    for (const u64 arg : args) {
-        hash = (hash ^ arg) * 0x100000001B3ull;
-        hash ^= hash >> 29;
-    }
-    return hash | 1; // never 0
-}
-
 u32 OsThreadId() noexcept {
 #ifdef _WIN32
     return u32(GetCurrentThreadId());
@@ -94,28 +75,6 @@ u32 ThreadId() noexcept {
 
 void CopyText(char* out, size_t size, const char* text) noexcept {
     DeviceLost::CopyDriverText(out, size, text, text ? std::strlen(text) : 0);
-}
-
-bool ReadEntry(u64 seq, EventRecord& out) noexcept {
-    const Entry& entry = ring[seq % Capacity];
-    if (entry.seq.load(std::memory_order_acquire) != seq) {
-        return false;
-    }
-    const u32 event = entry.event.load(std::memory_order_relaxed);
-    const u32 thread = entry.thread.load(std::memory_order_relaxed);
-    const u64 args[4] = {entry.args[0].load(std::memory_order_relaxed), entry.args[1].load(std::memory_order_relaxed),
-                         entry.args[2].load(std::memory_order_relaxed), entry.args[3].load(std::memory_order_relaxed)};
-    const u64 check = entry.check.load(std::memory_order_relaxed);
-    std::atomic_thread_fence(std::memory_order_acquire);
-    if (entry.seq.load(std::memory_order_relaxed) != seq || check != Mix(seq, event, thread, args) ||
-        event >= u32(Event::Count)) {
-        return false;
-    }
-    out.seq = seq;
-    out.event = Event(event);
-    out.thread = thread;
-    std::copy(std::begin(args), std::end(args), out.args);
-    return true;
 }
 
 const char* TimelineText(u64 timeline) noexcept {
@@ -301,32 +260,11 @@ void PrintThreadNames(const EventRecord* events, u32 count) noexcept {
 } // namespace
 
 void Record(Event event, u64 a, u64 b, u64 c, u64 d) noexcept {
-    const u64 seq = next_seq.fetch_add(1, std::memory_order_relaxed);
-    Entry& entry = ring[seq % Capacity];
-    const u32 thread = ThreadId();
-    const u64 args[4] = {a, b, c, d};
-    entry.seq.store(0, std::memory_order_relaxed);
-    std::atomic_thread_fence(std::memory_order_release);
-    entry.event.store(u32(event), std::memory_order_relaxed);
-    entry.thread.store(thread, std::memory_order_relaxed);
-    for (u32 i = 0; i < 4; ++i) {
-        entry.args[i].store(args[i], std::memory_order_relaxed);
-    }
-    entry.check.store(Mix(seq, u32(event), thread, args), std::memory_order_relaxed);
-    entry.seq.store(seq, std::memory_order_release);
+    ring.Write(event, ThreadId(), {a, b, c, d});
 }
 
 u32 ReadEvents(EventRecord* out, u32 capacity) noexcept {
-    const u64 last = next_seq.load(std::memory_order_acquire) - 1;
-    const u64 window = std::min<u64>(capacity, Capacity);
-    const u64 first = last >= window ? last - window + 1 : 1;
-    u32 count = 0;
-    for (u64 seq = first; seq <= last && count < capacity; ++seq) {
-        if (ReadEntry(seq, out[count])) {
-            ++count;
-        }
-    }
-    return count;
+    return ring.Read(out, capacity);
 }
 
 void DescribeEvent(const EventRecord& record, char* out, size_t size) noexcept {

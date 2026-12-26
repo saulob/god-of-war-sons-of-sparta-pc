@@ -40,6 +40,9 @@ function run(file, args, seconds = 20) {
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 const settings = (env) => Object.entries(env).map(([key, value]) => `${key}=${value}`).join(' ');
 
+// Written by the shell that is about to become the program: from here on the time is the program's, not wsl.exe's or adb's.
+const up = '@up';
+
 // This PC's address on the way to another one; nothing is sent.
 export function addressTowards(remote) {
   return new Promise((resolve, reject) => {
@@ -118,7 +121,7 @@ class Linux {
   }
   program(exe, args, env = {}) {
     const line = args.map((a) => quote(a.replace('@', `${this.folder}/`))).join(' ');
-    return start('wsl.exe', ['-d', this.distro, '-e', 'sh', '-c', `cd ${quote(this.folder)} && ${settings(env)} exec ./${exe} ${line}`]);
+    return start('wsl.exe', ['-d', this.distro, '-e', 'sh', '-c', `cd ${quote(this.folder)} && echo ${up} && ${settings(env)} exec ./${exe} ${line}`]);
   }
   end(peer) { this.shell(`pkill -KILL -f ${quote(`${this.folder}/${peer.folder} `)}`); }
   tool(exe, args, seconds) { return run('wsl.exe', ['-d', this.distro, '-e', 'sh', '-c', `cd ${quote(this.folder)} && exec timeout ${seconds} ./${exe} ${args.replace('@', this.folder)}`], seconds + 10); }
@@ -145,7 +148,7 @@ class Android {
   }
   program(exe, args, env = {}) {
     const line = args.map((a) => a.replace('@', `${this.folder}/`)).join(' ');
-    return start(this.adb, ['-s', this.serial, 'shell', '-T', `cd ${this.folder} && ${settings(env)} exec ./${exe} ${line}`]);
+    return start(this.adb, ['-s', this.serial, 'shell', '-T', `cd ${this.folder} && echo ${up} && ${settings(env)} exec ./${exe} ${line}`]);
   }
   end(peer) { this.shell(`pkill -KILL -f '${this.folder}/${peer.folder} '`); }
   // The device ends the program too when it takes too long.
@@ -176,15 +179,24 @@ export class Bridge {
 export class Unanswered extends Error {}
 
 export class Peer {
+  // As long as any other command through wsl.exe or adb may take.
+  static startSeconds = 20;
   constructor(machine, folder, build, seconds, { exe = 'crossplay_peer', env = {} } = {}) {
-    Object.assign(this, { machine, folder, lines: [], state: {}, ended: null, refusals: true });
+    Object.assign(this, { machine, folder, lines: [], state: {}, ended: null, refusals: true, running: false });
+    const asked = performance.now();
+    const begun = () => {
+      this.running = true;
+      this.lines.push(`${(performance.now() / 1000).toFixed(2)} started after ${((performance.now() - asked) / 1000).toFixed(2)} s`);
+    };
     this.child = machine.program(machine.name === 'windows' ? `${exe}.exe` : exe, [`@${folder}`, build, `${seconds}`], { SOS_STREAM_KBPS: '6000', ...env });
+    if (machine.name === 'windows') this.child.once('spawn', begun);
     let rest = '';
     const take = (chunk) => {
       const lines = (rest + chunk).split('\n');
       rest = lines.pop();
       for (const line of lines) {
-        if (line.startsWith('@{')) { try { this.state = JSON.parse(line.slice(1)); } catch { this.lines.push(line); } } else if (line.trim()) this.lines.push(`${(performance.now() / 1000).toFixed(2)} ${line.trimEnd()}`);
+        if (line.trim() === up) begun();
+        else if (line.startsWith('@{')) { try { this.state = JSON.parse(line.slice(1)); } catch { this.lines.push(line); } } else if (line.trim()) this.lines.push(`${(performance.now() / 1000).toFixed(2)} ${line.trimEnd()}`);
       }
     };
     this.child.stdout.setEncoding('utf8').on('data', take);
@@ -203,7 +215,13 @@ export class Peer {
     }
     throw new Unanswered(`${this.machine.label} did not answer '${command}'`);
   }
+  async started() {
+    const seconds = Peer.startSeconds;
+    for (const deadline = Date.now() + seconds * 1000; Date.now() < deadline && !this.running && this.ended === null;) await new Promise((resolve) => setTimeout(resolve, 20));
+    if (!this.running && this.ended === null) throw new Unanswered(`${this.machine.label} did not start the program in ${seconds} s`);
+  }
   async until(what, ready, seconds = 15) {
+    await this.started();
     const deadline = Date.now() + seconds * 1000;
     while (Date.now() < deadline) {
       const refused = this.refusals && [...this.state.notices ?? [], ...this.lines.filter((line) => line.includes('sign-in refused'))]
@@ -213,7 +231,7 @@ export class Peer {
       if (this.ended !== null) throw new Unanswered(`${this.machine.label} ended (${this.ended}) before: ${what}`);
       await new Promise((resolve) => setTimeout(resolve, 40));
     }
-    throw new Unanswered(`${this.machine.label}: not in ${seconds} s: ${what}`);
+    throw new Unanswered(`${this.machine.label}: not in ${Number(seconds.toFixed(1))} s: ${what}`);
   }
   // The program itself dies, not the wsl.exe or adb that carries its output.
   crash() { if (this.machine.end) this.machine.end(this); else this.child.kill(); }

@@ -1,6 +1,6 @@
 // dcp: an always-on, bounded record of the significant GPU operations, printed once when the device is lost or a GPU
-// assertion fails. Recording is lock-free and allocation-free: a few relaxed atomic stores per event, so it stays on in
-// release builds. The ticks of each timeline are the device-lost monitor's (common/device_lost.h); this record adds what
+// assertion fails. Recording never waits or allocates: a few atomic operations per event, so it stays on in release
+// builds. The ticks of each timeline are the device-lost monitor's (common/device_lost.h); this record adds what
 // led up to the loss: the last events, the pipelines of the submissions the GPU had not finished, the newest dispatches.
 // Every printed line starts with "GPU trace: " and the whole dump is bounded (MaxDumpLines lines of MaxLineChars).
 #pragma once
@@ -39,6 +39,7 @@ enum class Fallback : u64 {
 };
 
 inline constexpr u32 Capacity = 512;          // events kept, the newest ones
+inline constexpr u32 MaxWriters = 64;         // threads recording an event at once; one more drops its event
 inline constexpr u32 ComputePerSet = 256;     // distinct compute pipelines kept per submission
 inline constexpr u32 GraphicsPerSet = 64;     // distinct graphics pipelines kept per submission
 inline constexpr u32 GraphicsPrinted = 16;    // of those, printed
@@ -73,8 +74,8 @@ void VulkanFailure(const char* site, s32 vk_result, u64 tick = 0, Timeline timel
 // Prints the trace once; later calls print nothing.
 void Dump(const char* reason) noexcept;
 
-// A consistent copy of a ring event. ReadEvents copies the newest events, oldest first, and skips any slot a writer is
-// changing; it returns how many it copied.
+// A consistent copy of a ring event. ReadEvents copies the newest events, oldest first, and skips any event its
+// writer has not finished; it returns how many it copied.
 struct EventRecord {
     u64 seq;
     Event event;

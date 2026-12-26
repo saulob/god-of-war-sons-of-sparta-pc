@@ -101,6 +101,11 @@ window, audio device or production service is used. It is part of the default ru
 | `codec` | `tests\stream_codec_tests.cpp` on the device with MediaCodec and with x264 |
 | `mutation` | Twelve Android programs that lost one thing (the saved Online play ignored, the launcher's lock after PLAY, no encoder, no key frame at the start, no accepted invitation, no controls, another protocol build, friends or invitations of the other game version refused, always announcing 1.00, the 1.00 hooks used for 1.01, a launcher that does not ask to keep the invitation), a PC game that forgets the invitation before it is seated, and five lobby servers (equal game versions required, one direction only, only the friend list, any online protocol, a game version missing) must fail for that reason. A crash, a timeout or a program that does not build is a failure, never a detection |
 
+The limits of a case count from the start of its programs; starting one through `wsl.exe` or `adb` has its own limit of
+20 seconds. After a dropped lobby connection the player has 30 seconds to be back in the same session with a moving
+picture, and the picture rate (at least 20 a second) is measured once the stream of the game's size runs. A case reports how long
+the way back took. These are real-time limits: run the group with no other builds or test suites on the PC.
+
 What it does not prove: the game is not running, so its picture capture, the execution of its native Pit hooks and real
 play are outside it, and every machine is on one local network. Android with Android is two independent processes on the same device. A
 Windows peer listens on the loopback address only and reaches the others through a small UDP bridge in the test, so no

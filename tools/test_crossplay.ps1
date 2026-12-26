@@ -253,6 +253,8 @@ function Complete-MethodExtraction($Running, [string]$Folder) {
 # ----------------------------------------------------------------------------------------------------------------------------
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Write-GroupSkipped 'Node.js is not installed; the local lobby server cannot run'; exit 0 }
+& node (Join-Path $root 'tests\crossplay\machines_test.mjs') 2>&1 | ForEach-Object { Write-Host "$_" }
+if ($LASTEXITCODE -ne 0) { Write-Host '  [fail] the crossplay peers'; exit 1 }
 $result = 1
 $builds = 'CUSA57767-1.00', 'CUSA57767-1.01'
 $work = New-SosTestDirectory 'crossplay'

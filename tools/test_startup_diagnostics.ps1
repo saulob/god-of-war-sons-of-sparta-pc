@@ -27,6 +27,7 @@ try {
         'gpu/shim/common/device_lost.h',
         'gpu/shim/common/device_lost.cpp',
         'gpu/shim/common/gpu_trace.h',
+        'gpu/shim/common/gpu_trace_ring.h',
         'gpu/shim/common/gpu_trace.cpp',
         'gpu/shadps4/common/types.h',
         'gpu/shim/dcp_win_compat.h',

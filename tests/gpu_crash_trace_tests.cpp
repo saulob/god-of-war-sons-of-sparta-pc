@@ -1,12 +1,15 @@
-// Headless proof of the GPU crash trace (gpu/shim/common/gpu_trace.{h,cpp}): the lock-free ring keeps the newest events
-// in order and never prints a torn one, recording allocates nothing, the dump is bounded and printed once, it names the
+// Headless proof of the GPU crash trace (gpu/shim/common/gpu_trace.{h,cpp}, gpu_trace_ring.h): the ring keeps the
+// newest events in order whatever the order their writers finish in, never prints a torn one and never waits for a
+// stopped writer, recording allocates nothing, the dump is bounded and printed once, it names the
 // pipelines of the draw submissions the GPU had not finished and the newest dispatches, the production device-lost
 // monitor (SOS_SIMULATE_DEVICE_LOST) and a GPU assertion both print it before the process ends, and the Bug Report reads
 // its summary line from the real output. The same checks run against mutated copies from tools/test_gpu_crash_trace.ps1.
 // No window, GPU, launcher or game.
 #include <atomic>
 #include <cstdio>
+#include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <new>
 #include <string>
 #include <thread>
@@ -19,6 +22,7 @@
 #include "common/assert.h"
 #include "common/device_lost.h"
 #include "common/gpu_trace.h"
+#include "common/gpu_trace_ring.h"
 
 namespace {
 FILE* g_stream = nullptr;
@@ -228,18 +232,188 @@ void TestConcurrentWritersNeverTear() {
     }
     const u32 count = GT::ReadEvents(events, GT::Capacity);
     u32 final_consistent = 0;
+    bool consecutive = true;
     for (u32 i = 0; i < count; ++i) {
         final_consistent += Consistent(events[i]);
+        consecutive &= i == 0 || events[i].seq == events[i - 1].seq + 1;
     }
+    GT::Record(GT::Event::HeapBudget);
+    GT::EventRecord next{};
+    GT::ReadEvents(&next, 1);
     Check(seen > 0, "the reader saw events while the writers wrapped the ring");
     Check(torn == 0, "no event read during concurrent writes is torn (" + std::to_string(torn) + " of " +
                          std::to_string(seen) + ")");
     Check(disordered == 0, "events read during concurrent writes keep their order");
     Check(count == GT::Capacity && final_consistent == GT::Capacity,
           "after the writers the ring holds Capacity whole events");
+    Check(consecutive && count > 0 && events[count - 1].seq + 1 == next.seq,
+          "after the writers those are the newest events, none missing");
 }
 
-// The record path is a few relaxed atomic stores: no allocation, whatever is recorded.
+// Runs a test's code between two steps of a ring access, on the thread that makes it.
+struct RingStops {
+    static inline std::function<void(GT::RingStep, u64)> at;
+    static void At(GT::RingStep step, u64 seq) noexcept {
+        if (at) {
+            at(step, seq);
+        }
+    }
+    static void Once(GT::RingStep step, u64 seq, std::function<void()> run) {
+        at = [=, done = false](GT::RingStep now, u64 number) mutable {
+            if (!done && now == step && number == seq) {
+                done = true;
+                run();
+            }
+        };
+    }
+};
+
+template <u32 Writers>
+using SmallRing = GT::EventRing<4, Writers, RingStops>;
+
+// Each test numbers its events in the order their writes start, so a whole event carries its own sequence number.
+template <typename Ring>
+bool Put(Ring& ring, u64 number) {
+    return ring.Write(GT::Event::HeapBudget, 1, {number, number * Mixer, 0, ~number});
+}
+
+template <typename Ring>
+void PutAll(Ring& ring, u64 first, u64 last) {
+    for (u64 number = first; number <= last; ++number) {
+        Put(ring, number);
+    }
+}
+
+// The sequence numbers a read returns; 0 stands for an event that is not the one its number says.
+template <typename Ring>
+std::vector<u64> Numbers(const Ring& ring, u32 capacity = 4) {
+    std::vector<GT::EventRecord> events(capacity + 1);
+    const u32 count = ring.Read(events.data(), capacity);
+    std::vector<u64> numbers;
+    for (u32 i = 0; i < count; ++i) {
+        const GT::EventRecord& event = events[i];
+        const bool whole = event.args[0] == event.seq && event.args[1] == event.seq * Mixer && event.args[3] == ~event.seq;
+        numbers.push_back(whole ? event.seq : 0);
+    }
+    return numbers;
+}
+
+using Expected = std::vector<u64>;
+
+void TestStoppedWriterNeverReplacesNewerEvents() {
+    for (const GT::RingStep step : {GT::RingStep::Numbered, GT::RingStep::Filled}) {
+        const std::string where = step == GT::RingStep::Numbered ? "before filling its event" : "before publishing it";
+        for (const u64 laps : {1, 2, 5}) {
+            SmallRing<3> ring;
+            PutAll(ring, 1, 2);
+            const u64 last = 3 + 4 * laps;
+            Expected during;
+            RingStops::Once(step, 3, [&] {
+                PutAll(ring, 4, last);
+                during = Numbers(ring);
+            });
+            const bool kept = Put(ring, 3);
+            RingStops::at = nullptr;
+            const Expected newest{last - 3, last - 2, last - 1, last};
+            Check(kept && during == newest, "the ring is read while a writer is stopped " + where);
+            Check(Numbers(ring) == newest,
+                  "a writer stopped " + where + " for " + std::to_string(laps) + " laps replaces no newer event");
+        }
+        SmallRing<3> ring;
+        Expected during;
+        RingStops::Once(step, 1, [&] {
+            PutAll(ring, 2, 3);
+            during = Numbers(ring);
+        });
+        Put(ring, 1);
+        RingStops::at = nullptr;
+        Check(during == Expected{2, 3}, "a read leaves out the event of a writer stopped " + where);
+        Check(Numbers(ring) == Expected{1, 2, 3}, "a late event still among the newest ones is kept in its place");
+    }
+}
+
+// Two writers of one slot, stopped on their own threads and resumed in both orders after a third event took the slot.
+void TestWritersOfOneSlotResumeInAnyOrder() {
+    for (const bool older_first : {true, false}) {
+        SmallRing<3> ring;
+        std::atomic<bool> stopped[2]{}, resume[2]{};
+        const auto wait = [](const std::atomic<bool>& flag) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!flag.load() && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::yield();
+            }
+            return flag.load();
+        };
+        RingStops::at = [&](GT::RingStep step, u64 seq) {
+            if (step == GT::RingStep::Filled && (seq == 1 || seq == 5)) {
+                const int writer = seq == 5;
+                stopped[writer] = true;
+                wait(resume[writer]);
+            }
+        };
+        std::thread older([&] { Put(ring, 1); });
+        const bool first_stopped = wait(stopped[0]);
+        PutAll(ring, 2, 4);
+        std::thread newer([&] { Put(ring, 5); });
+        const bool both_stopped = first_stopped && wait(stopped[1]);
+        Check(both_stopped && Numbers(ring) == Expected{2, 3, 4}, "two stopped writers of one slot hide only their events");
+        PutAll(ring, 6, 8);
+        const auto finish = [&](std::thread& thread, int writer) {
+            resume[writer] = true;
+            thread.join();
+        };
+        if (older_first) {
+            finish(older, 0);
+            finish(newer, 1);
+        } else {
+            finish(newer, 1);
+            finish(older, 0);
+        }
+        Check(Numbers(ring) == Expected{5, 6, 7, 8}, "the newer of two writers of one slot wins in either order");
+        PutAll(ring, 9, 13);
+        Check(Numbers(ring) == Expected{10, 11, 12, 13}, "the ring goes on whole after the stopped writers");
+        RingStops::at = nullptr;
+    }
+}
+
+void TestReaderRejectsAnEventReplacedUnderIt() {
+    SmallRing<3> ring;
+    PutAll(ring, 1, 4);
+    RingStops::Once(GT::RingStep::Found, 2, [&] { PutAll(ring, 5, 7); });
+    const Expected read = Numbers(ring);
+    RingStops::at = nullptr;
+    Check(read == Expected{1, 4}, "an event replaced while it is read is left out, never mixed with a newer one");
+    Check(Numbers(ring) == Expected{4, 5, 6, 7}, "the next read has the newest events");
+}
+
+void TestTooManyWritersDropWithoutWaiting() {
+    SmallRing<1> ring;
+    bool second = true;
+    RingStops::Once(GT::RingStep::Filled, 1, [&] { second = Put(ring, 2); });
+    const bool first = Put(ring, 1);
+    RingStops::at = nullptr;
+    Check(first && !second, "a writer beyond the limit drops its event instead of waiting");
+    Check(Put(ring, 3) && Numbers(ring) == Expected{1, 3}, "the ring records again once a writer is done");
+}
+
+void TestSmallRingOrderAndBounds() {
+    SmallRing<3> ring;
+    Check(Numbers(ring).empty(), "an unused ring has no events");
+    bool newest = true;
+    for (u64 number = 1; number <= 22; ++number) {
+        Put(ring, number);
+        Expected expected;
+        for (u64 kept = number > 4 ? number - 3 : 1; kept <= number; ++kept) {
+            expected.push_back(kept);
+        }
+        newest &= Numbers(ring) == expected;
+    }
+    Check(newest, "after every event of several laps the ring holds the newest ones in order");
+    Check(Numbers(ring, 0).empty() && Numbers(ring, 2) == Expected{21, 22} && Numbers(ring, 100) == Expected{19, 20, 21, 22},
+          "a read copies no more than it is asked for or the ring holds");
+}
+
+// Recording is a few atomic operations: no allocation, whatever is recorded.
 void TestRecordingDoesNotAllocate() {
     GT::Record(GT::Event::Submit); // the thread id is cached on first use
     const long long before = g_allocations.load();
@@ -503,6 +677,11 @@ int main(int argc, char** argv) {
         return AssertChild(self + ".assert.txt");
     }
     TestRingWrapsInOrder();
+    TestSmallRingOrderAndBounds();
+    TestStoppedWriterNeverReplacesNewerEvents();
+    TestWritersOfOneSlotResumeInAnyOrder();
+    TestReaderRejectsAnEventReplacedUnderIt();
+    TestTooManyWritersDropWithoutWaiting();
     TestConcurrentWritersNeverTear();
     TestRecordingDoesNotAllocate();
     TestDeviceLostPrintsTheTrace(self);

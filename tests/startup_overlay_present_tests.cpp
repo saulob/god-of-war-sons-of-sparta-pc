@@ -476,21 +476,37 @@ struct Screen {
     int Width() const { return swapchain ? window.GetWidth() : offscreen_width; }
     int Height() const { return swapchain ? window.GetHeight() : offscreen_height; }
 
-    // No new game frame for `duration`: the redraws of videoout/driver.cpp, asked at every vblank.
-    int Redraw(std::chrono::milliseconds duration) {
-        const auto end = Clock::now() + duration;
-        Clock::time_point last{};
-        int presented = 0;
-        while (Clock::now() < end) {
-            const auto now = Clock::now();
-            if (!DcpBackground::Paused() &&
-                DcpPresent::RedrawsLiveOverlay(true, DcpOverlay::CapturesInput() || sos_startup_overlay_visible(), now - last)) {
-                last = now;
-                presented += Present() ? 1 : 0;
+    struct Stall {
+        int due = 0, presented = 0, without_indicator = 0, longest_miss = 0;
+        std::chrono::duration<double, std::milli> cost{};
+        bool Shown() const { return presented > 0 && without_indicator == 0 && longest_miss <= 1; }
+    };
+    // No new game frame for `vblanks`: the redraws of videoout/driver.cpp, asked at every vblank of a display of `hz`.
+    // The time is simulated, so the redraws asked for do not depend on how fast this device draws and reads back.
+    Stall WithoutFrames(int hz, int vblanks) {
+        const auto period = std::chrono::nanoseconds(1'000'000'000 / hz);
+        Clock::duration now{}, last{};
+        Stall stall;
+        int missed = 0;
+        const auto start = Clock::now();
+        for (int vblank = 0; vblank < vblanks; ++vblank) {
+            now += period;
+            if (DcpBackground::Paused() ||
+                !DcpPresent::RedrawsLiveOverlay(true, DcpOverlay::CapturesInput() || sos_startup_overlay_visible(), now - last)) {
+                continue;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            last = now;
+            ++stall.due;
+            if (Present()) {
+                ++stall.presented;
+                stall.without_indicator += !shot.Indicator();
+                missed = 0;
+            } else {
+                stall.longest_miss = std::max(stall.longest_miss, ++missed); // a recreated swapchain may miss one
+            }
         }
-        return presented;
+        stall.cost = Clock::now() - start;
+        return stall;
     }
 
     bool Animates() {
@@ -552,8 +568,14 @@ int Run(bool skip_intro, bool render_passes) {
     sos_startup_overlay_begin(skip_intro);
     ExpectIndicator(screen, "while the game loads");
     Expect(DcpOverlay::Visible(), "the presenter is told to draw");
-    const int redraws = screen.Redraw(std::chrono::milliseconds(2500));
-    Expect(redraws >= 40 && redraws <= 170, "a long load without a game frame keeps being presented (" + std::to_string(redraws) + " redraws)");
+    for (const int hz : {60, 240}) {
+        const Screen::Stall load = screen.WithoutFrames(hz, hz);
+        const std::string display = " (" + std::to_string(hz) + " Hz, " + std::to_string(load.due) + " asked, " +
+                                    std::to_string(load.presented) + " presented)";
+        Expect(load.due == 60, "a second of loading without a game frame asks for 60 redraws, whatever the display" + display);
+        Expect(load.Shown(), "every one of them presents the indicator" + display);
+        std::printf("info: %.1f ms per redraw and read back on this device, not judged\n", load.cost.count() / std::max(load.due, 1));
+    }
     Expect(screen.Animates(), "the spinner moves without a new game frame");
     const Box english = screen.shot.Drawn();
 
@@ -565,7 +587,7 @@ int Run(bool skip_intro, bool render_passes) {
         ExpectIndicator(screen, "over the video frames of a skipped intro");
     } else {
         ExpectNothing(screen, "over the intro video");
-        Expect(screen.Redraw(std::chrono::milliseconds(300)) == 0, "the video is not redrawn for the indicator");
+        Expect(screen.WithoutFrames(60, 60).due == 0, "the video is not redrawn for the indicator");
     }
     sos_startup_overlay_scene();
     if (!skip_intro) ExpectNothing(screen, "when the menu scene loads under the video");
@@ -603,9 +625,10 @@ int Run(bool skip_intro, bool render_passes) {
 
     // Pause and resume.
     dcp_game_set_background(1);
-    Expect(screen.Redraw(std::chrono::milliseconds(400)) == 0, "a paused game screen redraws nothing");
+    Expect(screen.WithoutFrames(60, 60).due == 0, "a paused game screen redraws nothing");
     dcp_game_set_background(0);
-    Expect(screen.Redraw(std::chrono::milliseconds(400)) > 5, "the indicator is redrawn again after resume");
+    const Screen::Stall resumed = screen.WithoutFrames(60, 30);
+    Expect(resumed.due == 30 && resumed.Shown(), "the indicator is redrawn again after resume");
 
     Expect(publish(nullptr), "the renderer lets a destroyed surface go in time");
     Expect(!screen.Present() && !screen.Present(), "nothing is presented without a surface");
@@ -640,7 +663,7 @@ int Run(bool skip_intro, bool render_passes) {
     ExpectIndicator(screen, "until a title frame is presented");
     Expect(screen.Present(true), "the title frame is presented");
     ExpectNothing(screen, "at the main menu");
-    Expect(screen.Redraw(std::chrono::milliseconds(300)) == 0 && !DcpOverlay::Visible(), "nothing is redrawn after the load");
+    Expect(screen.WithoutFrames(60, 60).due == 0 && !DcpOverlay::Visible(), "nothing is redrawn after the load");
 
     // Gameplay: videos, scenes, menus and a new surface never bring it back.
     static const int cutscene = 0;

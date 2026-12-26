@@ -158,14 +158,18 @@ async function session(pair) {
   await host.until('released controls', (s) => s.second_buttons === 0 && s.second_x === 128, 5);
 
   await guest.until('the picture has the size of the host\'s game', (s) => s.width === 640 && s.height === 360, 5);
-  const before = guest.state;
+  // The new size is a new stream: its rate is measured once its encoder, decoder and picture queue are running.
+  const settled = guest.state.pictures + 30;
+  await guest.until('the stream of the new size runs', (s) => s.pictures > settled, 5);
+  const before = guest.state, source = host.state;
   await sleep(2500);
   await guest.until('more pictures', (s) => s.pictures > before.pictures);
   const after = guest.state;
   const rate = (after.pictures - before.pictures) / ((after.time - before.time) / 1000);
   const frames = after.audio_frames - before.audio_frames, loud = after.audio_loud - before.audio_loud;
   const tone = frames ? (after.audio_rising - before.audio_rising) * 48000 / frames : 0;
-  check(rate > 20, `only ${rate.toFixed(1)} pictures a second`);
+  const drawn = (host.state.sent_index - source.sent_index) / ((host.state.time - source.time) / 1000);
+  check(rate > 20, `only ${rate.toFixed(1)} pictures a second of a game drawing ${drawn.toFixed(1)}`);
   check(after.backwards === 0, `${after.backwards} pictures went backwards`);
   check(frames > 48000 && loud > frames * 0.7 && Math.abs(tone - 480) < 40, `the sound is ${frames} frames, ${tone.toFixed(0)} Hz`);
   const lag = host.state.sent_index - guest.state.index;
@@ -207,12 +211,21 @@ async function reconnect({ host, guest }) {
   const account = row('SELECT player FROM players WHERE name = ?', guest.state.name).player;
   const connection = server.hub.host.sockets().find((c) => c.attachment()?.player === account);
   check(connection, 'the guest has no lobby connection');
-  const before = guest.state.pictures;
+  const from = guest.lines.length, dropped = performance.now();
+  const since = () => (performance.now() - dropped) / 1000;
+  const logged = (text) => guest.lines.slice(from).some((line) => line.includes(text));
+  // One limit for the whole way back: how a loaded PC divides it between its steps says nothing about the session.
+  const left = () => Math.max(0, 30 - since());
   connection.close(1012, 'restart');
-  await guest.until('the lobby connection drops', (s) => !s.online || s.reconnecting, 5);
-  await guest.until('the player is back in the same session', (s) => s.online === 1 && !s.reconnecting && s.seat === 1 && s.players === 2, 20);
-  await guest.until('the picture went on', (s) => s.pictures > before + 30 && s.phase === 3, 5);
+  await guest.until('the player signs in again after the lobby connection dropped', () => logged('online signed in (reconnected)'), left());
+  check(logged('online service disconnected'), 'the guest signed in again without having noticed the lost connection');
+  const signed = guest.state.time;
+  await guest.until('the player is back in the same session', (s) => s.time > signed + 200 && s.online === 1 && !s.reconnecting && s.seat === 1 && s.players === 2, left());
+  const back = since(), before = guest.state.pictures;
+  await guest.until('the picture went on', (s) => s.pictures > before + 30 && s.phase === 3, left());
+  const whole = since();
   await host.until('the host kept its second player', (s) => s.second && s.players === 2, 5);
+  return `back in the session ${back.toFixed(1)} s after a lobby drop, playing after ${whole.toFixed(1)} s`;
 }
 
 function show(pair) {
@@ -266,7 +279,7 @@ async function combination(steps, keep, hostKind, guestKind, builds) {
   steps.push('play');
   await record(pair, builds);
   steps.push('records');
-  await reconnect(pair);
+  const returned = await reconnect(pair);
   steps.push('reconnection');
   host.say('entrance');
   await guest.until('the guest is told the run is over', (s) => s.departure === 3 && s.phase === 0 && !s.saves_held);
@@ -288,7 +301,7 @@ async function combination(steps, keep, hostKind, guestKind, builds) {
   steps.push('second session');
   const codes = await pair.close();
   check(codes.every((code) => code === 0), `the programs ended with ${codes.join(' and ')}`);
-  return evidence;
+  return `${evidence}, ${returned}`;
 }
 
 // The launcher's settings, as the player sets them, up to the game that reads them.

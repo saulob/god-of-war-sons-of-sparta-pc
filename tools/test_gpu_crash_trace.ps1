@@ -1,5 +1,6 @@
-# Headless proof of the GPU crash trace (gpu/shim/common/gpu_trace.{h,cpp}) on the production sources: the lock-free ring
-# keeps the newest events in order and never prints a torn one under concurrent writers, recording allocates nothing, the
+# Headless proof of the GPU crash trace (gpu/shim/common/gpu_trace.{h,cpp}, gpu_trace_ring.h) on the production sources: the
+# ring keeps the newest events in order and never prints a torn one, also when a writer or the reader is stopped at any
+# step while others wrap the ring, recording allocates nothing, the
 # dump is bounded, printed once and names the pipelines of the unfinished draw submissions and the newest dispatches, the
 # production device-lost monitor (SOS_SIMULATE_DEVICE_LOST, exit 25) and a GPU assertion (exit 23) print it before the
 # process ends, and the Bug Report extracts its summary from the real output. Mutated copies must fail.
@@ -12,16 +13,20 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 . (Join-Path $PSScriptRoot '_host_test.ps1')
 
 $trace = 'gpu/shim/common/gpu_trace.cpp'
+$ring = 'gpu/shim/common/gpu_trace_ring.h'
 $monitor = 'gpu/shim/common/device_lost.cpp'
 $assert = 'gpu/shim/common/assert.cpp'
 $report = 'launcher/bug_report.cpp'
 $sources = @($trace, $monitor, $assert, 'gpu/shim/common/logging/log.cpp', $report, 'launcher/log_scrubber.cpp',
     'launcher/game_profile.cpp', 'launcher/localization/ui_text.cpp', 'src/net/json.cpp')
-$copy = $sources + @('gpu/shim/common/gpu_trace.h', 'gpu/shim/common/device_lost.h', 'launcher/bug_report.h', 'launcher/localization/pt_br_ui_text.inc')
+$copy = $sources + @($ring, 'gpu/shim/common/gpu_trace.h', 'gpu/shim/common/device_lost.h', 'launcher/bug_report.h', 'launcher/localization/pt_br_ui_text.inc')
 $dirs = @('gpu/shim', 'gpu/shadps4', 'launcher', 'src')
 
 $mutations = @(
-    @{ Name = 'the ring does not wrap (a full ring drops new events)'; File = $trace; Old = 'const u64 seq = next_seq.fetch_add(1, std::memory_order_relaxed);'; New = 'const u64 seq = next_seq.fetch_add(1, std::memory_order_relaxed); if (seq > Capacity) { return; }' },
+    @{ Name = 'the ring does not wrap (a full ring drops new events)'; File = $ring; Old = 'const u64 seq = next_seq.fetch_add(1, std::memory_order_relaxed);'; New = 'const u64 seq = next_seq.fetch_add(1, std::memory_order_relaxed); if (seq > Capacity) { return false; }' },
+    @{ Name = 'a stopped writer replaces a newer event (run_940)'; File = $ring; Old = 'while (SeqOf(held) < seq) {'; New = 'while (SeqOf(held) != seq) {' },
+    @{ Name = 'the reader trusts an event replaced while it was read'; File = $ring; Old = 'slot.load(std::memory_order_relaxed) != held || '; New = '' },
+    @{ Name = 'two writers fill one cell'; File = $ring; Old = 'if (!spare.taken.exchange(true, std::memory_order_acquire)) {'; New = 'if (!spare.taken.exchange(true, std::memory_order_acquire) || true) {' },
     @{ Name = 'the device-lost monitor does not print the trace'; File = $monitor; Old = "    if (hooks.capture) {`n        hooks.capture(root);`n    }`n"; New = '' },
     @{ Name = 'the production monitor has no capture hook'; File = $monitor; Old = '    .capture = CaptureGpuTrace,'; New = '    .capture = nullptr,' },
     @{ Name = 'a GPU assertion does not print the trace'; File = $assert; Old = '    Common::GpuTrace::Dump("GPU assertion failed");'; New = '' },
