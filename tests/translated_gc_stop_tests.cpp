@@ -382,6 +382,7 @@ uint32_t g_suspend = 0, g_resume = 0;
 void* g_resume_event = nullptr;
 
 std::atomic<int> g_expected {0}, g_acks {0};
+std::atomic<bool> g_collecting {false};
 std::atomic<int> g_acked[kRoles];
 std::atomic<uint64_t> g_raised {0}, g_handled {0}, g_wrong_thread {0}, g_stopped_at_check {0}, g_lost_results {0}, g_lost_registers {0};
 
@@ -417,6 +418,7 @@ void SuspendHandler(int32_t, void* context) {
 }
 // A thread that no longer exists is not counted, and the wait has no timeout. The number of stopped threads, -1 on an error.
 int StopWorld() {
+  g_collecting = true;
   g_acks = 0;
   for (auto& acked : g_acked) acked = 0;
   int raised = 0;
@@ -424,8 +426,10 @@ int StopWorld() {
     if (!Call32("sceKernelRaiseException", api.raise, Address(g_participants[i]), kSigusr1)) ++raised;
   g_raised += static_cast<uint64_t>(raised);
   g_expected = raised;
-  if (raised && Call32("sceKernelWaitSema", api.sema_wait, g_suspend, static_cast<uint64_t>(raised), 0)) return -1;
-  return raised;
+  const int32_t error =
+    raised ? Call32("sceKernelWaitSema", api.sema_wait, g_suspend, static_cast<uint64_t>(raised), 0) : 0;
+  g_collecting = false;
+  return error ? -1 : raised;
 }
 bool ResumeWorld(int stopped) {
   Call("sceKernelSetEventFlag", api.flag_set, Address(g_resume_event), 1);
@@ -454,6 +458,9 @@ volatile uint64_t g_spin_count = 0;
 void *g_queue_lock = nullptr, *g_queue_cond = nullptr, *g_rwlock = nullptr, *g_np_sem = nullptr, *g_notify_flag = nullptr;
 uint32_t g_timer_work = 0, g_child_work = 0;
 std::atomic<void*> g_ended_child {nullptr};
+std::atomic<bool> g_park {false}, g_linger {false}, g_lingering {false};
+std::atomic<bool> g_parked[kRoles];
+constexpr uint64_t kBoundedSpin = 1000000;
 
 // Holds a lock others spin on and the mutex of a condition another thread waits for, as it blocks.
 void Timer(bool hold) {
@@ -536,13 +543,17 @@ void Worker1(bool) {
 }
 void Finalizer(bool hold) {
   g_held[kFinalizer] = 1;
+  if (!hold && g_linger) {
+    g_lingering = true;
+    while (!g_park && !g_quit) Call("scePthreadYield", api.yield);
+  }
   while ((g_spin_lock || (hold && g_hold)) && !g_quit) Call("scePthreadYield", api.yield);
   Sleep(100);
 }
 // The missing participant: translated code that calls nothing.
 void Worker0(bool hold) {
   g_held[kWorker0] = 1;
-  if (!translated_spin(t_host.interrupt.page, &g_spin_stop, &g_spin_count, hold ? UINT64_MAX : 1000000)) ++g_lost_registers;
+  if (!translated_spin(t_host.interrupt.page, &g_spin_stop, &g_spin_count, hold ? UINT64_MAX : kBoundedSpin)) ++g_lost_registers;
   Call("scePthreadSelf", api.self);
 }
 
@@ -553,6 +564,10 @@ void* RoleMain(void* argument) {
   t_self = reinterpret_cast<void*>(Call("scePthreadSelf", api.self));
   t_role = role;
   while (!g_quit) {
+    if (g_park) {
+      g_parked[role] = true;
+      while (g_park && !g_quit) Sleep(1000);
+    }
     kBodies[role](g_hold);
     ++g_progress[role];
   }
@@ -571,6 +586,85 @@ void PrintAcknowledgements() {
   printf("%d of %d threads acknowledged the stop; missing:", g_acks.load(), g_expected.load());
   for (int i = 0; i < kRoles; ++i)
     if (!g_acked[i]) printf(" '%s'", kNames[i]);
+  if (!g_collecting) printf(" (no stop is waiting: counts of the last one)");
+  printf("\n");
+}
+
+// ---- Where each role is while the game's threads are held ----
+
+bool ThreadRow(int role, RuntimeWaitingThread& found) {
+  RuntimeWaitingThread rows[32];
+  uintptr_t words[32];
+  const size_t count = runtime_thread_waiting(rows, 32, 0, words, 1);
+  for (size_t i = 0; i < count; ++i)
+    if (!strcmp(rows[i].name, kNames[role])) {
+      found = rows[i];
+      return true;
+    }
+  return false;
+}
+bool WaitsAt(int role, const char* point) {
+  RuntimeWaitingThread row {};
+  return ThreadRow(role, row) && row.point && !strcmp(row.point, point);
+}
+
+// The wait a role cannot leave until the test releases it; the others keep running in their held pass.
+const char* const kHeldWait[kRoles] = {"semaphore wait", "event flag wait", "condition wait", nullptr, nullptr,
+                                       "POSIX semaphore wait", "join", nullptr, nullptr, nullptr, nullptr};
+
+struct Stage {
+  const char* name;
+  bool (*ready)(int role);
+  const char* (*expects)(int role);
+};
+
+const Stage kPassesEnded {"the earlier passes end", [](int role) -> bool { return g_parked[role]; },
+                          [](int) -> const char* { return "the end of its pass"; }};
+
+const Stage kHeldPositions {
+  "the held positions",
+  [](int role) -> bool {
+    if (!g_held[role]) return false;
+    if (role == kWorker0) return g_spin_count > kBoundedSpin;
+    // A mutated wait slice wakes the condition waiter early, to the mutex the timer thread keeps.
+    if (role == kDispatch && WaitsAt(role, "mutex lock")) return true;
+    return !kHeldWait[role] || WaitsAt(role, kHeldWait[role]);
+  },
+  [](int role) -> const char* {
+    if (role == kWorker0) return "spinning in translated code";
+    return kHeldWait[role] ? kHeldWait[role] : "its held pass";
+  }};
+
+const Stage kBehindMain {
+  "the waits behind the main thread's locks",
+  [](int role) -> bool {
+    if (role == kProcess) return WaitsAt(role, "mutex lock");
+    return role != kRequests || WaitsAt(role, "rwlock write lock");
+  },
+  [](int role) -> const char* {
+    if (role == kProcess) return "mutex lock";
+    return role == kRequests ? "rwlock write lock" : "nothing more";
+  }};
+
+std::atomic<const Stage*> g_stage {nullptr};
+std::atomic<int> g_hold_cycle {0};
+
+void PrintReadiness(const Stage& stage) {
+  bool ready[kRoles];
+  int count = 0;
+  for (int i = 0; i < kRoles; ++i) {
+    ready[i] = stage.ready(i);
+    count += ready[i];
+  }
+  printf("hold %d, %s: %d of %d threads ready; not ready:", g_hold_cycle.load(), stage.name, count, kRoles);
+  for (int i = 0; i < kRoles; ++i) {
+    if (ready[i]) continue;
+    RuntimeWaitingThread row {};
+    const bool listed = ThreadRow(i, row);
+    printf(" '%s' (expected %s, observed %s, %s, %llu passes ended, signals: %s)", kNames[i], stage.expects(i),
+           listed && row.point ? row.point : "no wait", g_held[i] ? "counted" : "not counted",
+           static_cast<unsigned long long>(g_progress[i].load()), listed && row.signals[0] ? row.signals : "none");
+  }
   printf("\n");
 }
 // Ends the process with a verdict when a step hangs, which is how a broken handshake shows.
@@ -580,7 +674,8 @@ void* Watchdog(void*) {
     if (NowMs() < g_deadline) continue;
     pthread_mutex_lock(&g_print);
     printf("  [fail] %s: ", g_step.load());
-    PrintAcknowledgements();
+    if (const Stage* const stage = g_stage) PrintReadiness(*stage);
+    else PrintAcknowledgements();
     runtime_thread_diag_dump();
     runtime_sema_diag_dump();
     fflush(stdout);
@@ -686,25 +781,44 @@ void* ObserveHeldStop(void*) {
   return nullptr;
 }
 
+void Await(const Stage& stage) {
+  g_stage = &stage;
+  for (;;) {
+    int ready = 0;
+    for (int i = 0; i < kRoles; ++i) ready += stage.ready(i);
+    if (ready == kRoles) break;
+    Pause(1000);
+  }
+  g_stage = nullptr;
+}
 void EnterHold() {
-  Step("the threads reach their waits", 10000);
+  ++g_hold_cycle;
   for (auto& held : g_held) held = 0;
   g_dispatch_waits = 0;
   g_hold = true;
 }
+// A pass begun before the switch could count itself and then wait for the lock a held thread keeps, so every
+// role ends its pass first.
+void RestartHold() {
+  g_linger = true;
+  Check("a thread is still in its earlier pass when the next hold is asked for",
+        Within(2000, [] { return g_lingering.load(); }));
+  for (auto& parked : g_parked) parked = false;
+  g_park = true;
+  Await(kPassesEnded);
+  g_linger = false;
+  EnterHold();
+  g_park = false;
+}
 void AwaitHeld() {
-  while (true) {
-    int held = 0;
-    for (const auto& one : g_held) held += one;
-    if (held == kRoles) break;
-    Pause(1000);
-  }
-  Pause(100000);
+  Await(kHeldPositions);
   // The condition waiter wakes to a mutex whose owner is blocked.
   Call("scePthreadCondBroadcast", api.cond_broadcast, Address(&g_queue_cond));
   Lock(&g_gc_lock);
   Call("scePthreadRwlockRdlock", api.rw_read, Address(&g_rwlock));
-  Pause(50000);
+  Await(kBehindMain);
+  // A mutated waiter takes that mutex without recording the wait, or never wakes: the stop that follows judges it.
+  Within(1000, [] { return WaitsAt(kDispatch, "mutex lock"); });
 }
 bool AllProgress(uint64_t limit_ms) {
   const Snapshot before;
@@ -997,7 +1111,8 @@ void* CancelHeldStop(void*) {
   return nullptr;
 }
 void TestExitDuringStop() {
-  EnterHold();
+  Step("the threads reach their waits", 10000);
+  RestartHold();
   AwaitHeld();
   g_interrupts = false;
   Step("the exit during a stop", 10000);
@@ -1033,6 +1148,7 @@ void GuestMain() {
   Check("the suspend handler is installed",
         !Call32("sceKernelInstallExceptionHandler", api.install, kSigusr1, reinterpret_cast<uint64_t>(&SuspendHandler)));
 
+  Step("the threads reach their waits", 10000);
   EnterHold();
   bool started = true;
   Lock(&g_gc_lock);
