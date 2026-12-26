@@ -82,8 +82,9 @@ if [[ -z ${SOS_VALIDATION_CHILD:-} ]] && { ((validate_all)) || [[ -z ${CI:-} ]];
     exit "$code"
 fi
 
-export CC="${CC:-clang}"
-export CXX="${CXX:-clang++}"
+# shellcheck source=_linux_toolchain.sh
+. "$root/tools/_linux_toolchain.sh"
+sos_select_linux_toolchain || die 'No usable Linux compiler'
 export SDL_VIDEODRIVER=dummy
 export SDL_AUDIODRIVER=dummy
 

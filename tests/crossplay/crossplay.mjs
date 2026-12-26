@@ -3,10 +3,9 @@
 //   node crossplay.mjs CONFIG.json     prints CROSSPLAY|area|case|PASS, FAIL or BLOCKED|detail
 import dgram from 'node:dgram';
 import fs from 'node:fs';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
 
 import { startLocalServer } from '../../server/lobby/local/server.js';
-import { addressTowards, Bridge, kinds, Peer, stopAll, Unanswered } from './machines.mjs';
+import { addressTowards, Bridge, kinds, Peer, stopAll, Unanswered, watchStalls } from './machines.mjs';
 
 const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const started = Date.now();
@@ -21,8 +20,7 @@ function report(area, name, state, detail = '') {
 }
 
 const machines = {}, missing = {};
-const delay = monitorEventLoopDelay({ resolution: 10 });
-delay.enable();
+const stalls = watchStalls();
 async function abandon(reason) {
   console.log(`CROSSPLAY|run|crossplay|FAIL|${reason}`);
   await Promise.all(Object.values(machines).map((machine) => machine.close()));
@@ -244,7 +242,8 @@ async function attempt(area, name, body) {
   } catch (error) {
     report(area, name, 'FAIL', `after ${steps.join(', ') || 'nothing'}: ${error.message}`);
     const carried = pairs.map((pair) => pair.bridge).filter(Boolean).map((bridge) => bridge.carried);
-    console.log(`  --- at ${(performance.now() / 1000).toFixed(2)} s; this program was busy for ${(delay.max / 1e6).toFixed(0)} ms at most; bridge ${carried.join('; ') || 'not used'}`);
+    const stopped = stalls.map((stall) => `${(stall.ms / 1000).toFixed(1)} s until ${(stall.at / 1000).toFixed(2)} s`).join(', ');
+    console.log(`  --- at ${(performance.now() / 1000).toFixed(2)} s; this program stopped for ${stopped || 'never over 1 s'}; bridge ${carried.join('; ') || 'not used'}`);
     pairs.forEach(show);
   } finally {
     await Promise.all(pairs.map((pair) => pair.close()));

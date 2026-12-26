@@ -14,7 +14,7 @@ data, local paths, debug sections and markers.
 
 ## Toolchain & Dependencies
 
-- Compiler: Clang (C11 / C++23), CMake 3.24+, Ninja
+- Compiler: Clang (C11 / C++23), CMake 3.24+, Ninja. `tools/_linux_toolchain.sh` takes `clang` when it is 20 or newer, else `clang-20`, and never falls back to `gcc` or `g++`; the tests require Clang 20 or newer, and `CC` with `CXX`, always both together, choose another compiler for the build scripts
 - Libraries: SDL3, Vulkan loader/headers, VulkanMemoryAllocator, FreeType, libpng, zlib, OpenSSL (libssl/libcrypto), fmt, Boost headers, tsl::robin_map, Zydis, libxxhash, glslang
 - Video: GPL-2.0-or-later FFmpeg 8.1.3 with static x264, always built from `gpu/ffmpeg.txt` by `tools/build-ffmpeg.sh` into `cache/deps/ffmpeg` and never taken from `/usr/local` or the distribution — never a GPL-3.0 distribution build. It decodes the game's videos and encodes Online play's game stream (VA-API, NVENC, x264)
 - Build packages for that FFmpeg: `nasm`, `libva-dev` (VA-API 1.x; FFmpeg's configure fails with `vaapi requested but not found` without it, and VA-API is never switched off to get around that); `tools/build-ffmpeg.sh --preflight` (also the first step of `tools/test.ps1 -Preflight`, `-All`) names every missing package and the `sudo apt install` line in a second, before anything is downloaded or compiled, and installs nothing; nv-codec-headers and x264 are fetched by `tools/build-ffmpeg.sh` from the pinned URLs and SHA-256 in `gpu/ffmpeg.txt`

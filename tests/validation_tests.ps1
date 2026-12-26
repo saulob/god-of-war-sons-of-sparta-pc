@@ -366,7 +366,7 @@ function Invoke-AndroidDeviceDeploy($options) {
     # tools\test.ps1 inside a validation run, on a copy whose groups are synthetic: one log and one result line per group.
     $runnerTools = Join-Path $work 'runnerroot\tools'
     New-Item -ItemType Directory -Path $runnerTools | Out-Null
-    foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1') {
+    foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1', '_wsl_deps.ps1') {
         Copy-Item -LiteralPath (Join-Path $tools $name) -Destination (Join-Path $runnerTools $name)
     }
     $legacy = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -465,7 +465,7 @@ function Invoke-AndroidDeviceDeploy($options) {
         $sync = Join-Path $work "$id\sync"
         $temp = Join-Path $work "$id\temp"
         foreach ($folder in "$root\tools", $sync, $temp) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
-        foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1') {
+        foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1', '_wsl_deps.ps1') {
             Copy-Item -LiteralPath (Join-Path $tools $name) -Destination (Join-Path $root "tools\$name")
         }
         $wait = "function Wait-Marker([string]`$Name) { `$clock = [Diagnostics.Stopwatch]::StartNew(); while (-not (Test-Path -LiteralPath (Join-Path '$sync' `$Name))) { if (`$clock.Elapsed.TotalSeconds -gt 60) { 'FAIL: marker ' + `$Name + ' never appeared'; exit 3 }; Start-Sleep -Milliseconds 20 } }; function Set-Marker([string]`$Name) { Set-Content -LiteralPath (Join-Path '$sync' `$Name) -Value 'x' }; "
@@ -615,7 +615,7 @@ function Invoke-AndroidDeviceDeploy($options) {
     # A group whose checks reported no failure but whose temporary files could not be removed: FAIL with the path, never a failed check.
     $cleanTools = Join-Path $work 'cleanroot\tools'
     New-Item -ItemType Directory -Path $cleanTools | Out-Null
-    foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1') {
+    foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1', '_wsl_deps.ps1') {
         Copy-Item -LiteralPath (Join-Path $tools $name) -Destination (Join-Path $cleanTools $name)
     }
     $cleanCode = [ordered]@{

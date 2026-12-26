@@ -132,8 +132,8 @@ try {
         New-Item -ItemType Directory -Force -Path (Join-Path $linux 'user') | Out-Null
         $dirWsl = ((& wsl.exe -d UbuntuBuild -e wslpath -a ($linux.Replace('\', '/'))) | Select-Object -First 1).Trim()
         $exe = '/tmp/sos_map_screenshots_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-        $script = $script:WslCompilers + "cd '$dirWsl' && `$GXX -std=c++20 -Wall -Wextra -Werror -O1 -pthread -I gpu/shim -DSOS_SOURCE_DIR='$dirWsl' tests/map_screenshots_tests.cpp -o '$exe' && " +
-            "`$GCC -std=gnu11 -Wall -Wextra -O1 -pthread -I src tests/screenshot_save_tests.c src/runtime_savedata.c -o '$exe.save' || { rm -f '$exe' '$exe.save'; exit 97; }; " +
+        $script = $script:WslCompilers + "cd '$dirWsl' && `$CXX -std=c++20 -Wall -Wextra -Werror -O1 -pthread -I gpu/shim -DSOS_SOURCE_DIR='$dirWsl' tests/map_screenshots_tests.cpp -o '$exe' && " +
+            "`$CC -std=gnu11 -Wall -Wextra -O1 -pthread -I src tests/screenshot_save_tests.c src/runtime_savedata.c -o '$exe.save' || { rm -f '$exe' '$exe.save'; exit 97; }; " +
             "timeout 30 '$exe'; code=`$?; SOS_TEST_SAVE_DIR='$dirWsl/user' timeout 30 '$exe.save'; save=`$?; rm -f '$exe' '$exe.save'; " +
             "[ `$code -eq 0 ] && [ `$save -eq 0 ]"
         $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1

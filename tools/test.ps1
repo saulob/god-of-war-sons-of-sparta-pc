@@ -139,6 +139,7 @@ if (Test-PublicTestRun $GroupWorker $PID) {
 . (Join-Path $PSScriptRoot '_test_history.ps1')
 . (Join-Path $PSScriptRoot '_harness_audit.ps1')
 . (Join-Path $PSScriptRoot '_test_cache.ps1')
+. (Join-Path $PSScriptRoot '_wsl_deps.ps1')
 $showVerbose = [bool]($PSBoundParameters.ContainsKey('Verbose') -and $PSBoundParameters['Verbose'])
 $VerbosePreference = 'SilentlyContinue'
 if ($Serial) { $env:ANDROID_SERIAL = $Serial }
@@ -624,11 +625,12 @@ $steps = @(
     @{ Name = 'mutation-reuse'; Scope = 'host'; Title = 'Object reuse and cache of the mutation harnesses (tests\mutation_reuse_tests.ps1): the persistent result and program cache (fingerprints, invalidation by code, header, script, flags, toolchain and game data, damaged and concurrent entries, resume, a session of its own per invocation with -Fresh lasting for that invocation only, hardware policies), the arguments a compiler receives (macros, parentheses, spaces, quotes, Windows paths), a header placed ahead of the one an object was built with, compile slots shared by the groups of a run, and a mutation build keeps the baseline object of a unit only when its dependency file does not list the mutated file, anything unknown is recompiled; the cheats and controller-icons harnesses keep -Werror, dependency files and a guarded test directory'; Block = { Invoke-Helper '..\tests\mutation_reuse_tests.ps1' 'host' } },
     @{ Name = 'clang-cache'; Scope = 'host'; Title = 'Compile cache and host mutation runner against the real Clang (tools\test_clang_cache.ps1), on a small synthetic project with its own cache: first build, reuse in another folder, recompilation of only the unit a source or header change touches, a unit that does not compile is never a detection, and Invoke-HostMutationTest: detected mutation, mutation that does not compile or is not detected (failures), reuse of the baseline and the mutated programs, invalidation by a changed input; compiles a few small programs, no window, GPU, launcher or game'; Block = { Invoke-Helper 'test_clang_cache.ps1' 'host' } },
     @{ Name = 'ffmpeg-preflight'; Scope = 'host'; Title = 'FFmpeg build host check (tools\test_ffmpeg_preflight.ps1): tools\build-ffmpeg.sh --preflight names the missing package and the install command (libva-dev for VA-API) before any download or compile, never installs, and VA-API stays enabled; run against a pkg-config stand-in in WSL when present'; Block = { Invoke-Helper 'test_ffmpeg_preflight.ps1' 'host' } },
+    @{ Name = 'linux-toolchain'; Scope = 'host'; Title = 'Linux compiler of the Linux checks (tools\test_linux_toolchain.ps1, tests\linux_toolchain_tests.sh): Clang 20 is selected by name and never the distribution gcc or g++, stand-in compilers on a private PATH (old default g++, another clang major, missing, unable to build C++23, mixed CC and CXX, PATH order), C11, C++20, GNU++20 and C++23 proven in UbuntuBuild, a wrong distribution or newer glibc refused, its part of the result cache, and the runner stopping before the first group while Windows-only selections still run'; Block = { Invoke-Helper 'test_linux_toolchain.ps1' 'host' } },
     @{ Name = 'git-whitespace'; Scope = 'host'; Title = 'git diff --check (staged, unstaged and new files), no submodule entry without .gitmodules and every fetched dependency git-ignored'; Block = { Invoke-GitWhitespace } }
 )
 
 # The current development focus, the run without -Full: the Android port, online play, the startup overlay and the validation tools.
-$focus = 'android-*', 'performance', 'image-layout', 'pass-merge', 'mobile-launcher', 'trg-patches', 'pixel-diagnostics', 'pre-rotation', 'issue84', 'validation', 'test-runner', 'progress-reporter', 'scheduler', 'harness-audit', 'feature-coverage', 'native-hooks', 'skip-dialogue', 'startup-overlay', 'startup-overlay-present', 'startup-diagnostics', 'frame-pacing', 'presentation-swapchain', 'exit-game', 'localization*', 'online*', 'lobby-worker', 'crossplay', 'stream', 'pit-online-native', 'leaderboards', 'remote-play-linux', 'launcher', 'renderer-paths', 'mutation-reuse', 'clang-cache', 'ffmpeg-preflight', 'package-release', 'git-whitespace'
+$focus = 'android-*', 'performance', 'image-layout', 'pass-merge', 'mobile-launcher', 'trg-patches', 'pixel-diagnostics', 'pre-rotation', 'issue84', 'validation', 'test-runner', 'progress-reporter', 'scheduler', 'harness-audit', 'feature-coverage', 'native-hooks', 'skip-dialogue', 'startup-overlay', 'startup-overlay-present', 'startup-diagnostics', 'frame-pacing', 'presentation-swapchain', 'exit-game', 'localization*', 'online*', 'lobby-worker', 'crossplay', 'stream', 'pit-online-native', 'leaderboards', 'remote-play-linux', 'launcher', 'renderer-paths', 'mutation-reuse', 'clang-cache', 'ffmpeg-preflight', 'linux-toolchain', 'package-release', 'git-whitespace'
 $androidGroups = 'android-*', 'crossplay', 'performance', 'image-layout', 'pass-merge', 'mobile-launcher', 'trg-patches', 'pixel-diagnostics', 'pre-rotation'
 
 # The programs of tools\test_android_fex.ps1 that each shared feature name runs on the device.
@@ -672,6 +674,7 @@ $groupSchedule = @{
     'device-lost' = @{ Seconds = 145 }
     'pit-unlock' = @{ Seconds = 125 }
     'linkage' = @{ Seconds = 125; Resources = 'wsl' }
+    'linux-toolchain' = @{ Seconds = 90; Resources = 'wsl' }
     'skip-intro' = @{ Seconds = 100 }
     'settings-dialog' = @{ Seconds = 90 }
     'stream' = @{ Seconds = 76; Resources = 'net'; Alone = $true }
@@ -900,6 +903,19 @@ if (-not $GroupWorker) {
             if ($own.Count) { $auditFailures[$step.Name] = @($own | ForEach-Object { Format-AuditFinding $_ }) }
         }
         Write-Host ("Static audit of {0} script(s): {1} stale finding(s) in {2:0.0} s" -f $scriptsToAudit.Count, $findings.Count, $auditClock.Elapsed.TotalSeconds) -ForegroundColor $(if ($findings.Count) { 'Red' } else { 'DarkGray' })
+    }
+}
+
+# A Linux compiler that cannot build stops the run here, not after the groups that do not need it.
+if (-not $GroupWorker) {
+    $linuxGroups = @($steps | Where-Object { Test-UsesLinuxToolchain $_.Block.ToString() $stepScripts[$_.Name] } | ForEach-Object { $_.Name })
+    if ($linuxGroups.Count -and (Find-LinuxDistro)) {
+        $toolchain = Get-LinuxToolchain
+        $toolchain.Lines | ForEach-Object { Write-Host $_ -ForegroundColor $(if ($toolchain.Passed) { 'DarkGray' } else { 'Red' }) }
+        if (-not $toolchain.Passed) {
+            Write-Host "  [fail] FAIL: Linux toolchain: $($toolchain.Reason). No group was started; these need it: $($linuxGroups -join ', ')" -ForegroundColor Red
+            exit 1
+        }
     }
 }
 

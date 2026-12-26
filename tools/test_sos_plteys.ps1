@@ -70,7 +70,7 @@ if (-not (Test-WslCompiler)) {
         function Invoke-FaultCase([string]$Dir) {
             $dirWsl = Convert-ToWslPath $Dir
             $exe = '/tmp/sos_plteys_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-            $script = $script:WslCompilers + "cd '$dirWsl' && `$GCC -std=gnu11 -Wall -Wextra -Werror -pthread -I src tests/fault_signal_tests.c src/fault_signal_posix.c src/runtime_log_posix.c src/runtime_session_log.c src/startup_phase.c -o '$exe' || exit 97; '$exe' --only issue6; code=`$?; rm -f '$exe'; exit `$code"
+            $script = $script:WslCompilers + "cd '$dirWsl' && `$CC -std=gnu11 -Wall -Wextra -Werror -pthread -I src tests/fault_signal_tests.c src/fault_signal_posix.c src/runtime_log_posix.c src/runtime_session_log.c src/startup_phase.c -o '$exe' || exit 97; '$exe' --only issue6; code=`$?; rm -f '$exe'; exit `$code"
             $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
             return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($output) }
         }

@@ -349,8 +349,8 @@ set -e
 out=`$(mktemp -d /tmp/sos_install_build.XXXXXX)
 case "`$out" in /tmp/sos_install_build.??????) ;; *) echo "unexpected build folder '`$out'"; exit 70 ;; esac
 trap 'case "`$out" in /tmp/sos_install_build.??????) if [ "`$(realpath -e -- "`$out")" = "`$out" ]; then rm -rf -- "`$out"; fi ;; esac' EXIT
-`$GXX -std=c++17 -O1 -I '$wslRoot/third_party/trg-launcher/include' -c '$wslRoot/third_party/trg-launcher/src/platform.cpp' -o "`$out/trg_platform.o"
-`$GXX `$(pkg-config --cflags openssl zlib) -std=c++23 -O1 -Wall -Wextra -Werror -DSOS_PORT_VERSION='"$version"' -I '$wslBase/launcher' \
+`$CXX -std=c++17 -O1 -I '$wslRoot/third_party/trg-launcher/include' -c '$wslRoot/third_party/trg-launcher/src/platform.cpp' -o "`$out/trg_platform.o"
+`$CXX `$(pkg-config --cflags openssl zlib) -std=c++23 -O1 -Wall -Wextra -Werror -DSOS_PORT_VERSION='"$version"' -I '$wslBase/launcher' \
   -I '$wslRoot/third_party/trg-launcher/include' '$wslRoot/tests/install_tests.cpp' $($linuxSources -join ' ') \
   "`$out/trg_platform.o" -pthread `$(pkg-config --libs openssl zlib) -o "`$out/install_tests"
 "`$out/install_tests" "`$out/run" '$wslBase/launcher/pkg_extract.cpp' '$wslRoot'

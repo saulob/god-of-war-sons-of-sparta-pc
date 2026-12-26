@@ -35,6 +35,12 @@ function Invoke-PreflightChecks([hashtable]$Context, [bool]$IncludeLinux, [bool]
                 $linuxBlocked = ($linux.Lines | Select-Object -First 2) -join ' '
                 foreach ($line in $linux.Lines) { $errors.Add("[fail] Linux build host ($($distro.Name)): $line") }
             }
+            $toolchain = Get-LinuxToolchain
+            if ($toolchain.Passed) { foreach ($line in $toolchain.Lines) { $lines.Add("[ok] $($line.Trim())") } }
+            else {
+                $linuxBlocked = "Linux toolchain: $($toolchain.Reason)"
+                $errors.Add("[fail] Linux toolchain ($($distro.Name)): $($toolchain.Reason)")
+            }
             foreach ($group in $script:LinuxTestNeeds.Keys) {
                 $missing = @(Get-MissingLinuxNeeds $group)
                 if ($missing.Count) { $errors.Add("[fail] Linux tests of $group ($($distro.Name)) lack: $($missing -join ', ')") }

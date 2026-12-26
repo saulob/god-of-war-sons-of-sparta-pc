@@ -58,7 +58,7 @@ function Set-ChildEnvironment($Info, [string]$File) {
     return $owner
 }
 
-function Invoke-Wsl([string[]]$Arguments) {
+function Invoke-Wsl([string[]]$Arguments, [int]$Seconds = 20) {
     $info = New-Object System.Diagnostics.ProcessStartInfo('wsl.exe')
     $info.Arguments = ConvertTo-ArgumentString $Arguments
     $info.UseShellExecute = $false
@@ -71,7 +71,7 @@ function Invoke-Wsl([string[]]$Arguments) {
     $process.StandardInput.Close()
     $output = $process.StandardOutput.ReadToEndAsync()
     $null = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit(20000)) { $process.Kill(); return @{ Code = -1; Lines = @() } }
+    if (-not $process.WaitForExit($Seconds * 1000)) { $process.Kill(); return @{ Code = -1; Lines = @() } }
     return @{ Code = $process.ExitCode; Lines = @($output.Result -split '\r?\n' | Where-Object { $_.Trim() }) }
 }
 

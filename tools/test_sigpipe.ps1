@@ -63,7 +63,7 @@ try {
     $srcWsl = Convert-ToWslPath (Join-Path $root 'src')
     $tempWsl = Convert-ToWslPath $temp
     function Invoke-Posix([string]$Include, [string]$Name) {
-        $script = $script:WslCompilers + "set -e; `$GCC -std=gnu11 -Wall -Wextra -Werror -I '$Include' '$testWsl' -o '/tmp/$Name' || exit 97; set +e; '/tmp/$Name'; code=`$?; rm -f '/tmp/$Name'; exit `$code"
+        $script = $script:WslCompilers + "set -e; `$CC -std=gnu11 -Wall -Wextra -Werror -I '$Include' '$testWsl' -o '/tmp/$Name' || exit 97; set +e; '/tmp/$Name'; code=`$?; rm -f '/tmp/$Name'; exit `$code"
         $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
         return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($output) }
     }

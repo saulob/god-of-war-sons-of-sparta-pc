@@ -507,15 +507,22 @@ function Find-LinuxDistro {
     return $null
 }
 
-# Prefix of the `sh -c` scripts that compile on Linux: $GCC and $GXX are GCC, or the Clang that builds the product there.
-$script:WslCompilers = 'GCC=$(command -v gcc || command -v clang); GXX=$(command -v g++ || command -v clang++); '
+# Prefixes of the `sh -c` scripts that compile on Linux: $CC and $CXX come from tools\_linux_toolchain.sh, never from
+# the caller's environment. No double quotes: Windows PowerShell 5.1 breaks them in a native argument.
+$script:WslToolchainSource = "unset CC CXX; toolchain=`$(wslpath -a '$((Join-Path $PSScriptRoot '_linux_toolchain.sh').Replace('\', '/'))'); IFS=; . `$toolchain || exit 96; unset IFS; "
+$script:WslCompilers = $script:WslToolchainSource + 'sos_select_linux_toolchain || exit 96; '
 
-# Whether UbuntuBuild has a C and C++ compiler and the given pkg-config packages.
+# Whether UbuntuBuild is here with the given pkg-config packages; throws when its compiler cannot be selected.
 function Test-WslCompiler([string[]]$Packages = @()) {
     if (-not (Find-LinuxDistro)) { return $false }
-    $probe = $script:WslCompilers + 'command -v $GCC >/dev/null && command -v $GXX >/dev/null'
-    if ($Packages.Count) { $probe += " && pkg-config --exists $($Packages -join ' ')" }
-    return ((& wsl.exe -d UbuntuBuild -e sh -c "$probe && echo ready" 2>$null) -join '').Trim() -eq 'ready'
+    $probe = $script:WslCompilers + 'echo selected'
+    if ($Packages.Count) { $probe += "; pkg-config --exists $($Packages -join ' ') && echo ready" } else { $probe += '; echo ready' }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $lines = @(& wsl.exe -d UbuntuBuild -e sh -c $probe 2>&1 | ForEach-Object { "$_" }) } finally { $ErrorActionPreference = $previous }
+    # A distribution without the compiler is a broken host, never a reason to skip the Linux checks.
+    if ($lines -notcontains 'selected') { throw "the Linux compiler of UbuntuBuild cannot be used: $($lines -join ' ')" }
+    return $lines -contains 'ready'
 }
 
 # Tells tools\test.ps1 that a whole group did not run: it is reported as SKIPPED, never as PASS.

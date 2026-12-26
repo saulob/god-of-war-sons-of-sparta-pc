@@ -109,7 +109,7 @@ try {
         New-Workspace $linux $reportFiles
         $dirWsl = ((& wsl.exe -d UbuntuBuild -e wslpath -a ($linux.Replace('\', '/'))) | Select-Object -First 1).Trim()
         $exe = '/tmp/sos_frame_stall_' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-        $script = $script:WslCompilers + "cd '$dirWsl' && `$GCC -std=gnu11 -Wall -Wextra -Werror -O1 -pthread -I src tests/stall_report_tests.c src/runtime_stall.c src/host_costs.c -o '$exe' || exit 97; timeout 30 '$exe'; code=`$?; rm -f '$exe'; exit `$code"
+        $script = $script:WslCompilers + "cd '$dirWsl' && `$CC -std=gnu11 -Wall -Wextra -Werror -O1 -pthread -I src tests/stall_report_tests.c src/runtime_stall.c src/host_costs.c -o '$exe' || exit 97; timeout 30 '$exe'; code=`$?; rm -f '$exe'; exit `$code"
         $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
         $code = $LASTEXITCODE
         $output | ForEach-Object { Write-Host "  $_" }

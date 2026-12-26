@@ -124,7 +124,7 @@ done
 [ -n "$ffmpeg" ] || { echo 'no FFmpeg'; exit 96; }
 cd "$out"
 mkdir -p obj tmp
-export TMPDIR="$out/tmp" CC="$GCC" CXX="$GXX"
+export TMPDIR="$out/tmp"
 export FLAGS="-O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -pthread -I$repo/src -I$repo/launcher -I$repo/gpu/shim -I$repo/third_party/trg-launcher/include -isystem $ffmpeg/include $(pkg-config --cflags openssl sdl3)"
 export VERSION="$version" REPO="$repo"
 cat peer.txt launcher.txt hooks.txt | sort -u | xargs -P 4 -I{} sh -c '
@@ -135,9 +135,9 @@ cat peer.txt launcher.txt hooks.txt | sort -u | xargs -P 4 -I{} sh -c '
         *) $CXX -std=gnu++20 $FLAGS "-DSOS_PORT_VERSION=\"$VERSION\"" -c "$REPO/{}" -o "$object" ;;
     esac || { echo "could not compile {}"; exit 255; }' || exit 97
 objects() { while read -r source; do printf 'obj/%s.o ' "$(echo "$source" | tr "/." "__")"; done < "$1"; }
-$GXX -pthread $(objects peer.txt) -Wl,--gc-sections -L"$ffmpeg/lib" -Wl,-rpath,"$ffmpeg/lib" -Wl,-rpath-link,"$ffmpeg/lib" -lavcodec -lavutil -lswscale $(pkg-config --libs openssl) -ldl -o crossplay_peer || exit 97
-$GXX -pthread $(objects launcher.txt) -Wl,--gc-sections $(pkg-config --libs openssl sdl3) -ldl -o crossplay_launcher || exit 97
-$GXX -pthread $(objects hooks.txt) -Wl,--gc-sections -o crossplay_hooks || exit 97
+$CXX -pthread $(objects peer.txt) -Wl,--gc-sections -L"$ffmpeg/lib" -Wl,-rpath,"$ffmpeg/lib" -Wl,-rpath-link,"$ffmpeg/lib" -lavcodec -lavutil -lswscale $(pkg-config --libs openssl) -ldl -o crossplay_peer || exit 97
+$CXX -pthread $(objects launcher.txt) -Wl,--gc-sections $(pkg-config --libs openssl sdl3) -ldl -o crossplay_launcher || exit 97
+$CXX -pthread $(objects hooks.txt) -Wl,--gc-sections -o crossplay_hooks || exit 97
 '@
 
 # ---- where they run --------------------------------------------------------------------------------------------------------

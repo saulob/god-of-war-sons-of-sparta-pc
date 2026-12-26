@@ -107,7 +107,7 @@ try {
         $threadWsl = Convert-ToWslPath $ThreadFile
         $backend = if ($Test -eq 'linux_main_stack') { 'src/guest_cpu_native.c' } else { '' }
         $name = '/tmp/sos_main_stack_' + [guid]::NewGuid().ToString('N').Substring(0, 10)
-        $script = $script:WslCompilers + "cd '$rootWsl' || exit 98; timeout 120 `$GCC -std=gnu11 -Wall -Wextra -Werror $Quiet -pthread -I src -I launcher -I gpu/shim tests/${Test}_tests.c '$threadWsl' src/runtime_memory.c src/runtime_extra.c src/guest_entry.c $backend tools/startup_profile_stubs.c -o '$name' || exit 97; timeout 60 '$name'; code=`$?; rm -f '$name'; exit `$code"
+        $script = $script:WslCompilers + "cd '$rootWsl' || exit 98; timeout 120 `$CC -std=gnu11 -Wall -Wextra -Werror $Quiet -pthread -I src -I launcher -I gpu/shim tests/${Test}_tests.c '$threadWsl' src/runtime_memory.c src/runtime_extra.c src/guest_entry.c $backend tools/startup_profile_stubs.c -o '$name' || exit 97; timeout 60 '$name'; code=`$?; rm -f '$name'; exit `$code"
         $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
         return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($output) }
     }

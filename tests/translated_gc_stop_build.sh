@@ -7,8 +7,10 @@ root=$1
 out=$2
 mutated=${3:-}
 base=${4:-}
-cc=${CC:-$(command -v gcc || command -v gcc-13 || command -v clang)}
-cxx=${CXX:-$(command -v g++ || command -v g++-13 || command -v clang++)}
+. "$(dirname -- "$0")/../tools/_linux_toolchain.sh"
+sos_select_linux_toolchain || exit 96
+cc=$CC
+cxx=$CXX
 mkdir -p "$out" || exit 98
 objects=''
 

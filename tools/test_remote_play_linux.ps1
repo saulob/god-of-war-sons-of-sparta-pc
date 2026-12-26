@@ -26,7 +26,7 @@ cd "$out"
 mkdir -p tmp
 export TMPDIR="$out/tmp"
 ssl="$(pkg-config --libs openssl)"
-cxx="$GXX $(pkg-config --cflags openssl) -std=gnu++20 -Wall -Wextra -Werror -O1 -pthread -I $repo/src -I $repo/gpu/shim"
+cxx="$CXX $(pkg-config --cflags openssl) -std=gnu++20 -Wall -Wextra -Werror -O1 -pthread -I $repo/src -I $repo/gpu/shim"
 $cxx -DSOS_SOURCE_ROOT="\"$repo\"" $repo/tests/stream_tests.cpp $repo/src/online/stream_protocol.cpp -o stream_tests || exit 97
 $cxx -I $repo/launcher $repo/tests/peer_channel_tests.cpp $repo/src/peer_channel.cpp $repo/src/online/random.cpp \
     $repo/launcher/crypto_openssl.cpp $ssl -o peer_channel_tests || exit 97

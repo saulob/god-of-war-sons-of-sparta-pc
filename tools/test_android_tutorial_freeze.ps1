@@ -96,7 +96,6 @@ root=$1
 logs=$2
 shift 2
 COMPILERS
-export CC="$GCC" CXX="$GXX"
 build=$root/tests/translated_gc_stop_build.sh
 work=$(mktemp -d /tmp/sos_gc_stop_XXXXXX) || exit 98
 trap 'case "$work" in /tmp/sos_gc_stop_??????) rm -rf -- "$work" ;; esac' EXIT

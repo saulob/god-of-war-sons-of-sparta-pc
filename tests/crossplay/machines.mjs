@@ -40,6 +40,18 @@ function run(file, args, seconds = 20) {
 const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 const settings = (env) => Object.entries(env).map(([key, value]) => `${key}=${value}`).join(' ');
 
+// A harness that stops running also stops the lobby of every session: a failure has to say when it did.
+export function watchStalls(over = 1000) {
+  const stalls = [];
+  let ticked = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    if (now - ticked > over) stalls.push({ ms: now - ticked, at: now });
+    ticked = now;
+  }, 100).unref();
+  return stalls;
+}
+
 // Written by the shell that is about to become the program: from here on the time is the program's, not wsl.exe's or adb's.
 const up = '@up';
 
@@ -56,8 +68,8 @@ class Windows {
   constructor(config, server) { Object.assign(this, { name: 'windows', label: 'Windows', ...config, server }); }
   async open() { this.lobby = `ws://127.0.0.1:${this.server.port}/lobby`; }
   async write(folder, files) {
-    fs.mkdirSync(path.join(this.folder, folder, 'user'), { recursive: true });
-    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(this.folder, folder, name), text);
+    await fs.promises.mkdir(path.join(this.folder, folder, 'user'), { recursive: true });
+    await Promise.all(Object.entries(files).map(([name, text]) => fs.promises.writeFile(path.join(this.folder, folder, name), text)));
   }
   program(exe, args, env = {}) { return start(path.join(this.folder, exe), args.map((a) => a.replace('@', `${this.folder}/`)), { env, cwd: this.folder }); }
   tool(exe, args, seconds) { return run(path.join(this.folder, `${exe}.exe`), args.split(' ').map((a) => a.replace('@', this.folder)), seconds); }

@@ -25,17 +25,17 @@ cd "$out"
 mkdir -p tmp
 warn="-Wall -Wextra"
 inc="-I $repo/launcher -I $repo/src -I $repo/gpu/shim $(pkg-config --cflags openssl libpng zlib)"
-$GCC -std=gnu11 $warn -O1 -pthread -I $repo/src -I $repo/launcher -c $repo/src/runtime_np_toolkit2.c -o np.o
-$GXX -std=c++20 $warn -O1 -pthread $inc -DSOS_TROPHY_SOURCE_DIR="\"$repo/src/trophies\"" -DSOS_SOURCE_ROOT="\"$repo\"" \
+$CC -std=gnu11 $warn -O1 -pthread -I $repo/src -I $repo/launcher -c $repo/src/runtime_np_toolkit2.c -o np.o
+$CXX -std=c++20 $warn -O1 -pthread $inc -DSOS_TROPHY_SOURCE_DIR="\"$repo/src/trophies\"" -DSOS_SOURCE_ROOT="\"$repo\"" \
     $repo/tests/trophy_tests.cpp $repo/launcher/trophy_content.cpp $repo/launcher/crypto_openssl.cpp $repo/gpu/shim/dcp_png.cpp \
     $repo/src/trophies/trophy_data.cpp $repo/src/trophies/trophy_key.cpp $repo/src/trophies/trophy_pack.cpp \
     $repo/src/trophies/trophy_runtime.cpp $repo/src/trophies/trophy_service.cpp $repo/src/trophies/trophy_store.cpp \
     $repo/src/trophies/trophy_view.cpp $repo/src/trophies/trp_archive.cpp np.o $(pkg-config --libs openssl libpng zlib) -o trophy_tests || exit 97
 imgui=$repo/gpu/third_party/imgui
 for name in imgui imgui_draw imgui_tables imgui_widgets; do
-    $GXX -std=c++20 -w -O1 -I $imgui -c $imgui/$name.cpp -o $name.o || exit 97
+    $CXX -std=c++20 -w -O1 -I $imgui -c $imgui/$name.cpp -o $name.o || exit 97
 done
-$GXX -std=c++20 $warn -O1 -I $repo/src -I $imgui $(pkg-config --cflags sdl3) -DSOS_SOURCE_ROOT="\"$repo\"" \
+$CXX -std=c++20 $warn -O1 -I $repo/src -I $imgui $(pkg-config --cflags sdl3) -DSOS_SOURCE_ROOT="\"$repo\"" \
     $repo/tests/trophy_notice_tests.cpp imgui.o imgui_draw.o imgui_tables.o imgui_widgets.o \
     $(pkg-config --libs sdl3) -Wl,-rpath,"$(pkg-config --variable=libdir sdl3)" -o notice_tests || exit 97
 export TMPDIR="$out/tmp"

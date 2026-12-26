@@ -325,7 +325,7 @@ $script:NeutralFiles = @('tools/test.ps1', 'tools/_progress.ps1', 'tools/_test_h
 # not on what they mention.
 $script:UnexpandedFiles = 'tools/_common.ps1', 'tools/test.ps1', 'tools/_validation.ps1', 'tools/_validation_project.ps1', 'tools/_test_cache.ps1',
     'tools/_test_runner.ps1', 'tools/_test_scheduler.ps1', 'tools/_test_history.ps1', 'tools/_test_scope.ps1', 'tools/_progress.ps1',
-    'tools/_preflight.ps1', 'tools/_harness_audit.ps1', 'tools/_clang_build.ps1', 'tools/_mutation.ps1', 'tools/_host_test.ps1'
+    'tools/_preflight.ps1', 'tools/_harness_audit.ps1', 'tools/_clang_build.ps1', 'tools/_mutation.ps1', 'tools/_host_test.ps1', 'tools/_wsl_deps.ps1'
 
 # Scripts a group runs: kept out of the tree digest, and added back to the groups that run or load them.
 function Test-NeutralPath([string]$Relative) {
@@ -507,8 +507,9 @@ function Get-EnvironmentIdentity([string]$Name, [string]$Root = $script:CacheRep
             'wsl' {
                 if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { $value = 'wsl:none' }
                 else {
-                    $probe = Invoke-Wsl @('-d', 'UbuntuBuild', '--exec', 'sh', '-c', 'gcc --version | head -1; g++ --version | head -1; ldd --version | head -1; uname -m')
-                    $value = if ($probe.Code -eq 0 -and $probe.Lines.Count) { Get-TextDigest ($probe.Lines -join "`n") } else { 'wsl:unavailable' }
+                    if (-not (Get-Command Get-LinuxToolchain -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot '_wsl_deps.ps1') }
+                    $toolchain = Get-LinuxToolchain
+                    $value = if ($toolchain.Identity) { Get-TextDigest $toolchain.Identity } else { 'wsl:unavailable' }
                 }
             }
             'cpu' {
@@ -818,7 +819,7 @@ $script:RerunGroups = [ordered]@{
     'temp-dirs' = 'it checks the real temporary folders of this computer'
 }
 $script:InfraGroups = 'validation', 'test-runner', 'scheduler', 'harness-audit', 'mutation-reuse', 'clang-cache', 'progress-reporter', 'feature-coverage', 'package-release', 'build-parity', 'build-parity-selftest',
-    'recomplauncher-manifest', 'build-contract', 'ffmpeg-preflight', 'android-package', 'android-logs'
+    'recomplauncher-manifest', 'build-contract', 'ffmpeg-preflight', 'linux-toolchain', 'android-package', 'android-logs'
 
 function Get-GroupCachePolicy([string]$Name, [string]$Scope, $Schedule, [string]$BlockText, [string[]]$ScriptTexts) {
     $text = $BlockText + "`n" + (@($ScriptTexts) -join "`n")

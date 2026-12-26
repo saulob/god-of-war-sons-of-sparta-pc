@@ -85,7 +85,7 @@ try {
     $testWsl = Convert-ToWslPath (Join-Path $root 'tests\fault_signal_tests.c')
     function Invoke-Posix([string]$Dir, [string]$Name) {
         $dirWsl = Convert-ToWslPath $Dir
-        $script = $script:WslCompilers + "set -e; cd '$dirWsl'; `$GCC -std=gnu11 -Wall -Wextra -Werror -pthread -I src '$testWsl' src/fault_signal_posix.c src/runtime_log_posix.c src/runtime_session_log.c src/startup_phase.c -o '/tmp/$Name' || exit 97; set +e; '/tmp/$Name'; code=`$?; rm -f '/tmp/$Name'; exit `$code"
+        $script = $script:WslCompilers + "set -e; cd '$dirWsl'; `$CC -std=gnu11 -Wall -Wextra -Werror -pthread -I src '$testWsl' src/fault_signal_posix.c src/runtime_log_posix.c src/runtime_session_log.c src/startup_phase.c -o '/tmp/$Name' || exit 97; set +e; '/tmp/$Name'; code=`$?; rm -f '/tmp/$Name'; exit `$code"
         $output = & wsl.exe -d UbuntuBuild -e sh -c $script 2>&1
         return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($output) }
     }
