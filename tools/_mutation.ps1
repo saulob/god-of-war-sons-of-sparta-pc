@@ -1,6 +1,8 @@
 # Helpers of the headless test scripts that prove a gate can fail: a mutated copy of production sources is compiled with
 # the same test, and the test must reject it. Nothing production is ever written; copies live in the run's temp folder.
 
+if (-not (Get-Command Start-ChildProcess -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot '_process.ps1') }
+
 # Copies a production file to <Workspace>\<Destination> (the path the test includes it by).
 function Copy-ToWorkspace([string]$Workspace, [string]$Source, [string]$Destination) {
     $target = Join-Path $Workspace $Destination
@@ -65,27 +67,27 @@ function Invoke-CompilerJobs($Commands, [int]$Workers = 4, [int]$Timeout = 180, 
                 $command = $waiting.Dequeue()
                 $info = New-Object System.Diagnostics.ProcessStartInfo $command.Exe
                 $info.Arguments = ($command.Arguments | ForEach-Object { ConvertTo-CompilerArgument "$_" }) -join ' '
-                $info.UseShellExecute = $false
-                $info.CreateNoWindow = $true
-                $info.RedirectStandardError = $true
-                $process = [System.Diagnostics.Process]::Start($info)
-                $running.Add(@{ Process = $process; Error = $process.StandardError.ReadToEndAsync(); Command = $command; Clock = (New-ActiveClock); Slot = $held })
+                try { $child = Start-ChildProcess $info } catch { if ($held) { [void]$slots.Release() }; throw }
+                $running.Add(@{ Child = $child; Command = $command; Slot = $held })
                 $idle.Restart()
             }
-            $done = @($running | Where-Object { $_.Process.WaitForExit(50) -or $_.Clock.Elapsed.TotalSeconds -gt $Timeout })
+            $done = @($running | Where-Object { $_.Child.Wait(50, $script:DrainMilliseconds) -or $_.Child.Seconds -gt $Timeout })
             foreach ($job in $done) {
-                if (-not $job.Process.HasExited) { $job.Process.Kill(); $job.Process.WaitForExit() }
-                $text = $job.Error.Result.Trim()
-                if ($job.Process.ExitCode -ne 0 -or ($text -and -not $ExitCodeOnly)) { $failed += "$($job.Command.What): $(if ($text) { $text } else { "exit $($job.Process.ExitCode)" })" }
+                $late = -not $job.Child.HasExited
+                if ($late) { $null = $job.Child.Stop($script:DrainMilliseconds) }
+                $text = $job.Child.Error.Trim()
+                $code = if ($late) { 124 } else { $job.Child.ExitCode }
+                if ($code -ne 0 -or ($text -and -not $ExitCodeOnly)) { $failed += "$($job.Command.What): $(if ($late) { "timed out after $Timeout s " })$(if ($text) { $text } elseif (-not $late) { "exit $code" })" }
                 elseif ($text) { Write-Host $text }
-                $job.Process.Dispose()
+                if ($job.Child.Output.Trim()) { Write-Host $job.Child.Output.TrimEnd() }
+                $job.Child.Dispose()
                 if ($job.Slot) { [void]$slots.Release() }
                 [void]$running.Remove($job)
             }
             if (-not $done.Count -and -not $running.Count) { Start-Sleep -Milliseconds 100 }
         }
     } finally {
-        foreach ($job in $running) { if (-not $job.Process.HasExited) { $job.Process.Kill() }; $job.Process.Dispose(); if ($job.Slot) { [void]$slots.Release() } }
+        foreach ($job in $running) { $null = $job.Child.Stop($script:DrainMilliseconds); $job.Child.Dispose(); if ($job.Slot) { [void]$slots.Release() } }
         if ($slots) { $slots.Dispose() }
     }
     return $failed
@@ -94,28 +96,25 @@ function Invoke-CompilerJobs($Commands, [int]$Workers = 4, [int]$Timeout = 180, 
 # Runs a program with a time limit. A program that reaches it throws, so a hang is never taken for a mutated copy that
 # the test rejected; -ReturnTimeout hands the caller TimedOut to report instead.
 function Invoke-TimedProgram([string]$File, [int]$Seconds = 60, [string]$Arguments = '', [switch]$ReturnTimeout) {
-    $info = New-Object System.Diagnostics.ProcessStartInfo
-    $info.FileName = $File
-    $info.Arguments = $Arguments
-    $info.UseShellExecute = $false
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    $info.CreateNoWindow = $true
-    $process = [System.Diagnostics.Process]::Start($info)
-    $out = $process.StandardOutput.ReadToEndAsync()
-    $err = $process.StandardError.ReadToEndAsync()
+    $info = New-ProgramStart $File $Arguments
+    $folder = $info.EnvironmentVariables['TEMP']
+    $abandoned = $true
+    $child = $null
     try {
-        if (-not $process.WaitForExit($Seconds * 1000)) {
-            try { $process.Kill() } catch { $null = $_ }
-            $null = $process.WaitForExit(10000)
-            if (-not $ReturnTimeout) { Stop-TimedOut $File $Seconds }
-            return [pscustomobject]@{ Code = 124; Text = 'timed out'; TimedOut = $true }
-        }
-        $process.WaitForExit()
-        return [pscustomobject]@{ Code = $process.ExitCode; Text = ($out.Result + $err.Result); TimedOut = $false }
+        $child = Start-ChildProcess $info
+        $ended = $child.Wait($Seconds * 1000, $script:DrainMilliseconds)
+        if (-not $ended) { $null = $child.Stop($script:DrainMilliseconds) }
+        $held = Get-HeldPipeText $child
+        if ($held) { Write-Host "  [note] $(Split-Path $File -Leaf): $held; they were ended" }
+        $result = if ($ended) { [pscustomobject]@{ Code = $child.ExitCode; Text = ($child.Output + $child.Error); TimedOut = $false } }
+        else { [pscustomobject]@{ Code = 124; Text = 'timed out'; TimedOut = $true; Partial = ($child.Output + $child.Error) } }
+        $abandoned = -not $ended -or (Test-CrashExitCode $result.Code)
     } finally {
-        $process.Dispose()
+        if ($child) { $null = $child.Stop($script:DrainMilliseconds); $child.Dispose() }
+        Close-ProgramTemp $folder $abandoned
     }
+    if ($result.TimedOut -and -not $ReturnTimeout) { Stop-TimedOut $File $Seconds }
+    return $result
 }
 
 function Stop-TimedOut([string]$File, [int]$Seconds) {
@@ -133,27 +132,22 @@ function Invoke-TimedPrograms([string[]]$Files, [int]$Seconds = 60, [int]$AtOnce
     try {
         while ($next -lt $Files.Count -or $running.Count) {
             while ($next -lt $Files.Count -and $running.Count -lt $AtOnce) {
-                $info = New-Object System.Diagnostics.ProcessStartInfo $Files[$next]
-                $info.UseShellExecute = $false
-                $info.RedirectStandardOutput = $true
-                $info.RedirectStandardError = $true
-                $info.CreateNoWindow = $true
-                $process = [System.Diagnostics.Process]::Start($info)
-                $running.Add(@{ Process = $process; Index = $next; Clock = (New-ActiveClock)
-                        Out = $process.StandardOutput.ReadToEndAsync(); Error = $process.StandardError.ReadToEndAsync() })
+                $info = New-ProgramStart $Files[$next]
+                $running.Add(@{ Index = $next; Folder = $info.EnvironmentVariables['TEMP']; Child = $null })
+                $running[$running.Count - 1].Child = Start-ChildProcess $info
                 $next++
             }
-            foreach ($job in @($running | Where-Object { $_.Process.WaitForExit(50) -or $_.Clock.Elapsed.TotalSeconds -gt $Seconds })) {
-                $late = -not $job.Process.HasExited
-                if ($late) { $job.Process.Kill() }
-                $job.Process.WaitForExit()
-                $results[$job.Index] = [pscustomobject]@{ Code = $(if ($late) { 124 } else { $job.Process.ExitCode }); Text = $(if ($late) { 'timed out' } else { $job.Out.Result + $job.Error.Result }) }
-                $job.Process.Dispose()
+            foreach ($job in @($running | Where-Object { $_.Child.Wait(50, $script:DrainMilliseconds) -or $_.Child.Seconds -gt $Seconds })) {
+                $late = -not $job.Child.HasExited
+                $null = $job.Child.Stop($script:DrainMilliseconds)
+                $results[$job.Index] = [pscustomobject]@{ Code = $(if ($late) { 124 } else { $job.Child.ExitCode }); Text = $(if ($late) { 'timed out' } else { $job.Child.Output + $job.Child.Error }) }
+                $job.Child.Dispose()
                 [void]$running.Remove($job)
+                Close-ProgramTemp $job.Folder ($late -or (Test-CrashExitCode $results[$job.Index].Code))
             }
         }
     } finally {
-        foreach ($job in $running) { if (-not $job.Process.HasExited) { $job.Process.Kill() }; $job.Process.Dispose() }
+        foreach ($job in $running) { if ($job.Child) { $null = $job.Child.Stop($script:DrainMilliseconds); $job.Child.Dispose() }; Close-ProgramTemp $job.Folder $true }
     }
     for ($i = 0; $i -lt $Files.Count; $i++) { if ($results[$i].Code -eq 124 -and $results[$i].Text -eq 'timed out') { Stop-TimedOut $Files[$i] $Seconds } }
     return $results
@@ -209,7 +203,7 @@ function Test-MutationDetected([string]$Name, [scriptblock]$Build, [string]$Exe,
     }
     $run = Invoke-TimedProgram $Exe $Seconds -ReturnTimeout
     if ($run.TimedOut) {
-        Write-MutationFailure $Name "timed out after $Seconds s" $File $Expect
+        Write-MutationFailure $Name "timed out after $Seconds s" $File $Expect $(if ($run.PSObject.Properties['Partial']) { $run.Partial })
         return $false
     }
     if ($run.Code -eq 0) {

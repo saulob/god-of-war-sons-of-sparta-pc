@@ -14,18 +14,6 @@ function Check([bool]$Ok, [string]$What) {
     if (-not $Ok) { $script:failures++; Write-Output "FAIL $What" }
 }
 
-function New-FileSet([string]$Base, [string[]]$Paths) {
-    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    $byName = @{}
-    foreach ($path in $Paths) {
-        [void]$set.Add($path)
-        $leaf = $path.Substring($path.LastIndexOf('/') + 1).ToLowerInvariant()
-        if (-not $byName.ContainsKey($leaf)) { $byName[$leaf] = New-Object System.Collections.Generic.List[string] }
-        $byName[$leaf].Add($path)
-    }
-    return [pscustomobject]@{ Root = $Base; Set = $set; ByName = $byName }
-}
-
 $temp = New-SosTestDirectory 'harness_audit'
 try {
     $files = [ordered]@{
@@ -43,7 +31,8 @@ try {
         New-Item -ItemType Directory -Force -Path (Split-Path $path -Parent) | Out-Null
         [IO.File]::WriteAllText($path, $files[$name])
     }
-    $set = New-FileSet $temp @($files.Keys)
+    Import-ProcessTypes
+    $set = New-Object SosRepositoryFiles $temp, ([string[]]@($files.Keys))
 
     function Invoke-Audit([string]$Script) {
         $path = Join-Path $temp 'tools\test_x.ps1'
@@ -142,7 +131,7 @@ $m = @{ File = $unknownPath; Old = $unknownText; New = 'x' }
 
     $paths = @(Get-GroupScripts $temp ([pscustomobject]@{ Name = 'g'; Block = { Invoke-Helper 'test_x.ps1' 'host' } }))
     Check ($paths.Count -eq 1 -and (Split-Path $paths[0] -Leaf) -eq 'test_x.ps1') 'the script of a group is found from its block'
-    Check ((Resolve-RelativePath 'a/b/../c/./d.h') -eq 'a/c/d.h') 'relative include paths are normalised'
+    Check (([SosRepositoryFiles]::Resolve('a/b/../c/./d.h')) -eq 'a/c/d.h') 'relative include paths are normalised'
 
     $synthetic = @'
 $x = Join-Path $fixture 'src/only_in_fixture.cpp'

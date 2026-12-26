@@ -144,14 +144,26 @@ function Register-SosTestArtifactDirectory([string]$Path) {
     return $false
 }
 
-function New-SosTestDirectory([string]$Name) {
+# -Short is for a folder inside another test directory, where a long name would leave the fixtures no room.
+function New-SosTestDirectory([string]$Name, [switch]$Short) {
     if ($Name -notmatch '^[a-z0-9_]+$') { throw 'invalid test directory name' }
     $base = Get-SosTestTempBase
-    $path = Join-Path $base ("sos_${Name}_test_" + [guid]::NewGuid().ToString('N'))
+    $id = [guid]::NewGuid().ToString('N')
+    $path = Join-Path $base $(if ($Short) { 'sos_r' + $id.Substring(0, 8) } else { "sos_${Name}_test_$id" })
     $created = New-Item -ItemType Directory -Path $path -ErrorAction Stop
     $canonical = (Get-SosCanonicalDirectory $created.FullName).FullName
     $script:SosTestDirectories[$canonical] = $base
     return $canonical
+}
+
+# The programs that have a file open; none for a folder or when the system does not say.
+function Get-SosFileUsers([string]$Path) {
+    if (-not [IO.File]::Exists($Path)) { return @() }
+    try {
+        . (Join-Path $PSScriptRoot '_process.ps1')
+        Import-ProcessTypes
+        return @([SosFileUsers]::Find($Path))
+    } catch { return @() }
 }
 
 # A file the system still holds for a moment (a process that just ended, a scanner) is retried a few times; anything else, and a
@@ -166,8 +178,9 @@ function Invoke-SosTransientRetry([string]$Path, [scriptblock]$Action) {
             $readOnly = (Test-Path -LiteralPath $Path -PathType Leaf) -and ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReadOnly)
             $transient = ($failure -is [IO.IOException] -or $failure -is [UnauthorizedAccessException]) -and -not $readOnly
             if (-not $transient -or $attempt -ge $script:SosRemoveAttempts) {
-                $reason = "could not remove '$Path' after $attempt attempt(s): $($failure.Message). It was left in place."
-                Write-Host ('CLEANUP|FAILED|{0}|{1}' -f $Path, ($failure.Message -replace '[\r\n|]+', ' '))
+                $users = @(Get-SosFileUsers $Path)
+                $reason = "could not remove '$Path' after $attempt attempt(s): $($failure.Message)$(if ($users.Count) { " Open in: $($users -join ', ')" }). It was left in place."
+                Write-Host ('CLEANUP|FAILED|{0}|{1}{2}' -f $Path, ($failure.Message -replace '[\r\n|]+', ' '), $(if ($users.Count) { " Open in: $($users -join ', ')" }))
                 throw $reason
             }
             Start-Sleep -Milliseconds $script:SosRemoveDelayMilliseconds
@@ -206,7 +219,7 @@ function Remove-SosTestDirectory([string]$Path, [switch]$AllowSubdirectories, [s
     }
     if ($dir -isnot [IO.DirectoryInfo] -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         $null -eq $dir.Parent -or $dir.Parent.FullName.TrimEnd('\') -ne $base -or
-        $dir.Name -notmatch '^sos_[a-z0-9_]+_test_[0-9a-f]{32}$' -or (Test-SosRepositoryOverlap $dir.FullName)) {
+        $dir.Name -notmatch '^sos_([a-z0-9_]+_test_[0-9a-f]{32}|r[0-9a-f]{8})$' -or (Test-SosRepositoryOverlap $dir.FullName)) {
         throw "refusing to remove test directory: $Path"
     }
     $dirs = [Collections.Generic.List[string]]::new()

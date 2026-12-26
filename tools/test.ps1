@@ -118,7 +118,7 @@
 [CmdletBinding(PositionalBinding = $false)]
 param([int]$TimeoutSeconds = 900, [switch]$Detail, [string[]]$Filter = @(), [switch]$List, [switch]$Full, [switch]$AndroidTests,
       [switch]$AndroidAll, [switch]$All, [switch]$ValidationReport, [switch]$SkipLinux, [int]$TestJobs = 0, [switch]$Sequential,
-      [switch]$FailFast, [switch]$Preflight, [switch]$Linux, [switch]$Fresh, [string]$Serial = '', [Parameter(DontShow)][string]$GroupWorker = '')
+      [switch]$FailFast, [switch]$Preflight, [switch]$Linux, [switch]$Fresh, [string]$Serial = '', [Parameter(DontShow)][string]$GroupWorker = '', [Parameter(DontShow)][switch]$PrepareOnly)
 
 . (Join-Path $PSScriptRoot '_test_scope.ps1')
 if (Test-PublicTestRun $GroupWorker $PID) {
@@ -184,7 +184,8 @@ if ($SkipLinux -and -not $Preflight) { Stop-Tool '-SkipLinux applies to -All, -A
 if ($TestJobs -lt 0 -or $TestJobs -gt 4) { Stop-Tool '-TestJobs is 1 to 4' }
 if ($Sequential -and $TestJobs -gt 0) { Stop-Tool '-Sequential and -TestJobs do not combine' }
 if ($Full -and ($Filter.Count -or $AndroidTests)) { Stop-Tool '-Full runs every group: it does not combine with -Filter or -AndroidTests' }
-if (-not ($env:SOS_VALIDATION_CHILD -or $env:CI -or $showVerbose -or $List -or $GroupWorker)) {
+if ($PrepareOnly -and ($Full -or -not $Filter.Count)) { Stop-Tool '-PrepareOnly measures the preparation of the groups -Filter names; it runs none' }
+if (-not ($env:SOS_VALIDATION_CHILD -or $env:CI -or $showVerbose -or $List -or $GroupWorker -or $PrepareOnly)) {
     # The supported build evidence block of the run goes into the report.
     $evidence = {
         param($step, $status)
@@ -251,70 +252,74 @@ $script:WorkerGroupTemp = if ($GroupWorker) { "$env:SOS_GROUP_TEMP" } else { '' 
 Remove-Item Env:\SOS_CANCEL_FILE, Env:\SOS_GROUP_TEMP -ErrorAction SilentlyContinue
 function Test-GroupCancelled { return [bool]($script:WorkerCancelFile -and (Test-Path -LiteralPath $script:WorkerCancelFile)) }
 
-# Runs a program with stdout and stderr merged into Lines. While it runs, the group's progress is refreshed on a timer,
-# and "@@sos-progress" lines from instrumented suites feed the check count; those lines are not part of Lines.
+# The lines a result is judged by: 20,000, and beyond them the ones that decide something. The log of the group holds every line.
+$script:KeptLineCount = 20000
+$script:KeptCharacters = 8MB
+$script:TellingLines = '\[(fail|skip|n/a|data)\s*\]|FAIL|(CLEANUP|SKIPPED|HOOK|FEX|PATCHED|-PHASES)\||EVIDENCE|CUSA\d|\bchecks\b'
+$script:GroupLog = ''
+function New-KeptLines { return (New-Object SosKeptLines $script:KeptLineCount, $script:KeptCharacters, $script:TellingLines) }
+
+# Takes the lines a program printed: "@@sos-progress" lines of instrumented suites feed the check count, the others are kept, and
+# all of them go to the log of the group, through the run that started this worker or directly.
+function Add-NativeLines([string[]]$Batch, $Kept) {
+    foreach ($line in @($Batch -clike '@@sos-progress *')) {
+        $child = ConvertFrom-ChildProgress $line
+        if ($child) { $null = Set-ProgressChecks $script:Progress $script:Clock.Elapsed.TotalSeconds $child.Checks $child.Expected $child.Estimate }
+    }
+    $lines = [string[]]@($Batch -cnotmatch '^@@sos-progress checks=\d+( total=\d+)?( estimate=[01])?\s*$')
+    if (-not $lines.Count) { return }
+    $Kept.AddRange($lines)
+    if ($GroupWorker) { Write-Host ((Format-PartialLine '') + ($lines -join ("`n" + (Format-PartialLine '')))) }
+    elseif ($script:GroupLog) { Write-SuiteLog $script:GroupLog $lines }
+    $before = $script:GroupChecks
+    foreach ($line in @($lines -match '\bchecks\b|^\s*(ok|\[ok\s*\])(\s|$)')) { $script:GroupChecks += Get-LineCheckCount $line }
+    if ($script:GroupChecks -gt $before) { $null = Set-ProgressChecks $script:Progress $script:Clock.Elapsed.TotalSeconds $script:GroupChecks }
+}
+
+# Runs a program with stdout and stderr merged into Lines, read by threads of their own while the progress is refreshed.
 function Invoke-Native([string]$File, [string[]]$Arguments = @(), [string]$WorkingDirectory = $root) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $File
     $info.Arguments = ConvertTo-ArgumentString $Arguments
-    $info.UseShellExecute = $false
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $info.StandardErrorEncoding = [Text.Encoding]::UTF8
-    $info.CreateNoWindow = $true
     $info.WorkingDirectory = $WorkingDirectory
     $info.EnvironmentVariables['SOS_TEST_PROGRESS'] = '1'
     $owner = Set-ChildEnvironment $info $File
-    $lines = New-Object System.Collections.Generic.List[string]
-    try { $process = [System.Diagnostics.Process]::Start($info) }
-    catch { return [pscustomobject]@{ Lines = @("could not start ${File}: $($_.Exception.Message)"); Code = -1 } }
+    try { $child = Start-ChildProcess $info -Lines -KeepDescendants }
+    catch { return [pscustomobject]@{ Lines = @("could not start ${File}: $($_.Exception.GetBaseException().Message)"); Code = -1 } }
+    $process = $child.Process
     $process | Add-Member -NotePropertyName SosOwner -NotePropertyValue $owner
+    $kept = New-KeptLines
     $started = $script:Clock.Elapsed.TotalSeconds
     $timedOut = $false
     $cancelled = $false
     try {
-        $readers = @($process.StandardOutput, $process.StandardError)
-        $pending = @($readers[0].ReadLineAsync(), $readers[1].ReadLineAsync())
-        while ($pending[0] -or $pending[1]) {
-            $active = @($pending | Where-Object { $_ })
-            $index = [System.Threading.Tasks.Task]::WaitAny([System.Threading.Tasks.Task[]]$active, 500)
-            if ($index -ge 0) {
-                $slot = [Array]::IndexOf($pending, $active[$index])
-                $line = $pending[$slot].Result
-                if ($null -eq $line) { $pending[$slot] = $null }
-                else {
-                    $pending[$slot] = $readers[$slot].ReadLineAsync()
-                    $child = ConvertFrom-ChildProgress $line
-                    if ($child) { $null = Set-ProgressChecks $script:Progress $script:Clock.Elapsed.TotalSeconds $child.Checks $child.Expected $child.Estimate }
-                    else {
-                        $lines.Add($line)
-                        if ($GroupWorker) { Write-Host (Format-PartialLine $line) }
-                        $found = Get-LineCheckCount $line
-                        if ($found -gt 0) {
-                            $script:GroupChecks += $found
-                            $null = Set-ProgressChecks $script:Progress $script:Clock.Elapsed.TotalSeconds $script:GroupChecks
-                        }
-                    }
-                }
-            }
+        while (-not $child.Finished($script:DrainMilliseconds)) {
+            if ($child.LinesWaiting) { Add-NativeLines $child.TakeLines() $kept } else { $child.WaitActivity(200) }
             $null = Update-Progress $script:Progress $script:Clock.Elapsed.TotalSeconds
-            if ($script:Clock.Elapsed.TotalSeconds - $started -gt $TimeoutSeconds) { $timedOut = $true; Stop-NativeTree $process; break }
-            if (Test-GroupCancelled) { $cancelled = $true; Stop-NativeTree $process; break }
+            if ($timedOut -or $cancelled) { continue }
+            if ($script:Clock.Elapsed.TotalSeconds - $started -gt $TimeoutSeconds) { $timedOut = $true } elseif (Test-GroupCancelled) { $cancelled = $true } else { continue }
+            Stop-NativeTree $process
+            if (-not $process.HasExited) { throw "$File (PID $($process.Id)) could not be ended" }
         }
-        $process.WaitForExit()
         if ($cancelled) {
             if ($script:SosIsolatedTempCurrent) { Remove-SosTestDirectory $script:SosIsolatedTempCurrent -AllowSubdirectories -ClearReadOnly }
             throw $script:CancelMarker
         }
-        $code = if ($timedOut) { 124 } else { $process.ExitCode }
-        if ($timedOut) { $lines.Add("TIMEOUT: stopped after $TimeoutSeconds s"); $script:GroupTimedOut = $true }
-        $script:GroupLines.AddRange([string[]]$lines.ToArray())
+        $code = if ($timedOut) { 124 } else { $child.ExitCode }
+        $notes = @(if ($timedOut) { "TIMEOUT: stopped after $TimeoutSeconds s"; $script:GroupTimedOut = $true })
+        $notes += @(Get-HeldPipeText $child | Where-Object { $_ } | ForEach-Object { "NOTE: $_" })
+        $left = @(Stop-LeftProcesses $child)
+        if ($left.Count) { $notes += "NOTE: ended what the program left running: $($left -join ', ')" }
+        if ($notes.Count) { Add-NativeLines $notes $kept }
+        $lines = $kept.ToArray()
+        $script:GroupLines.AddRange([string[]]$lines)
         if ($code -ne 0) { $script:GroupCodes.Add($code) }
-        return [pscustomobject]@{ Lines = $lines.ToArray(); Code = $code }
+        return [pscustomobject]@{ Lines = $lines; Code = $code }
     } finally {
         if (-not $process.HasExited) { Stop-NativeTree $process }
-        $process.Dispose()
+        $child.Dispose()
     }
 }
 
@@ -622,6 +627,8 @@ $steps = @(
     @{ Name = 'test-runner'; Scope = 'host'; Title = 'Test runner helpers (tests\test_runner_tests.ps1): exit code text, argument quoting, the group status of a validation run (pass, fail, crash, timeout, skip), group logs and result lines, the child environment (Windows PowerShell 5.1 started from PowerShell 7 keeps Get-FileHash, run owner mark), stopping only the process tree a group started, and owned WSL processes (never --shutdown or --terminate)'; Block = { Invoke-Helper '..\tests\test_runner_tests.ps1' 'host' } },
     @{ Name = 'scheduler'; Scope = 'host'; Title = 'Parallel test scheduling (tests\scheduler_tests.ps1): job policy (3 by default, never more than 4, -Sequential, SOS_TEST_JOBS), which queued group starts next (resources wsl, gpu and net take turns in list order, alone groups last, longest first), the worker record, and the runner on cheap groups as workers, in parallel, with the duration history, -Sequential and refused combinations'; Block = { Invoke-Helper '..\tests\scheduler_tests.ps1' 'host' } },
     @{ Name = 'harness-audit'; Scope = 'host'; Title = 'Static audit of the test scripts (tests\harness_audit_tests.ps1): stale mutation anchors, mutated or named files that do not exist, includes that resolve nowhere, helpers called without their library (a function taken from the syntax tree of a library is accepted only when the script names the library and defines it), on a synthetic tree, and no finding in the scripts of this repository (nothing is compiled or run)'; Block = { Invoke-Helper '..\tests\harness_audit_tests.ps1' 'host' } },
+    @{ Name = 'runner-performance'; Scope = 'host'; Title = 'How the runner runs programs and prepares a run (tests\runner_performance_tests.ps1): output of any size on both streams, programs that hang, die or leave processes and files behind, bounded memory, the first failure kept beside a residue stop, and the files read, hashed and parsed for the fingerprints and the static audit, counted; every kind of change that must invalidate a key. Synthetic programs in Windows PowerShell 5.1 and PowerShell 7'; Block = {
+            Invoke-Helper '..\tests\runner_performance_tests.ps1' 'host' } },
     @{ Name = 'mutation-reuse'; Scope = 'host'; Title = 'Object reuse and cache of the mutation harnesses (tests\mutation_reuse_tests.ps1): the persistent result and program cache (fingerprints, invalidation by code, header, script, flags, toolchain and game data, damaged and concurrent entries, resume, a session of its own per invocation with -Fresh lasting for that invocation only, hardware policies), the arguments a compiler receives (macros, parentheses, spaces, quotes, Windows paths), a header placed ahead of the one an object was built with, compile slots shared by the groups of a run, and a mutation build keeps the baseline object of a unit only when its dependency file does not list the mutated file, anything unknown is recompiled; the cheats and controller-icons harnesses keep -Werror, dependency files and a guarded test directory'; Block = { Invoke-Helper '..\tests\mutation_reuse_tests.ps1' 'host' } },
     @{ Name = 'clang-cache'; Scope = 'host'; Title = 'Compile cache and host mutation runner against the real Clang (tools\test_clang_cache.ps1), on a small synthetic project with its own cache: first build, reuse in another folder, recompilation of only the unit a source or header change touches, a unit that does not compile is never a detection, and Invoke-HostMutationTest: detected mutation, mutation that does not compile or is not detected (failures), reuse of the baseline and the mutated programs, invalidation by a changed input; compiles a few small programs, no window, GPU, launcher or game'; Block = { Invoke-Helper 'test_clang_cache.ps1' 'host' } },
     @{ Name = 'ffmpeg-preflight'; Scope = 'host'; Title = 'FFmpeg build host check (tools\test_ffmpeg_preflight.ps1): tools\build-ffmpeg.sh --preflight names the missing package and the install command (libva-dev for VA-API) before any download or compile, never installs, and VA-API stays enabled; run against a pkg-config stand-in in WSL when present'; Block = { Invoke-Helper 'test_ffmpeg_preflight.ps1' 'host' } },
@@ -630,7 +637,7 @@ $steps = @(
 )
 
 # The current development focus, the run without -Full: the Android port, online play, the startup overlay and the validation tools.
-$focus = 'android-*', 'performance', 'image-layout', 'pass-merge', 'mobile-launcher', 'trg-patches', 'pixel-diagnostics', 'pre-rotation', 'issue84', 'validation', 'test-runner', 'progress-reporter', 'scheduler', 'harness-audit', 'feature-coverage', 'native-hooks', 'skip-dialogue', 'startup-overlay', 'startup-overlay-present', 'startup-diagnostics', 'frame-pacing', 'presentation-swapchain', 'exit-game', 'localization*', 'online*', 'lobby-worker', 'crossplay', 'stream', 'pit-online-native', 'leaderboards', 'remote-play-linux', 'launcher', 'renderer-paths', 'mutation-reuse', 'clang-cache', 'ffmpeg-preflight', 'linux-toolchain', 'package-release', 'git-whitespace'
+$focus = 'android-*', 'performance', 'image-layout', 'pass-merge', 'mobile-launcher', 'trg-patches', 'pixel-diagnostics', 'pre-rotation', 'issue84', 'validation', 'test-runner', 'progress-reporter', 'scheduler', 'runner-performance', 'harness-audit', 'feature-coverage', 'native-hooks', 'skip-dialogue', 'startup-overlay', 'startup-overlay-present', 'startup-diagnostics', 'frame-pacing', 'presentation-swapchain', 'exit-game', 'localization*', 'online*', 'lobby-worker', 'crossplay', 'stream', 'pit-online-native', 'leaderboards', 'remote-play-linux', 'launcher', 'renderer-paths', 'mutation-reuse', 'clang-cache', 'ffmpeg-preflight', 'linux-toolchain', 'package-release', 'git-whitespace'
 $androidGroups = 'android-*', 'crossplay', 'performance', 'image-layout', 'pass-merge', 'mobile-launcher', 'trg-patches', 'pixel-diagnostics', 'pre-rotation'
 
 # The programs of tools\test_android_fex.ps1 that each shared feature name runs on the device.
@@ -714,6 +721,7 @@ $groupSchedule = @{
     'interpolation-spirv' = @{ Seconds = 30; Resources = 'wsl', 'gpu' }
     'gpu-crash-trace' = @{ Seconds = 20; Resources = 'wsl' }
     'validation' = @{ Seconds = 60; Resources = 'wsl' }
+    'runner-performance' = @{ Seconds = 70 }
     'posix-sigpipe' = @{ Resources = 'wsl' }
     'posix-fault-signal' = @{ Resources = 'wsl'; Alone = $true }
     'appimage-libs' = @{ Resources = 'wsl' }
@@ -823,15 +831,18 @@ function Invoke-StepBlock($Step) {
         $script:GroupCancelled = $true
         return [pscustomobject]@{ Result = (Result 'SKIPPED' 'cancelled before it started'); Residue = $null }
     }
-    try { $result = Invoke-SosIsolatedTemp 'group' $Step.Block $script:WorkerGroupTemp { $script:GroupTimedOut } | Select-Object -Last 1 }
+    $script:GroupVerdict = $null
+    $script:GroupLog = if ($GroupWorker) { '' } else { $Step.Name }
+    try { $result = Invoke-SosIsolatedTemp 'group' { $script:GroupVerdict = & $Step.Block | Select-Object -Last 1; $script:GroupVerdict } $script:WorkerGroupTemp { $script:GroupTimedOut } | Select-Object -Last 1 }
     catch {
         if ($_.Exception.Message -eq $script:CancelMarker) {
             $script:GroupCancelled = $true
             return [pscustomobject]@{ Result = (Result 'SKIPPED' 'cancelled by the run'); Residue = $null }
         }
         if ($_.Exception.Message -match '^(could not remove|test residue left in|refusing to remove|unsafe test director|unexpected contents in test directory|reparse point in test directory)') { $residue = $_.Exception.Message }
-        $result = Result 'FAIL' "the group could not run: $($_.Exception.Message)"
-    }
+        $first = @(if ($script:GroupVerdict -and $script:GroupVerdict.State -eq 'FAIL') { $script:GroupVerdict.Reason; $script:GroupLines | Where-Object { $_ -match '^\s*(\[fail\s*\]|FAIL|TIMEOUT)' } | Select-Object -First 1 | ForEach-Object { $_.Trim() } })
+        $result = Result 'FAIL' $(if ($first.Count) { "$($first -join ': '); then $($_.Exception.Message)" } else { "the group could not run: $($_.Exception.Message)" })
+    } finally { $script:GroupLog = '' }
     if (-not $residue -and $script:GroupCleanup) { $residue = $script:GroupCleanup }
     return [pscustomobject]@{ Result = $result; Residue = $residue }
 }
@@ -887,16 +898,34 @@ function Report-GroupNotRun([string]$Name, [string]$Status, [string]$Reason, [do
     }
 }
 
+# What the preparation is doing, for the progress of the run that shows it: at most twice a second.
+$script:PreparedAt = [Diagnostics.Stopwatch]::StartNew()
+$script:PreparingStage = ''
+$script:StageStarted = 0.0
+$script:StageShown = 0.0
+function Write-Preparation([string]$Stage, [int]$Done = 0, [int]$Total = 0) {
+    $now = $script:PreparedAt.Elapsed.TotalSeconds
+    if ($Stage -ne $script:PreparingStage) { $script:PreparingStage = $Stage; $script:StageStarted = $now } elseif ($now - $script:StageShown -lt 0.5) { return }
+    $script:StageShown = $now
+    $left = if ($Done -gt 0) { ' (~{0:0} s left)' -f [Math]::Ceiling(($now - $script:StageStarted) / $Done * ($Total - $Done)) } else { '' }
+    Write-Marker "@@sos-running|preparing: $Stage$(if ($Total) { " $Done/$Total$left" })"
+}
+
+function Write-RunningGroups($Workers) { if ($Workers.Count) { Write-Marker "@@sos-running|$(@($Workers | ForEach-Object { $_.Step.Name }) -join ', ')" } }
+
 # The static audit of the scripts the selected groups run: a stale mutation anchor, a missing file or an include that exists
 # nowhere fails its group now, in seconds, instead of after its compiles.
 $auditFailures = @{}
 if (-not $GroupWorker) {
     $stepScripts = @{}
     foreach ($step in $steps) { $stepScripts[$step.Name] = @(Get-GroupScripts $root $step) }
+    $linuxGroups = @($steps | Where-Object { Test-UsesLinuxToolchain $_.Block.ToString() $stepScripts[$_.Name] } | ForEach-Object { $_.Name })
+    $checkLinux = $linuxGroups.Count -and (Find-LinuxDistro)
+    if ($checkLinux) { Start-LinuxToolchainCheck }
     $scriptsToAudit = @($stepScripts.Values | ForEach-Object { $_ } | Select-Object -Unique)
     if ($scriptsToAudit.Count) {
         $auditClock = [System.Diagnostics.Stopwatch]::StartNew()
-        $findings = @(Invoke-HarnessAudit $root $scriptsToAudit)
+        $findings = @(Invoke-HarnessAudit $root $scriptsToAudit $null { param($done, $total) Write-Preparation 'static audit' $done $total })
         foreach ($step in $steps) {
             $leaves = @($stepScripts[$step.Name] | ForEach-Object { Split-Path $_ -Leaf })
             $own = @($findings | Where-Object { $leaves -contains $_.Script })
@@ -906,35 +935,30 @@ if (-not $GroupWorker) {
     }
 }
 
-# A Linux compiler that cannot build stops the run here, not after the groups that do not need it.
-if (-not $GroupWorker) {
-    $linuxGroups = @($steps | Where-Object { Test-UsesLinuxToolchain $_.Block.ToString() $stepScripts[$_.Name] } | ForEach-Object { $_.Name })
-    if ($linuxGroups.Count -and (Find-LinuxDistro)) {
-        $toolchain = Get-LinuxToolchain
-        $toolchain.Lines | ForEach-Object { Write-Host $_ -ForegroundColor $(if ($toolchain.Passed) { 'DarkGray' } else { 'Red' }) }
-        if (-not $toolchain.Passed) {
-            Write-Host "  [fail] FAIL: Linux toolchain: $($toolchain.Reason). No group was started; these need it: $($linuxGroups -join ', ')" -ForegroundColor Red
-            exit 1
-        }
-    }
-}
-
 # The fingerprint of every selected group and what the store holds for it. Nothing is cached in a worker, with the cache off, or
 # for a group whose inputs cannot all be read.
 $groupCache = @{}
-$runnerFunctions = @('Result', 'Get-GroupStatus', 'Invoke-Native', 'Get-SupportedBuilds', 'Test-BuildCoverage', 'Add-GroupEvidence', 'Get-GroupResult', 'Invoke-Helper', 'Invoke-Helpers',
+$runnerFunctions = @('Result', 'Get-GroupStatus', 'New-KeptLines', 'Add-NativeLines', 'Invoke-Native', 'Get-SupportedBuilds', 'Test-BuildCoverage', 'Add-GroupEvidence', 'Get-GroupResult', 'Invoke-Helper', 'Invoke-Helpers',
     'Invoke-PythonCheck', 'Invoke-CoverageCheck', 'Invoke-LifecycleArea', 'Invoke-GitWhitespace', 'Invoke-StepBlock')
 $script:CacheStats = [ordered]@{ Cached = 0; Reused = 0; Ran = 0 }
+$runnerDigest = ''
+function Get-StepFingerprint($Step, $Policy) { return (Get-GroupFingerprint $root $Step.Name 'host' $Step.Block.ToString() @($stepScripts[$Step.Name]) $Policy $runnerDigest) }
 if (-not $GroupWorker -and (Get-TestCacheMode) -ne 'off') {
     $cacheClock = [System.Diagnostics.Stopwatch]::StartNew()
     $runnerDigest = Get-RunnerDigest $PSCommandPath $runnerFunctions
-    foreach ($step in $steps) {
+    Write-Preparation 'working tree'
+    $null = Get-TreeManifest $root
+    $done = 0
+    # The groups that wait for the answer of UbuntuBuild come last: it is asked while the others are read.
+    foreach ($step in @($steps | Where-Object { $linuxGroups -notcontains $_.Name }) + @($steps | Where-Object { $linuxGroups -contains $_.Name })) {
+        Write-Preparation 'fingerprints' $done $steps.Count
+        $done++
         if ($auditFailures.ContainsKey($step.Name)) { continue }
         $plan = Get-GroupSchedule $step.Name
         $files = @($stepScripts[$step.Name])
         $texts = @($files | Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { [IO.File]::ReadAllText($_) })
         $policy = Get-GroupCachePolicy $step.Name $step.Scope $plan $step.Block.ToString() $texts
-        $print = Get-GroupFingerprint $root $step.Name 'host' $step.Block.ToString() $files $policy $runnerDigest
+        $print = Get-StepFingerprint $step $policy
         $scope = [pscustomobject]@{ Key = $print.ScopeKey; Root = $root; Manifest = (Get-TreeManifest $root) }
         $found = if ($print.Key) { Find-GroupResult $step.Name $print.Key $policy $print.Parts $scope } else { [pscustomobject]@{ Kind = ''; Record = $null; Reason = $print.Why; Last = $null } }
         $groupCache[$step.Name] = [pscustomobject]@{ Policy = $policy; Print = $print; Found = $found }
@@ -950,6 +974,17 @@ if (-not $GroupWorker -and (Get-TestCacheMode) -ne 'off') {
     }
     foreach ($why in @($reasons.Keys | Sort-Object)) { Write-Host ("  runs ({0}): {1}" -f $why, ($reasons[$why] -join ', ')) -ForegroundColor DarkGray }
 }
+# A Linux compiler that cannot build stops the run here, not after the groups that do not need it.
+if (-not $GroupWorker -and $checkLinux) {
+    Write-Preparation 'Linux toolchain'
+    $toolchain = Get-LinuxToolchain
+    $toolchain.Lines | ForEach-Object { Write-Host $_ -ForegroundColor $(if ($toolchain.Passed) { 'DarkGray' } else { 'Red' }) }
+    if (-not $toolchain.Passed) {
+        Write-Host "  [fail] FAIL: Linux toolchain: $($toolchain.Reason). No group was started; these need it: $($linuxGroups -join ', ')" -ForegroundColor Red
+        exit 1
+    }
+}
+
 $script:PhaseLines = New-Object System.Collections.Generic.List[string]
 $script:PhaseIndex = @{}
 function Add-PhaseLines($Lines) {
@@ -960,7 +995,14 @@ function Add-PhaseLines($Lines) {
         else { $script:PhaseIndex[$tag] = $script:PhaseLines.Count; $script:PhaseLines.Add("$line".Trim()) }
     }
 }
-if (-not $GroupWorker -and (Get-TestCacheMode) -ne 'off') { $null = Invoke-TestCachePrune }
+if ($PrepareOnly) {
+    # What tests\runner_performance_tests.ps1 measures: everything before the first group, which is not started.
+    Write-Host ('PREPARATION|seconds={0}|groups={1}|scripts={2}|git={3}|hashed={4}|hashed-bytes={5}|stamped={6}|texts={7}|records={8}' -f $script:PreparedAt.Elapsed.TotalSeconds.ToString('0.00', [Globalization.CultureInfo]::InvariantCulture),
+        $steps.Count, $scriptsToAudit.Count, $script:CacheWork.Git, [SosContent]::Hashed, [SosContent]::HashedBytes, [SosContent]::Stamped, [SosContent]::Scanned, $script:CacheWork.Records)
+    Write-Host 'Preparation only: no group was run'
+    exit $(if ($auditFailures.Count) { 1 } else { 0 })
+}
+if (-not $GroupWorker -and (Get-TestCacheMode) -ne 'off') { $null = Invoke-DueCachePrune }
 function Get-CachedHit([string]$Name) { return ($groupCache.ContainsKey($Name) -and $groupCache[$Name].Found.Kind) }
 
 function Complete-AuditFailure($Step) {
@@ -1005,7 +1047,9 @@ function Save-GroupResult($Step, [string[]]$Display, [string[]]$GroupLines, $Evi
     $cache = $groupCache[$Step.Name]
     if (-not $cache -or -not $cache.Print.Key) { return }
     $deps = if ($DepsFile -and $cache.Policy.Scoped) { Read-ScopedDependencies $DepsFile $root (Get-TreeManifest $root) } else { $null }
+    $same = Test-InputsKept (Get-TreeManifest $root) $cache.Print { Get-StepFingerprint $Step $cache.Policy } $DepsFile $deps
     if ($DepsFile) { Remove-CacheFile $DepsFile }
+    if (-not $same) { Write-Host '    NOTE: its inputs changed while it ran; the result is not kept for later runs' -ForegroundColor Yellow; return }
     $stored = [ordered]@{
         key = $cache.Print.Key; parts = $cache.Print.Parts; group = $Step.Name; session = (Get-TestSession); run = (Get-RunName)
         created = (Get-CreatedStamp).created; createdText = (Get-CreatedStamp).createdText; seconds = [Math]::Round($Seconds, 1); checks = $Checks
@@ -1047,12 +1091,8 @@ function Start-GroupWorker($Step) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $shell
     $info.Arguments = ConvertTo-ArgumentString $arguments
-    $info.UseShellExecute = $false
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $info.StandardErrorEncoding = [Text.Encoding]::UTF8
-    $info.CreateNoWindow = $true
     $info.WorkingDirectory = $root
     $info.EnvironmentVariables['SOS_TEST_PROGRESS'] = '1'
     $depsFile = ''
@@ -1065,23 +1105,30 @@ function Start-GroupWorker($Step) {
     $groupDir = New-SosTestDirectory 'group'
     $info.EnvironmentVariables['SOS_GROUP_TEMP'] = $groupDir
     $info.EnvironmentVariables['SOS_CANCEL_FILE'] = $script:CancelFile
-    try { $process = [System.Diagnostics.Process]::Start($info) } catch { Remove-SosTestDirectory $groupDir; throw }
+    try { $child = Start-ChildProcess $info -Lines -KeepDescendants } catch { Remove-SosTestDirectory $groupDir; throw }
+    $process = $child.Process
     $process | Add-Member -NotePropertyName SosOwner -NotePropertyValue $owner
-    return [pscustomobject]@{ Step = $Step; GroupDir = $groupDir; Forced = $false; Finished = $false; ScratchError = ''; DepsFile = $depsFile; Process = $process; Lines = (New-Object System.Collections.Generic.List[string]); Started = $script:Clock.Elapsed.TotalSeconds; Suspended = $script:Clock.Suspended.TotalSeconds
-                              Readers = @($process.StandardOutput, $process.StandardError); Pending = @($process.StandardOutput.ReadLineAsync(), $process.StandardError.ReadLineAsync()); TimedOut = $false }
+    return [pscustomobject]@{ Step = $Step; GroupDir = $groupDir; Forced = $false; Finished = $false; ScratchError = ''; DepsFile = $depsFile; Child = $child; Process = $process; TimedOut = $false
+                              Lines = (New-Object System.Collections.Generic.List[string]); Printed = (New-KeptLines); Started = $script:Clock.Elapsed.TotalSeconds; Suspended = $script:Clock.Suspended.TotalSeconds }
 }
 
-# Moves what the worker printed so far into its lines. True once both streams ended.
+# Takes what the worker printed so far: the output of its programs goes to the log of the group, the rest into its lines. True once
+# it ended and everything was read.
 function Read-GroupWorker($Worker) {
-    for ($slot = 0; $slot -lt 2; $slot++) {
-        while ($Worker.Pending[$slot] -and $Worker.Pending[$slot].IsCompleted) {
-            $line = $Worker.Pending[$slot].Result
-            if ($null -eq $line) { $Worker.Pending[$slot] = $null; break }
-            $Worker.Lines.Add($line)
-            $Worker.Pending[$slot] = $Worker.Readers[$slot].ReadLineAsync()
-        }
+    $batch = $Worker.Child.TakeLines()
+    if ($batch.Count) {
+        $own = [string[]]@($batch -cnotlike "$($script:PartialLinePrefix)*")
+        $printed = [string[]]@(Get-WorkerPartialLines $batch)
+        if ($own.Count) { $Worker.Lines.AddRange($own) }
+        if ($printed.Count) { $Worker.Printed.AddRange($printed); Write-SuiteLog $Worker.Step.Name $printed }
     }
-    return (-not $Worker.Pending[0] -and -not $Worker.Pending[1])
+    return $Worker.Child.Finished($script:DrainMilliseconds)
+}
+
+# Reads a worker that was ended until its output is complete, for a bounded time.
+function Read-EndedWorker($Worker) {
+    $limit = $script:Clock.Elapsed.TotalSeconds + 2 * $script:DrainMilliseconds / 1000
+    while (-not (Read-GroupWorker $Worker) -and $script:Clock.Elapsed.TotalSeconds -lt $limit) { $Worker.Child.WaitActivity(20) }
 }
 
 # The folder a worker was given is this run's: once its tree is gone, what is left in it is emptied by the same checked removal that
@@ -1112,9 +1159,7 @@ function Stop-GroupWorkers($Workers, [bool]$Reap) {
     foreach ($worker in $list) {
         $worker.Forced = -not $worker.Process.HasExited
         if ($worker.Forced) { Stop-NativeTree $worker.Process }
-        $worker.Process.WaitForExit()
-        $drained = $script:Clock.Elapsed.TotalSeconds + 5
-        while (-not (Read-GroupWorker $worker) -and $script:Clock.Elapsed.TotalSeconds -lt $drained) { Start-Sleep -Milliseconds 20 }
+        Read-EndedWorker $worker
         $record = Read-WorkerRecord @($worker.Lines)
         if ($record) { $worker.Finished = -not $record.Cancelled }
         if ($record -and $record.Residue) { $Reap = $false }
@@ -1146,12 +1191,13 @@ function Complete-RunningWorker($Worker) {
 # The ending of a group worker: its record, or a failure when it ended without one.
 function Complete-GroupWorker($Worker) {
     $step = $Worker.Step
-    $Worker.Process.WaitForExit()
     $seconds = $script:Clock.Elapsed.TotalSeconds - $Worker.Started
     $record = Read-WorkerRecord @($Worker.Lines)
     $lines = @(Get-WorkerDisplayLines @($Worker.Lines))
-    $code = if ($Worker.TimedOut) { 124 } else { $Worker.Process.ExitCode }
-    $Worker.Process.Dispose()
+    $code = if ($Worker.TimedOut) { 124 } else { $Worker.Child.ExitCode }
+    $left = @(Stop-LeftProcesses $Worker.Child)
+    if ($left.Count) { $lines += "    NOTE: ended what the group left running: $($left -join ', ')" }
+    $Worker.Child.Dispose()
     $script:CacheStats.Ran++
     if ($record) {
         $result = Result $record.State $(if ($record.Reason) { "$($record.Reason)" } else { '' })
@@ -1168,7 +1214,7 @@ function Complete-GroupWorker($Worker) {
         $status = if ($Worker.TimedOut) { 'timeout' } else { 'crashed' }
         $checks = $null
         $residue = $null
-        $groupLines = @(Get-WorkerPartialLines @($Worker.Lines))
+        $groupLines = $Worker.Printed.ToArray()
         $lines = @($lines) + @($groupLines | Select-Object -Last 20)
         Add-GroupOutcome $step.Name $step.Scope 'FAIL'
     }
@@ -1182,7 +1228,7 @@ function Complete-GroupWorker($Worker) {
     Write-SuspensionNote $step.Name $Worker.Suspended
     if ($record) { Add-GroupOutcome $step.Name $step.Scope $(if ($record.Cleanup) { 'CLEANUP' } elseif ($result.State -in 'PASS', 'FAIL') { $result.State } else { 'SKIPPED' }) }
     if ($script:SuiteLogDir) {
-        Write-SuiteLog $step.Name (@($groupLines) + @($(if (-not $record) { @(Get-WorkerDisplayLines @($Worker.Lines)) }) ) + @("$($result.State)$(if ($result.Reason) { ": $($result.Reason)" })"))
+        Write-SuiteLog $step.Name (@(if (-not $record) { Get-WorkerDisplayLines @($Worker.Lines) }) + @("$($result.State)$(if ($result.Reason) { ": $($result.Reason)" })"))
         Write-ResultMarker 'result' 'windows' $status $seconds $step.Name $result.Reason
     }
     Add-GroupHistory $step.Name $result.State $seconds $checks
@@ -1255,7 +1301,7 @@ try {
                 Save-GroupResult $step @($script:GroupLines | Where-Object { $_.Trim() } | Select-Object -Last 1 | ForEach-Object { "    $_" }) @($script:GroupLines) @($script:EvidenceRecords | Where-Object { $_.Group -eq $step.Name }) ($script:Clock.Elapsed.TotalSeconds - $groupStarted) $final $depsFile
             }
             if ($script:SuiteLogDir) {
-                Write-SuiteLog $step.Name (@($script:GroupLines) + @("$($result.State)$(if ($result.Reason) { ": $($result.Reason)" })"))
+                Write-SuiteLog $step.Name @("$($result.State)$(if ($result.Reason) { ": $($result.Reason)" })")
                 Write-ResultMarker 'result' 'windows' (Get-GroupStatus $result.State) ($script:Clock.Elapsed.TotalSeconds - $groupStarted) $step.Name $result.Reason
             }
             if ($run.Residue) {
@@ -1296,10 +1342,10 @@ try {
                 if (-not $next -and $running.Count -eq 0) { $next = $queue[0] }
                 if (-not $next) { break }
                 [void]$queue.Remove($next)
-                Write-Marker "@@sos-running|$($next.Name)"
                 $worker = Start-GroupWorker $next.Step
                 $worker | Add-Member -NotePropertyName Entry -NotePropertyValue $next
                 $running.Add($worker)
+                Write-RunningGroups $running
                 Start-ProgressBackground $script:Progress $next.Name $script:Clock.Elapsed.TotalSeconds
             }
             foreach ($worker in @($running.ToArray())) {
@@ -1307,10 +1353,13 @@ try {
                 if (-not $ended -and ($script:Clock.Elapsed.TotalSeconds - $worker.Started) -gt (4 * $TimeoutSeconds)) {
                     $worker.TimedOut = $true
                     Stop-NativeTree $worker.Process
-                    while (-not (Read-GroupWorker $worker)) { Start-Sleep -Milliseconds 50 }
+                    Read-EndedWorker $worker
                     $ended = $true
                 }
-                if ($ended) { Complete-RunningWorker $worker }
+                if ($ended) {
+                    Complete-RunningWorker $worker
+                    Write-RunningGroups $running
+                }
             }
             if ($stopReason) {
                 $stopped = @($running.ToArray())
@@ -1329,7 +1378,7 @@ try {
                     elseif ($script:SafetyStop -and (Test-Path -LiteralPath $worker.GroupDir)) { $notes += "left in place, nothing was deleted: $($worker.GroupDir)" }
                     foreach ($note in $notes) { Write-Host "    $note" -ForegroundColor Yellow }
                     Report-GroupNotRun $worker.Step.Name 'interrupted' "stopped after $([int]$ran) s while running ($how); $stopReason" $ran (@(Get-WorkerDisplayLines @($worker.Lines)) + $notes)
-                    $worker.Process.Dispose()
+                    $worker.Child.Dispose()
                 }
                 foreach ($entry in @($queue.ToArray())) { Report-GroupNotRun $entry.Name 'blocked' $stopReason }
                 $queue.Clear()

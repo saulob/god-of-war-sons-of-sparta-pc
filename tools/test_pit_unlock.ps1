@@ -57,20 +57,20 @@ try {
     }
 
     $mutations = @(
-        @{ Old = 'int on = 0;'; New = 'int on = 1;'; What = 'default on' }
-        @{ Old = 'else if (false_value(value)) on = 0;'; New = 'else on = !false_value(value);'; What = 'any value turns the option on' }
-        @{ Old = '#include "sos_pit_unlock.h"'; New = "#include `"sos_pit_unlock.h`"`n#undef SOS_PIT_UNLOCK_KEY`n#define SOS_PIT_UNLOCK_KEY `"unlock_hermes_mode`""; What = 'The Pit follows the Hermes Mode setting' }
-        @{ Old = '0x4c22879'; New = '0x4c22891'; What = '1.00 gate moved to the Hermes Mode branch' }
-        @{ Old = '0x4c290b9'; New = '0x4c22879'; What = '1.00 offset used for 1.01' }
-        @{ Old = 'size != site->image_size'; New = 'size < 16'; What = 'image size check removed' }
-        @{ Old = 'kGate[i] != ANY && image[start + i] != kGate[i]'; New = 'i < kJumpAt && kGate[i] != ANY && image[start + i] != kGate[i]'; What = 'instruction bytes after the test not verified' }
-        @{ Old = '(!calls(image, start + kPitCallAt, site->invoke) || !calls(image, start + kHermesCallAt, site->invoke))'; New = '(site->gate == 0 && !calls(image, start, site->invoke))'; What = 'event call targets not verified' }
-        @{ Old = 'kJumpLength = 2'; New = 'kJumpLength = 3'; What = 'one extra byte written' }
-        @{ Old = 'memset(image + site->gate, 0x90, kJumpLength)'; New = 'image[site->gate] = 0xeb'; What = 'branch forced to hide The Pit' }
-        @{ Old = 'if (!sos_pit_unlock_content(game_folder, missing, sizeof(missing))) {'; New = 'if (!sos_pit_unlock_content(game_folder, missing, sizeof(missing)) && !site) {'; What = 'missing content ignored' }
-        @{ Old = '{{175, 200}, {202, 219}}'; New = '{{175, 200}, {202, 218}}'; What = 'PitMode scene not required' }
-        @{ Old = '    for (size_t i = 0; i < sizeof(kBanks) / sizeof(*kBanks); ++i)'; New = '    for (size_t i = 0; i < 1; ++i)'; What = 'audio banks not required' }
-        @{ Old = "    return NULL;`n}`n`nstatic int calls"; New = "    return &kSites[0];`n}`n`nstatic int calls"; What = 'unknown build accepted' }
+        @{ Old = 'int on = 0;'; New = 'int on = 1;'; What = 'default on'; Expect = 'unlock_the_pit defaults to off without the key' }
+        @{ Old = 'else if (false_value(value)) on = 0;'; New = 'else on = !false_value(value);'; What = 'any value turns the option on'; Expect = 'an unknown unlock_the_pit value keeps the default off' }
+        @{ Old = '#include "sos_pit_unlock.h"'; New = "#include `"sos_pit_unlock.h`"`n#undef SOS_PIT_UNLOCK_KEY`n#define SOS_PIT_UNLOCK_KEY `"unlock_hermes_mode`""; What = 'The Pit follows the Hermes Mode setting'; Expect = 'Hermes Mode on leaves The Pit off' }
+        @{ Old = '0x4c22879'; New = '0x4c22891'; What = '1.00 gate moved to the Hermes Mode branch'; Expect = 'CUSA57767-1.00 contract: the site is where the check was verified' }
+        @{ Old = '0x4c290b9'; New = '0x4c22879'; What = '1.00 offset used for 1.01'; Expect = 'CUSA57767-1.01 contract: the site is where the check was verified' }
+        @{ Old = 'size != site->image_size'; New = 'size < 16'; What = 'image size check removed'; Expect = 'contract: an image of another size is left alone' }
+        @{ Old = 'kGate[i] != ANY && image[start + i] != kGate[i]'; New = 'i < kJumpAt && kGate[i] != ANY && image[start + i] != kGate[i]'; What = 'instruction bytes after the test not verified'; Expect = 'contract: a changed byte at check+13 is left alone' }
+        @{ Old = '(!calls(image, start + kPitCallAt, site->invoke) || !calls(image, start + kHermesCallAt, site->invoke))'; New = '(site->gate == 0 && !calls(image, start, site->invoke))'; What = 'event call targets not verified'; Expect = 'contract: a changed byte at check+30 is left alone' }
+        @{ Old = 'kJumpLength = 2'; New = 'kJumpLength = 3'; What = 'one extra byte written'; Expect = 'contract: exactly the two branch bytes change' }
+        @{ Old = 'memset(image + site->gate, 0x90, kJumpLength)'; New = 'image[site->gate] = 0xeb'; What = 'branch forced to hide The Pit'; Expect = 'contract: the branch becomes NOPs' }
+        @{ Old = 'if (!sos_pit_unlock_content(game_folder, missing, sizeof(missing))) {'; New = 'if (!sos_pit_unlock_content(game_folder, missing, sizeof(missing)) && !site) {'; What = 'missing content ignored'; Expect = 'contract: a launch without a game folder is left alone' }
+        @{ Old = '{{175, 200}, {202, 219}}'; New = '{{175, 200}, {202, 218}}'; What = 'PitMode scene not required'; Expect = 'a game without level219 is refused' }
+        @{ Old = '    for (size_t i = 0; i < sizeof(kBanks) / sizeof(*kBanks); ++i)'; New = '    for (size_t i = 0; i < 1; ++i)'; What = 'audio banks not required'; Expect = 'a game without StreamingAssets/Scenes/PitofAgonies.streams.bank is refused' }
+        @{ Old = "    return NULL;`n}`n`nstatic int calls"; New = "    return &kSites[0];`n}`n`nstatic int calls"; What = 'unknown build accepted'; Expect = 'contract: an unknown build is left alone' }
     )
     if ($env:SOS_TEST_NO_MUTATIONS -eq '1') { $mutations = @() }
     $index = 0
@@ -88,7 +88,7 @@ try {
             Build-Test $mutantObject $mutantExe
             $global:LASTEXITCODE = 0
         }
-        if (Test-MutationDetected $m.What $compile $mutantExe) { $detected++ } else { $result = 1 }
+        if (Test-MutationDetected $m.What $compile $mutantExe -Expect $m.Expect) { $detected++ } else { $result = 1 }
     }
     Write-Host "Pit unlock mutations: $detected of $($mutations.Count) rejected (CUSA57767 1.00 and CUSA57767 1.01)"
 } finally {

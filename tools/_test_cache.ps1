@@ -6,45 +6,40 @@
 # Modes (SOS_TEST_CACHE_MODE): use (default), rerun (compiled programs are reused, every check runs again: -Fresh and the
 # groups that measure time or hardware) and off (nothing is read or written).
 
+if (-not (Get-Command Start-ChildProcess -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot '_process.ps1') }
+
 $script:TestCacheSchema = 1
 # Raise it when the way a group decides pass or fail changes: every cached result is then stale.
 $script:TestCacheEpoch = 1
 $script:CacheRepoRoot = Split-Path -Parent $PSScriptRoot
 $script:FileDigestMemo = @{}
 $script:EnvironmentMemo = @{}
+$script:EnvironmentDigests = @{}
 $script:TreeManifestMemo = $null
-$script:ToolReaders = $null
-$script:TextMemo = @{}
+$script:CacheWorkers = 4
+# What the fingerprints of this process cost, beside the file counts of SosContent.
+$script:CacheWork = @{ Git = 0; Records = 0 }
 $script:CacheTextEncoding = New-Object System.Text.UTF8Encoding($false)
 
-function ConvertTo-HexText([byte[]]$Bytes) {
-    $text = New-Object System.Text.StringBuilder ($Bytes.Length * 2)
-    foreach ($byte in $Bytes) { [void]$text.Append($byte.ToString('x2')) }
-    return $text.ToString()
-}
-
 function Get-TextDigest([string]$Text) {
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try { return ConvertTo-HexText ($sha.ComputeHash($script:CacheTextEncoding.GetBytes($Text))) } finally { $sha.Dispose() }
+    Import-ProcessTypes
+    return [SosContent]::TextDigest($Text)
 }
 
 function Get-PartsDigest([object[]]$Parts) {
     return Get-TextDigest ((@($Parts) | ForEach-Object { "$_" }) -join "`0")
 }
 
-# SHA-256 of a file's content, remembered by this process for an unchanged size and write time. 'missing' for a file that is not there.
+# SHA-256 of a file's content, remembered by this process for an unchanged size, write and change time. 'missing' for a file that is not there.
 function Get-FileDigest([string]$Path) {
-    $item = New-Object System.IO.FileInfo $Path
-    if (-not $item.Exists) { return 'missing' }
-    $memo = '{0}|{1}|{2}' -f $item.FullName, $item.Length, $item.LastWriteTimeUtc.Ticks
+    Import-ProcessTypes
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $stamp = [SosContent]::Stamp($full)
+    if ($stamp -eq 'missing') { return 'missing' }
+    $memo = "$full|$stamp"
     if ($script:FileDigestMemo.ContainsKey($memo)) { return $script:FileDigestMemo[$memo] }
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    $stream = $null
-    try {
-        $stream = [System.IO.File]::Open($item.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-        $digest = ConvertTo-HexText ($sha.ComputeHash($stream))
-    } catch { return 'unreadable' } finally { if ($stream) { $stream.Dispose() }; $sha.Dispose() }
-    $script:FileDigestMemo[$memo] = $digest
+    $digest = [SosContent]::FileDigest($full)
+    if (Test-DigestValue $digest) { $script:FileDigestMemo[$memo] = $digest }
     return $digest
 }
 
@@ -260,16 +255,17 @@ function Invoke-TestCachePrune([long]$MaxBytes = 0) {
         if (-not [int]::TryParse("$env:SOS_TEST_CACHE_MAX_MB", [ref]$megabytes) -or $megabytes -lt 64) { $megabytes = 4096 }
         $MaxBytes = [long]$megabytes * 1MB
     }
+    Import-ProcessTypes
     $removed = 0
     foreach ($kind in 'artifacts', 'hostws') {
         $folder = Join-Path (Get-TestCacheRoot) $kind
         if (-not (Test-Path -LiteralPath $folder -PathType Container)) { continue }
-        $units = @(if ($kind -eq 'artifacts') { Get-ChildItem -LiteralPath $folder -Recurse -File -Force -ErrorAction SilentlyContinue }
-                   else { Get-ChildItem -LiteralPath $folder -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Directory -Force -ErrorAction SilentlyContinue } })
-        $sized = @($units | ForEach-Object {
-                $size = if ($_.PSIsContainer) { [long](Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum } else { $_.Length }
-                [pscustomobject]@{ Path = $_.FullName; Size = $size; Used = $_.LastWriteTimeUtc; Container = $_.PSIsContainer }
-            })
+        if ($kind -eq 'artifacts') { $sized = @([SosContent]::Files($folder) | ForEach-Object { [pscustomobject]@{ Path = $_.FullName; Size = $_.Length; Used = $_.LastWriteTimeUtc; Container = $false } }) }
+        else {
+            $units = @(Get-ChildItem -LiteralPath $folder -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { Get-ChildItem -LiteralPath $_.FullName -Directory -Force -ErrorAction SilentlyContinue })
+            $sizes = [SosContent]::FolderSizes([string[]]@($units | ForEach-Object { $_.FullName }), $script:CacheWorkers)
+            $sized = @(for ($i = 0; $i -lt $units.Count; $i++) { [pscustomobject]@{ Path = $units[$i].FullName; Size = $sizes[$i]; Used = $units[$i].LastWriteTimeUtc; Container = $true } })
+        }
         $total = [long](@($sized | Measure-Object Size -Sum).Sum)
         foreach ($unit in @($sized | Sort-Object Used)) {
             if ($total -le $MaxBytes) { break }
@@ -279,6 +275,15 @@ function Invoke-TestCachePrune([long]$MaxBytes = 0) {
             $removed++
         }
     }
+    return $removed
+}
+
+# Measuring the whole cache takes seconds and its limit is a soft one, so a run does it only when none did in the last hours.
+function Invoke-DueCachePrune([double]$Hours = 6) {
+    $mark = Join-Path (Get-TestCacheRoot) 'pruned'
+    if ((Test-Path -LiteralPath $mark -PathType Leaf) -and [Math]::Abs(([DateTime]::UtcNow - [System.IO.File]::GetLastWriteTimeUtc($mark)).TotalHours) -lt $Hours) { return 0 }
+    $removed = Invoke-TestCachePrune
+    $null = Write-CacheFileAtomic $mark 'the size of the cache was checked'
     return $removed
 }
 
@@ -299,6 +304,7 @@ function Exit-CacheLock($Mutex) {
 }
 
 function Invoke-GitText([string]$Root, [string[]]$Arguments) {
+    $script:CacheWork.Git++
     $info = New-Object System.Diagnostics.ProcessStartInfo('git')
     $info.Arguments = ConvertTo-ArgumentString (@('-C', $Root, '-c', 'core.quotepath=off') + $Arguments)
     $info.UseShellExecute = $false
@@ -336,35 +342,28 @@ function Test-NeutralPath([string]$Relative) {
 }
 
 # The id git gives this content, so committing a file unchanged keeps its identity.
-function Get-GitBlobId([string]$Path) {
-    $sha = [System.Security.Cryptography.SHA1]::Create()
-    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-    try {
-        $header = [System.Text.Encoding]::ASCII.GetBytes("blob $($stream.Length)`0")
-        [void]$sha.TransformBlock($header, 0, $header.Length, $null, 0)
-        $buffer = New-Object byte[] 65536
-        while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) { [void]$sha.TransformBlock($buffer, 0, $read, $null, 0) }
-        [void]$sha.TransformFinalBlock($buffer, 0, 0)
-        return ConvertTo-HexText $sha.Hash
-    } finally { $stream.Dispose(); $sha.Dispose() }
-}
+function Get-GitBlobId([string]$Path) { Import-ProcessTypes; return [SosContent]::BlobId([System.IO.Path]::GetFullPath($Path)) }
 
 $script:TestSourcePattern = '^tests/[^/]+\.(c|cpp)$'
 # Text that runs over the whole tests folder or builds a program name at run time.
 $script:WholeTestsPattern = '(?im)tests[\\/][^\s''"]*\*|tests[\\/]\$[^\s''"\\/]*(\.(cpp|c)\b|[''"\s)]|$)|=\s*\(?\s*Join-Path[^\r\n]*[''"]tests[''"]\s*\)?\s*$|\bcd\b[^\r\n]*[\\/]tests[''"]?\s*($|&&|;)'
 
-function Get-TreeText([string]$Root, [string]$Relative) {
-    $file = Join-Path $Root $Relative
-    if (-not $script:TextMemo.ContainsKey($file)) {
-        $script:TextMemo[$file] = if (Test-Path -LiteralPath $file -PathType Leaf) { [System.IO.File]::ReadAllText($file) } else { '' }
-    }
-    return $script:TextMemo[$file]
+# The facts of files of the tree, in the order of the paths. One that changed since its entry was made is an error, never a mix of both.
+function Read-TreeFacts([string]$Root, $Entries, [string[]]$Paths, $Words, [string[]]$Questions, [string[]]$Names) {
+    if (-not $Paths.Count) { return ,@() }
+    $facts = [SosContent]::ReadFacts($Root, $Paths, $Words, $Questions, $Names, $script:CacheWorkers)
+    for ($i = 0; $i -lt $Paths.Length; $i++) { if ("g:$($facts[$i].Id)" -ne $Entries[$Paths[$i]]) { throw "$($Paths[$i]) changed while the fingerprints were made" } }
+    return ,$facts
 }
 
-function Find-TestSourceMentions([string]$Text, $Sources) {
-    $words = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($match in [regex]::Matches($Text, '[A-Za-z0-9_]+')) { [void]$words.Add($match.Value) }
-    return @($Sources.Keys | Where-Object { $words.Contains([System.IO.Path]::GetFileNameWithoutExtension($_)) })
+function New-TestSourceIndex($Sources) {
+    $paths = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($path in $Sources.Keys) {
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($path)
+        if (-not $paths.ContainsKey($name)) { $paths[$name] = New-Object 'System.Collections.Generic.List[string]' }
+        $paths[$name].Add($path)
+    }
+    return [pscustomobject]@{ Paths = $paths; Names = (New-Object 'System.Collections.Generic.HashSet[string]' ([string[]]@($paths.Keys), [StringComparer]::OrdinalIgnoreCase)) }
 }
 
 # Test programs whose content reaches only the groups that name them. One that a header, a nested test folder or a build file
@@ -373,116 +372,190 @@ function Get-TestSources([string]$Root, $Entries) {
     $sources = @{}
     foreach ($path in $Entries.Keys) { if ($path -match $script:TestSourcePattern) { $sources[$path] = $Entries[$path] } }
     if (-not $sources.Count) { return $sources }
-    foreach ($path in @($Entries.Keys | Where-Object { $_ -notmatch '(^|/)third_party/' -and $_ -match '^tests/.+\.(h|hpp|inc)$|^tests/[^/]+/.+\.(c|cpp)$|(^|/)CMakeLists\.txt$|\.(cmake|gradle|kts)$' })) {
-        foreach ($shared in @(Find-TestSourceMentions (Get-TreeText $Root $path) $sources)) { $sources.Remove($shared) }
+    $index = New-TestSourceIndex $sources
+    $readers = [regex]'^tests/.+\.(h|hpp|inc)$|^tests/[^/]+/.+\.(c|cpp)$|(^|/)CMakeLists\.txt$|\.(cmake|gradle|kts)$'
+    $paths = [string[]]@(foreach ($path in $Entries.Keys) { if ($readers.IsMatch($path) -and $path -notmatch '(^|/)third_party/') { $path } })
+    foreach ($facts in (Read-TreeFacts $Root $Entries $paths $index.Names @() @())) {
+        foreach ($name in $facts.Words) { foreach ($shared in $index.Paths[$name]) { $sources.Remove($shared) } }
     }
     return $sources
+}
+
+# What the texts of the tree name. Files holds the links of each file already read, so a file is read once however many groups reach it.
+function New-TreeLinks([string]$Root, $Entries, $Neutral, $TestSources) {
+    $scripts = @{}
+    foreach ($path in $Neutral.Keys) { $scripts[$path.Substring($path.LastIndexOf('/') + 1).ToLowerInvariant()] += @($path) }
+    $helpers = @{}
+    foreach ($path in $Entries.Keys) {
+        if ($path -match '\.(py|mjs|js)$|^tests/.+\.(json|txt)$') { $helpers[$path.Substring($path.LastIndexOf('/') + 1).ToLowerInvariant()] += @($path) }
+    }
+    $index = New-TestSourceIndex $TestSources
+    # The scripts of the repository that read the test scripts themselves (a parity or coverage check, a package extractor): a group
+    # that runs one depends on every neutral file.
+    $python = [string[]]@($Entries.Keys | Where-Object { $_ -match '^scripts/[^/]+\.py$' })
+    $facts = Read-TreeFacts $Root $Entries $python $index.Names @('(?i)\.ps1|tools[/\\]|tests[/\\]') @()
+    $readers = @(for ($i = 0; $i -lt $python.Length; $i++) { if ($facts[$i].Has[0]) { [regex]::Escape($python[$i].Substring(8)) } })
+    $questions = [string[]]@($script:WholeTestsPattern, '(?i)[''"]tests[''"]', '(?i)Get-ChildItem|EnumerateFiles|directory_iterator|\bls-files\b|\brglob\b|os\.walk',
+        '(?i)["''][^"''\r\n]*\$[^"''\r\n]*\.(ps1|sh)["'']', $(if ($readers.Count) { "(?i)$($readers -join '|')" } else { '(?!)' }))
+    return [pscustomobject]@{ ScriptNames = $scripts; HelperNames = $helpers; SourceIndex = $index; Questions = $questions; Files = @{} }
+}
+
+$script:LinkPatterns = [string[]]@('[A-Za-z0-9_.-]+\.(?:py|mjs|js|json|txt)\b', '[A-Za-z0-9_.-]+\.(?:ps1|sh)', '(?m)^[^#\r\n]*?(?<![^\s{;])\.\s+\(Join-Path \$PSScriptRoot ''([A-Za-z0-9_.-]+\.ps1)''\)')
+
+# Scripts: the neutral files the text names (of a library, the ones it loads), Every when it can reach all of them: a name built at run
+# time, or a script that reads the test scripts. Programs: the test programs and helper files it names, Whole when it goes over the folder.
+function ConvertTo-FileLinks($Links, $Facts, [bool]$Library, [bool]$Block) {
+    $scripts = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($leaf in $Facts.Names[$(if ($Library) { 2 } else { 1 })]) { if ($Links.ScriptNames.ContainsKey($leaf)) { foreach ($path in $Links.ScriptNames[$leaf]) { [void]$scripts.Add($path) } } }
+    $programs = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($name in $Facts.Words) { foreach ($path in $Links.SourceIndex.Paths[$name]) { [void]$programs.Add($path) } }
+    foreach ($leaf in $Facts.Names[0]) { if ($Links.HelperNames.ContainsKey($leaf)) { foreach ($path in $Links.HelperNames[$leaf]) { [void]$programs.Add($path) } } }
+    return [pscustomobject]@{ Scripts = $scripts; Programs = $programs; Every = (-not $Library -and ($Facts.Has[4] -or ($Facts.Has[3] -and -not $Block)))
+                              Whole = (-not $Library -and ($Facts.Has[0] -or ($Facts.Has[1] -and $Facts.Has[2]))) }
+}
+
+function Get-BlockLinks($Manifest, [string]$Text) {
+    $links = $Manifest.Links
+    return ConvertTo-FileLinks $links ([SosContent]::Facts($Text, $links.SourceIndex.Names, $links.Questions, $script:LinkPatterns)) $false $true
+}
+
+# The links of some files, reading at once those no group asked for before.
+function Get-FileLinks($Manifest, [string[]]$Paths) {
+    $links = $Manifest.Links
+    $new = [string[]]@(foreach ($path in $Paths) { if (-not $links.Files.ContainsKey($path)) { $path } })
+    $facts = Read-TreeFacts $Manifest.Root $Manifest.Entries $new $links.SourceIndex.Names $links.Questions $script:LinkPatterns
+    for ($i = 0; $i -lt $new.Length; $i++) { $links.Files[$new[$i]] = ConvertTo-FileLinks $links $facts[$i] ($script:UnexpandedFiles -contains $new[$i]) $false }
+    foreach ($path in $Paths) { $links.Files[$path] }
 }
 
 # The test programs a group can read: those its block and scripts name, and those these name. Every one when the group takes
 # every script, or something it runs goes over the whole tests folder.
 function Get-GroupTestSources($Manifest, [string[]]$Neutral, [string]$BlockText) {
-    $sources = $Manifest.TestSources
-    if (-not $sources.Count) { return @() }
-    $every = @($sources.Keys | Sort-Object)
+    if (-not $Manifest.TestSources.Count) { return @() }
+    $every = $Manifest.SourceOrder
     if ($Neutral.Count -eq $Manifest.Neutral.Count) { return $every }
-    $helpers = @{}
-    foreach ($path in $Manifest.Entries.Keys) {
-        if ($path -match '\.(py|mjs|js)$|^tests/.+\.(json|txt)$') { $helpers[$path.Substring($path.LastIndexOf('/') + 1).ToLowerInvariant()] += @($path) }
+    $block = Get-BlockLinks $Manifest $BlockText
+    if ($block.Whole) { return $every }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' (,[string[]]@($block.Programs))
+    $wave = [string[]]@(@($Neutral) + @($block.Programs))
+    while ($wave.Count) {
+        $next = New-Object System.Collections.Generic.List[string]
+        foreach ($links in (Get-FileLinks $Manifest $wave)) {
+            if ($links.Whole) { return $every }
+            foreach ($name in $links.Programs) { if ($seen.Add($name)) { $next.Add($name) } }
+        }
+        $wave = $next.ToArray()
     }
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
-    $queue = New-Object System.Collections.Generic.Queue[object]
-    $queue.Enqueue(@($BlockText, $true))
-    foreach ($path in $Neutral) { $queue.Enqueue(@((Get-TreeText $Manifest.Root $path), ($script:UnexpandedFiles -notcontains $path))) }
-    while ($queue.Count) {
-        $text, $judged = $queue.Dequeue()
-        if ($judged) {
-            if ($text -match $script:WholeTestsPattern) { return $every }
-            if ($text -match '[''"]tests[''"]' -and $text -match 'Get-ChildItem|EnumerateFiles|directory_iterator|\bls-files\b|\brglob\b|os\.walk') { return $every }
-        }
-        foreach ($source in @(Find-TestSourceMentions $text $sources)) {
-            if ($seen.Add($source)) { $queue.Enqueue(@((Get-TreeText $Manifest.Root $source), $true)) }
-        }
-        foreach ($match in [regex]::Matches($text, '[A-Za-z0-9_.-]+\.(?:py|mjs|js|json|txt)\b')) {
-            foreach ($helper in @($helpers[$match.Value.ToLowerInvariant()])) {
-                if ($helper -and $seen.Add($helper)) { $queue.Enqueue(@((Get-TreeText $Manifest.Root $helper), $true)) }
-            }
-        }
-    }
-    return @($every | Where-Object { $seen.Contains($_) })
+    return @(foreach ($path in $every) { if ($seen.Contains($path)) { $path } })
 }
 
-# The files of the working tree, tracked and not ignored, by the git blob id of their content, so uncommitted work is part of it;
-# build output, game data and user data are ignored by git and never are.
+# The files of the working tree, tracked and not ignored, by the git blob id of the content they have now, so uncommitted work is
+# part of it and an edit that kept size and times is too; build output, game data and user data are ignored by git and never are.
+$script:UntrackedListing = 'ls-files', '-o', '--exclude-standard', '-z'
 function Get-TreeManifest([string]$Root, [switch]$Refresh) {
     $full = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
     if (-not $Refresh -and $script:TreeManifestMemo -and $script:TreeManifestMemo.Root -eq $full) { return $script:TreeManifestMemo }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $entries = @{}
-    $problem = ''
-    try {
-        $separator = [char]0
-        foreach ($record in ((Invoke-GitText $full @('ls-files', '-s', '-z')).Split($separator))) {
-            if (-not $record) { continue }
-            $tab = $record.IndexOf("`t")
-            $fields = $record.Substring(0, $tab).Split(' ')
-            $entries[$record.Substring($tab + 1)] = 'g:' + $fields[1]
-        }
-        foreach ($path in ((Invoke-GitText $full @('ls-files', '-d', '-z')).Split($separator))) { if ($path) { [void]$entries.Remove($path) } }
-        foreach ($listing in @('-m'), @('-o', '--exclude-standard')) {
-            foreach ($path in ((Invoke-GitText $full (@('ls-files') + $listing + @('-z'))).Split($separator))) {
-                if (-not $path) { continue }
-                $file = Join-Path $full $path
-                if (Test-Path -LiteralPath $file -PathType Leaf) { $entries[$path] = 'g:' + (Get-GitBlobId $file) } else { [void]$entries.Remove($path) }
-            }
-        }
-    } catch { $problem = $_.Exception.Message }
+    $stamps = @{}
+    $neutral = @{}
+    $testSources = @{}
+    $links = $null
     $base = New-Object System.Collections.Generic.List[string]
     $all = New-Object System.Collections.Generic.List[string]
-    $neutral = @{}
-    $testSources = Get-TestSources $full $entries
-    foreach ($path in @($entries.Keys | Sort-Object)) {
-        $all.Add("$path`t$($entries[$path])")
-        if (Test-NeutralPath $path) { $neutral[$path] = $entries[$path] }
-        elseif ($testSources.ContainsKey($path)) { $base.Add("$path`ttest-source") }
-        else { $base.Add("$path`t$($entries[$path])") }
-    }
+    $problem = ''
+    $others = ''
+    try {
+        Import-ProcessTypes
+        $separator = [char]0
+        $files = New-Object System.Collections.Generic.List[string]
+        foreach ($record in ((Invoke-GitText $full @('ls-files', '-s', '-z')).Split($separator))) {
+            if (-not $record) { continue }
+            $path = $record.Substring($record.IndexOf("`t") + 1)
+            # A submodule entry is a folder: its recorded commit stands for it.
+            if ($record.StartsWith('160000')) { $entries[$path] = 'g:' + $record.Split(' ')[1] } else { $files.Add($path) }
+        }
+        $others = Invoke-GitText $full $script:UntrackedListing
+        foreach ($path in $others.Split($separator)) { if ($path) { $files.Add($path) } }
+        $paths = $files.ToArray()
+        $seenAs = [SosContent]::Stamps($full, $paths, $script:CacheWorkers)
+        $ids = [SosContent]::BlobIds($full, $paths, $script:CacheWorkers)
+        for ($i = 0; $i -lt $paths.Length; $i++) { if ($ids[$i]) { $entries[$paths[$i]] = 'g:' + $ids[$i] }; $stamps[$paths[$i]] = $seenAs[$i] }
+        $testSources = Get-TestSources $full $entries
+        foreach ($path in @($entries.Keys | Sort-Object)) {
+            $line = "$path`t$($entries[$path])"
+            $all.Add($line)
+            if (Test-NeutralPath $path) { $neutral[$path] = $entries[$path] }
+            elseif ($testSources.ContainsKey($path)) { $base.Add("$path`ttest-source") }
+            else { $base.Add($line) }
+        }
+        $links = New-TreeLinks $full $entries $neutral $testSources
+    } catch { $problem = $_.Exception.GetBaseException().Message }
     $manifest = [pscustomobject]@{ Root = $full; Entries = $entries; Neutral = $neutral; TestSources = $testSources; Problem = $problem; Count = $entries.Count
+                                   NeutralOrder = @($neutral.Keys | Sort-Object); SourceOrder = @($testSources.Keys | Sort-Object); Links = $links; Stamps = $stamps; Others = $others
                                    Digest = $(if ($problem) { '' } else { Get-TextDigest ($base -join "`n") }); FullDigest = $(if ($problem) { '' } else { Get-TextDigest ($all -join "`n") }); Seconds = $clock.Elapsed.TotalSeconds }
     $script:TreeManifestMemo = $manifest
     return $manifest
 }
 
-# Fetched dependencies are ignored by git and read by the builds: their pinned commit stamps and sizes stand for their content.
+# Whether no file of the manifest was written, replaced or removed since it was made. Only the file system is asked.
+function Test-TreeUntouched($Manifest) {
+    $paths = [string[]]@($Manifest.Stamps.Keys)
+    $now = [SosContent]::Stamps($Manifest.Root, $paths, $script:CacheWorkers)
+    for ($i = 0; $i -lt $paths.Length; $i++) { if ($now[$i] -ne $Manifest.Stamps[$paths[$i]]) { return $false } }
+    return ((Invoke-GitText $Manifest.Root $script:UntrackedListing) -ceq $Manifest.Others)
+}
+
+# Whether what a group read was still the same when it ended: a result made while its inputs changed describes neither state.
+# $Fingerprint makes the group's fingerprint again; $DepsFile and $Deps are the inputs a scoped group named and their digests.
+$script:LaterManifest = $null
+function Test-InputsKept($Manifest, $Print, [scriptblock]$Fingerprint, [string]$DepsFile = '', $Deps = $null) {
+    if ($Manifest.Problem) { return $false }
+    if (Test-TreeUntouched $Manifest) { return $true }
+    try {
+        if ($script:LaterManifest -and (Test-TreeUntouched $script:LaterManifest)) { $script:TreeManifestMemo = $script:LaterManifest }
+        else { $script:LaterManifest = Get-TreeManifest $Manifest.Root -Refresh }
+        $now = & $Fingerprint
+        if (-not $now.Key) { return $false }
+        if ($now.Key -eq $Print.Key) { return $true }
+        if (-not $Deps -or $now.ScopeKey -ne $Print.ScopeKey) { return $false }
+        $later = Read-ScopedDependencies $DepsFile $Manifest.Root $script:LaterManifest
+        return ($later -and (ConvertTo-Json $later -Depth 5 -Compress) -eq (ConvertTo-Json $Deps -Depth 5 -Compress))
+    } finally { $script:TreeManifestMemo = $Manifest }
+}
+
+# Fetched dependencies are ignored by git and read by the builds: every file of them by its content.
 function Get-DependencyIdentity([string]$Root) {
     $parts = New-Object System.Collections.Generic.List[string]
     foreach ($relative in 'third_party\trg-launcher', 'third_party\LibAtrac9', 'gpu\third_party\imgui', 'gpu\third_party\magic_enum', 'gpu\third_party\miniz', 'gpu\third_party\xbyak') {
         $folder = Join-Path $Root $relative
-        if (-not (Test-Path -LiteralPath $folder -PathType Container)) { $parts.Add("$relative|absent"); continue }
-        $stamp = Join-Path $folder '.sos_commit'
-        $files = @([System.IO.Directory]::EnumerateFiles($folder, '*', [System.IO.SearchOption]::AllDirectories))
-        $size = [long]0
-        foreach ($file in $files) { $size += (New-Object System.IO.FileInfo $file).Length }
-        $parts.Add(('{0}|{1}|{2}|{3}' -f $relative, $files.Count, $size, $(if (Test-Path -LiteralPath $stamp) { (Get-FileDigest $stamp) } else { 'no stamp' })))
+        $parts.Add("$relative|$(if (Test-Path -LiteralPath $folder -PathType Container) { Get-TextDigest ([SosContent]::Describe($folder, $true, $script:CacheWorkers) -join "`n") } else { 'absent' })")
     }
     return Get-TextDigest ($parts -join "`n")
 }
 
-# The local game data the build-specific groups read: every file of the boot images and game folders by path, size and write time.
+# The local game data the build-specific groups read, tens of gigabytes: every file by path, size, write time and NTFS change
+# time, which an edit that restores the other two still moves; by content where the file system keeps no change time.
 function Get-EvidenceIdentity([string]$Root) {
+    Import-ProcessTypes
     $parts = New-Object System.Collections.Generic.List[string]
     foreach ($relative in 'build\image', 'build\research\image', 'game\prepared', 'game\extracted') {
         $folder = Join-Path $Root $relative
-        if (-not (Test-Path -LiteralPath $folder -PathType Container)) { $parts.Add("$relative|absent"); continue }
-        $prefix = $folder.Length + 1
-        foreach ($file in [System.IO.Directory]::EnumerateFiles($folder, '*', [System.IO.SearchOption]::AllDirectories)) {
-            $item = New-Object System.IO.FileInfo $file
-            $parts.Add(('{0}|{1}|{2}|{3}' -f $relative, $file.Substring($prefix), $item.Length, $item.LastWriteTimeUtc.Ticks))
-        }
+        $parts.Add("$relative|$(if (Test-Path -LiteralPath $folder -PathType Container) { Get-TextDigest ([SosContent]::Describe($folder, $false, $script:CacheWorkers) -join "`n") } else { 'absent' })")
     }
-    $sorted = $parts.ToArray()
-    [Array]::Sort($sorted, [StringComparer]::Ordinal)
-    return Get-TextDigest ($sorted -join "`n")
+    return Get-TextDigest ($parts -join "`n")
+}
+
+# The compiler by its version text, and its programs and libraries by their stamps.
+function Get-ToolchainIdentity([string]$Compiler) {
+    Import-ProcessTypes
+    $text = (& $Compiler '--version' 2>&1 | Out-String)
+    if ($LASTEXITCODE -ne 0 -or -not $text) { return $null }
+    $folder = Split-Path $Compiler -Parent
+    $parts = foreach ($pattern in 'clang*.exe', '*lld*.exe', 'libclang*.dll', 'libLLVM*.dll', 'liblld*.dll') {
+        foreach ($file in [System.IO.Directory]::GetFiles($folder, $pattern)) { "$(Split-Path $file -Leaf)|$([SosContent]::Stamp($file))" }
+    }
+    return Get-TextDigest ($text + (@($parts | Sort-Object -Unique) -join "`n"))
 }
 
 # The machine, tool or device identity a group asks for in its policy; $null when it cannot be told (such a group is not cached).
@@ -495,10 +568,7 @@ function Get-EnvironmentIdentity([string]$Name, [string]$Root = $script:CacheRep
             'toolchain' {
                 $status = Get-ToolchainStatus 'clang64'
                 $compiler = if ($status.Bin) { Join-Path $status.Bin 'clang++.exe' } else { '' }
-                if ($compiler -and (Test-Path -LiteralPath $compiler)) {
-                    $text = (& $compiler '--version' 2>&1 | Out-String)
-                    $value = if ($LASTEXITCODE -eq 0 -and $text) { Get-TextDigest ($text + (Get-Item -LiteralPath $compiler).Length) } else { $null }
-                } else { $value = 'toolchain:absent' }
+                $value = if ($compiler -and (Test-Path -LiteralPath $compiler)) { Get-ToolchainIdentity $compiler } else { 'toolchain:absent' }
             }
             'python' {
                 $python = Get-Python
@@ -513,8 +583,8 @@ function Get-EnvironmentIdentity([string]$Name, [string]$Root = $script:CacheRep
                 }
             }
             'cpu' {
-                $cpu = @(Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1)
-                if ($cpu.Count) { $value = "$($cpu[0].Name)|$([Environment]::ProcessorCount)" }
+                $name = "$([Microsoft.Win32.Registry]::GetValue('HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0', 'ProcessorNameString', ''))"
+                if ($name) { $value = "$name|$([Environment]::ProcessorCount)" }
             }
             'gpu' {
                 $cards = @(Get-CimInstance -ClassName Win32_VideoController -ErrorAction Stop | Sort-Object Name | ForEach-Object { "$($_.Name)|$($_.DriverVersion)" })
@@ -546,62 +616,30 @@ function Get-EnvironmentIdentity([string]$Name, [string]$Root = $script:CacheRep
 function Reset-CacheMemo {
     $script:FileDigestMemo = @{}
     $script:EnvironmentMemo = @{}
+    $script:EnvironmentDigests = @{}
     $script:TreeManifestMemo = $null
-    $script:TextMemo = @{}
 }
 
-# The neutral files a group is made of: the scripts it runs and loads, and the ones those name. A name built at run time (a $variable
-# inside a quoted .ps1 name) or a group that tests the runner itself takes every neutral file: nothing is left out that cannot be found.
-# The scripts of the repository that read the test scripts themselves (a parity or coverage check, a package extractor): a group that
-# runs one depends on every neutral file.
-function Get-ToolReadingScripts([string]$Root) {
-    if ($script:ToolReaders -and $script:ToolReaders.Root -eq $Root) { return $script:ToolReaders.Names }
-    $names = @()
-    $folder = Join-Path $Root 'scripts'
-    if (Test-Path -LiteralPath $folder -PathType Container) {
-        $names = @(Get-ChildItem -LiteralPath $folder -Filter '*.py' -File | Where-Object { [IO.File]::ReadAllText($_.FullName) -match '\.ps1|tools[/\\]|tests[/\\]' } | ForEach-Object { $_.Name.ToLowerInvariant() })
-    }
-    $script:ToolReaders = @{ Root = $Root; Names = $names }
-    return $names
-}
-
+# The neutral files a group is made of: the scripts it runs and loads, and the ones those name. A group that can reach a script this
+# cannot name, or that tests the runner itself, takes every neutral file: nothing is left out that cannot be found.
 function Get-GroupNeutralFiles($Manifest, [string[]]$Seeds, [bool]$All, [string]$BlockText = '') {
-    if ($All) { return @($Manifest.Neutral.Keys | Sort-Object) }
-    if (-not $Seeds.Count) { return @($Manifest.Neutral.Keys | Sort-Object) }
-    $byName = @{}
-    foreach ($path in $Manifest.Neutral.Keys) {
-        $leaf = $path.Substring($path.LastIndexOf('/') + 1).ToLowerInvariant()
-        if (-not $byName.ContainsKey($leaf)) { $byName[$leaf] = New-Object System.Collections.Generic.List[string] }
-        $byName[$leaf].Add($path)
-    }
-    $found = New-Object 'System.Collections.Generic.HashSet[string]'
-    $queue = New-Object System.Collections.Generic.Queue[string]
-    foreach ($reader in (Get-ToolReadingScripts $Manifest.Root)) { if ($BlockText.ToLowerInvariant().Contains($reader)) { return @($Manifest.Neutral.Keys | Sort-Object) } }
-    foreach ($match in [regex]::Matches($BlockText, '[A-Za-z0-9_.-]+\.(?:ps1|sh)')) {
-        foreach ($candidate in @($byName[$match.Value.ToLowerInvariant()])) { if ($candidate -and $found.Add($candidate)) { $queue.Enqueue($candidate) } }
-    }
+    if ($All -or -not $Seeds.Count) { return $Manifest.NeutralOrder }
+    $block = Get-BlockLinks $Manifest $BlockText
+    if ($block.Every) { return $Manifest.NeutralOrder }
+    $found = $block.Scripts
     foreach ($seed in $Seeds) {
         $relative = $seed.Replace('\', '/')
         if ($relative.StartsWith($Manifest.Root.Replace('\', '/') + '/', [StringComparison]::OrdinalIgnoreCase)) { $relative = $relative.Substring($Manifest.Root.Length + 1) }
-        if ($Manifest.Neutral.ContainsKey($relative) -and $found.Add($relative)) { $queue.Enqueue($relative) }
+        if ($Manifest.Neutral.ContainsKey($relative)) { [void]$found.Add($relative) }
     }
-    while ($queue.Count) {
-        $current = $queue.Dequeue()
-        $file = Join-Path $Manifest.Root $current
-        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
-        if (-not $script:TextMemo.ContainsKey($file)) { $script:TextMemo[$file] = [System.IO.File]::ReadAllText($file) }
-        $text = $script:TextMemo[$file]
-        $library = $script:UnexpandedFiles -contains $current
-        if (-not $library) {
-            if ($text -match '(?m)["''][^"''\r\n]*\$[^"''\r\n]*\.(ps1|sh)["'']') { return @($Manifest.Neutral.Keys | Sort-Object) }
-            foreach ($reader in (Get-ToolReadingScripts $Manifest.Root)) { if ($text.ToLowerInvariant().Contains($reader)) { return @($Manifest.Neutral.Keys | Sort-Object) } }
+    $wave = [string[]]@($found)
+    while ($wave.Count) {
+        $next = New-Object System.Collections.Generic.List[string]
+        foreach ($links in (Get-FileLinks $Manifest $wave)) {
+            if ($links.Every) { return $Manifest.NeutralOrder }
+            foreach ($name in $links.Scripts) { if ($found.Add($name)) { $next.Add($name) } }
         }
-        $pattern = if ($library) { '(?m)^[^#\r\n]*?(?<![^\s{;])\.\s+\(Join-Path \$PSScriptRoot ''([A-Za-z0-9_.-]+\.ps1)''\)' } else { '()[A-Za-z0-9_.-]+\.(?:ps1|sh)' }
-        foreach ($match in [regex]::Matches($text, $pattern)) {
-            $leaf = $(if ($match.Groups[1].Value) { $match.Groups[1].Value } else { $match.Value }).ToLowerInvariant()
-            if (-not $byName.ContainsKey($leaf)) { continue }
-            foreach ($candidate in $byName[$leaf]) { if ($found.Add($candidate)) { $queue.Enqueue($candidate) } }
-        }
+        $wave = $next.ToArray()
     }
     return @($found | Sort-Object)
 }
@@ -610,7 +648,8 @@ function Get-GroupNeutralFiles($Manifest, [string[]]$Seeds, [bool]$All, [string]
 # only steers the runner itself.
 function Get-SettingsDigest {
     $skip = '^SOS_(TEST_(SESSION|SCOPE|CACHE|CACHE_MODE|CACHE_MAX_MB|HISTORY|JOBS|PROGRESS)|RUN_OWNER|GROUP_TEMP|CANCEL_FILE|CANCEL_GRACE_SECONDS|VALIDATION_.*|PROGRESS|COMPILE_SLOTS|GPU_PRODUCTION_CURRENT)$'
-    $pairs = @(Get-ChildItem Env: | Where-Object { ($_.Name -like 'SOS_*' -and $_.Name -notmatch $skip) -or $_.Name -eq 'ANDROID_SERIAL' } | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" })
+    $values = [Environment]::GetEnvironmentVariables()
+    $pairs = @(foreach ($name in $values.Keys) { if (($name -like 'SOS_*' -and $name -notmatch $skip) -or $name -eq 'ANDROID_SERIAL') { "$name=$($values[$name])" } }) | Sort-Object
     return Get-TextDigest ($pairs -join "`n")
 }
 
@@ -623,9 +662,12 @@ function Get-GroupFingerprint([string]$Root, [string]$Name, [string]$Platform, [
     $parts['runner'] = Get-PartsDigest @($script:TestCacheEpoch, $RunnerDigest)
     $parts['group'] = Get-PartsDigest @($Platform, $Name, ($BlockText -replace '\s+', ' ').Trim())
     $parts['tree'] = $manifest.Digest
-    $neutral = @(Get-GroupNeutralFiles $manifest $Seeds ([bool]$Policy.Infra) $BlockText)
-    $parts['scripts'] = Get-PartsDigest @($neutral | ForEach-Object { "$_`t$($manifest.Neutral[$_])" })
-    $parts['test-sources'] = Get-PartsDigest @(Get-GroupTestSources $manifest $neutral $BlockText | ForEach-Object { "$_`t$($manifest.TestSources[$_])" })
+    try {
+        $neutral = @(Get-GroupNeutralFiles $manifest $Seeds ([bool]$Policy.Infra) $BlockText)
+        $programs = @(Get-GroupTestSources $manifest $neutral $BlockText)
+    } catch { return [pscustomobject]@{ Key = $null; ScopeKey = $null; Parts = $null; Why = $_.Exception.GetBaseException().Message } }
+    $parts['scripts'] = Get-TextDigest (@(foreach ($path in $neutral) { "$path`t$($manifest.Neutral[$path])" }) -join "`0")
+    $parts['test-sources'] = Get-TextDigest (@(foreach ($path in $programs) { "$path`t$($manifest.TestSources[$path])" }) -join "`0")
     $parts['settings'] = Get-SettingsDigest
     $names = @('host', 'toolchain') + @($Policy.Env | Where-Object { $_ })
     if ($Policy.Evidence) { $names += 'evidence' }
@@ -633,7 +675,9 @@ function Get-GroupFingerprint([string]$Root, [string]$Name, [string]$Platform, [
     foreach ($identity in @($names | Select-Object -Unique)) {
         $value = Get-EnvironmentIdentity $identity $Root
         if ($null -eq $value) { return [pscustomobject]@{ Key = $null; ScopeKey = $null; Parts = $null; Why = "the $identity identity could not be told" } }
-        $parts["env:$identity"] = Get-TextDigest $value
+        $known = $script:EnvironmentDigests[$identity]
+        if (-not $known -or -not [object]::ReferenceEquals($known.Value, $value)) { $script:EnvironmentDigests[$identity] = $known = @{ Value = $value; Digest = (Get-TextDigest $value) } }
+        $parts["env:$identity"] = $known.Digest
     }
     $scoped = @($parts.Keys | Where-Object { $_ -ne 'tree' } | ForEach-Object { $parts[$_] })
     return [pscustomobject]@{ Key = (Get-PartsDigest @($parts.Values)); ScopeKey = (Get-PartsDigest $scoped); Parts = $parts; Why = '' }
@@ -649,13 +693,21 @@ function Get-FingerprintChange($Record, $Parts) {
     return 'nothing changed'
 }
 
-# The stored passing results of a group, newest first, each with its key: a handful, so alternating checkouts do not erase each other.
-function Read-GroupRecords([string]$Name) {
+# The stored results of a group, newest first and not yet checked: a handful, so alternating checkouts do not erase each other.
+function Read-StoredRecords([string]$Name) {
+    $script:CacheWork.Records++
     $entry = Read-CacheEntry 'groups' (Get-TextDigest "group|$Name")
     if (-not $entry) { return @() }
     $body = Get-RecordField $entry 'body'
     if (-not (Test-RecordList $body 'records')) { return @() }
-    return @(@(Get-RecordField $body 'records') | Where-Object { Test-GroupRecord $_ $Name })
+    return @(Get-RecordField $body 'records')
+}
+
+# Those that hold everything a consumer reads, each with its key.
+function Read-GroupRecords([string]$Name) { return @(Read-StoredRecords $Name | Where-Object { Test-GroupRecord $_ $Name }) }
+
+function Find-FirstRecord($Records, [string]$Name, [string]$Field = '', [string]$Value = '') {
+    foreach ($record in $Records) { if ((-not $Field -or (Get-RecordField $record $Field) -eq $Value) -and (Test-GroupRecord $record $Name)) { return $record } }
 }
 
 function Test-ScopedDepsShape($Deps) {
@@ -695,15 +747,15 @@ function Save-GroupRecord([string]$Name, $Record) {
 # What a group may reuse: a result of this session (always, it was run now), else an earlier passing record with the same key when the
 # mode and the policy allow it. Kind is 'session', 'cached' or '' with the Reason it is run.
 function Find-GroupResult([string]$Name, [string]$Key, $Policy, $Parts = $null, $Scope = $null) {
-    $records = @(Read-GroupRecords $Name)
-    $same = @($records | Where-Object { (Get-RecordField $_ 'key') -eq $Key } | Select-Object -First 1)
+    $records = @(Read-StoredRecords $Name)
+    $same = @(Find-FirstRecord $records $Name 'key' $Key)
     $viaScope = $false
     if (-not $same.Count -and $Policy.Scoped -and $Scope -and $Scope.Key) {
-        $same = @($records | Where-Object { (Get-RecordField $_ 'scopeKey') -eq $Scope.Key -and (Test-ScopedDepsCurrent $_ $Scope.Root $Scope.Manifest) } | Select-Object -First 1)
+        $same = @($records | Where-Object { (Get-RecordField $_ 'scopeKey') -eq $Scope.Key -and (Test-GroupRecord $_ $Name) -and (Test-ScopedDepsCurrent $_ $Scope.Root $Scope.Manifest) } | Select-Object -First 1)
         $viaScope = [bool]$same.Count
     }
     if (-not $same.Count) {
-        $last = if ($records.Count) { $records[0] } else { $null }
+        $last = Find-FirstRecord $records $Name
         $why = if ($Parts) { Get-FingerprintChange $last $Parts } else { 'no earlier passing result with these inputs' }
         return [pscustomobject]@{ Kind = ''; Record = $null; Reason = $why; Last = $last }
     }
@@ -818,7 +870,7 @@ $script:RerunGroups = [ordered]@{
     'ffmpeg-preflight' = 'it checks the packages of the Linux build host'
     'temp-dirs' = 'it checks the real temporary folders of this computer'
 }
-$script:InfraGroups = 'validation', 'test-runner', 'scheduler', 'harness-audit', 'mutation-reuse', 'clang-cache', 'progress-reporter', 'feature-coverage', 'package-release', 'build-parity', 'build-parity-selftest',
+$script:InfraGroups = 'validation', 'test-runner', 'scheduler', 'runner-performance', 'harness-audit', 'mutation-reuse', 'clang-cache', 'progress-reporter', 'feature-coverage', 'package-release', 'build-parity', 'build-parity-selftest',
     'recomplauncher-manifest', 'build-contract', 'ffmpeg-preflight', 'linux-toolchain', 'android-package', 'android-logs'
 
 function Get-GroupCachePolicy([string]$Name, [string]$Scope, $Schedule, [string]$BlockText, [string[]]$ScriptTexts) {
@@ -849,7 +901,7 @@ function Get-RunnerDigest([string]$TestScriptPath, [string[]]$FunctionNames) {
         $found = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
         $parts.Add($(if ($found) { $found.Extent.Text } else { "missing:$name" }))
     }
-    foreach ($helper in '_test_runner.ps1', '_test_cache.ps1') { $parts.Add((Get-FileDigest (Join-Path $PSScriptRoot $helper))) }
+    foreach ($helper in '_test_runner.ps1', '_test_cache.ps1', '_process.ps1', 'TestProcess.cs', 'TestContent.cs', 'TestScripts.cs') { $parts.Add((Get-FileDigest (Join-Path $PSScriptRoot $helper))) }
     return Get-PartsDigest $parts
 }
 

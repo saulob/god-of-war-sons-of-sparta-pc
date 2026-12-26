@@ -3,283 +3,98 @@
 # resolve somewhere in the tree. A stale anchor found here costs a second, not the minutes the group would run first.
 # Nothing is compiled or written. Works in Windows PowerShell 5.1 and PowerShell 7.
 
-# The text of a constant expression: a string, a + of constants, a parenthesis, a variable the script assigned a constant.
-function Get-ConstantText($Ast, [hashtable]$Variables) {
-    if ($null -eq $Ast) { return $null }
-    if ($Ast -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return $Ast.Value }
-    if ($Ast -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) {
-        if ($Ast.NestedExpressions.Count -eq 0) { return $Ast.Value }
-        return $null
-    }
-    if ($Ast -is [System.Management.Automation.Language.ParenExpressionAst]) { return (Get-ConstantText $Ast.Pipeline $Variables) }
-    if ($Ast -is [System.Management.Automation.Language.CommandExpressionAst]) { return (Get-ConstantText $Ast.Expression $Variables) }
-    if ($Ast -is [System.Management.Automation.Language.PipelineAst]) {
-        if ($Ast.PipelineElements.Count -ne 1 -or $Ast.PipelineElements[0] -isnot [System.Management.Automation.Language.CommandExpressionAst]) { return $null }
-        return (Get-ConstantText $Ast.PipelineElements[0].Expression $Variables)
-    }
-    if ($Ast -is [System.Management.Automation.Language.BinaryExpressionAst] -and $Ast.Operator -eq 'Plus') {
-        $left = Get-ConstantText $Ast.Left $Variables
-        $right = Get-ConstantText $Ast.Right $Variables
-        if ($null -eq $left -or $null -eq $right) { return $null }
-        return $left + $right
-    }
-    if ($Ast -is [System.Management.Automation.Language.VariableExpressionAst] -and $Variables.ContainsKey($Ast.VariablePath.UserPath)) {
-        return $Variables[$Ast.VariablePath.UserPath]
-    }
-    return $null
+if (-not (Get-Command Import-ProcessTypes -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot '_process.ps1') }
+
+# The scripts one audit reads, each parsed once for all its checks. Null outside an audit: nothing outlives it.
+$script:AuditScripts = $null
+$script:AuditWorkers = 4
+
+function Read-ScriptTree([string]$Path) {
+    Import-ProcessTypes
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if ($script:AuditScripts -and $script:AuditScripts.ContainsKey($full)) { return $script:AuditScripts[$full] }
+    $tree = New-Object SosScriptTree $full
+    if ($script:AuditScripts) { $script:AuditScripts[$full] = $tree }
+    return $tree
 }
 
-function Get-ScriptAst([string]$Path) {
-    $errors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$errors)
-    if ($errors -and $errors.Count) { throw "$Path does not parse: $($errors[0].Message)" }
-    return $ast
+function Get-ScriptTree([string]$Path) {
+    $tree = Read-ScriptTree $Path
+    if ($tree.Problem) { throw "$Path does not parse: $($tree.Problem)" }
+    return $tree
 }
 
-# Variables the script assigns one constant string to anywhere ($hostModule = 'src/host_module.c').
-function Get-ConstantVariables($Ast) {
-    $table = @{}
-    $assignments = $Ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)
-    foreach ($assignment in $assignments) {
-        $name = $assignment.Left.VariablePath.UserPath
-        $text = Get-ConstantText $assignment.Right $table
-        if ($null -ne $text -and $text.Length -lt 260) {
-            if ($table.ContainsKey($name) -and $table[$name] -ne $text) { $table[$name] = $null } else { $table[$name] = $text }
-        }
-    }
-    foreach ($name in @($table.Keys)) { if ($null -eq $table[$name]) { $table.Remove($name) } }
-    return $table
-}
+# Every mutation of a script that names its file and the text it replaces: File, Old, Line.
+function Get-MutationAnchors([string]$Path) { return (Get-ScriptTree $Path).Anchors() }
 
-# Every mutation of a script that names its file and the text it replaces: @{ File; Old; Line }.
-function Get-MutationAnchors([string]$Path) {
-    $ast = Get-ScriptAst $Path
-    $variables = Get-ConstantVariables $ast
-    $anchors = New-Object System.Collections.Generic.List[object]
-    foreach ($table in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.HashtableAst] }, $true)) {
-        $entries = @{}
-        foreach ($pair in $table.KeyValuePairs) {
-            $key = Get-ConstantText $pair.Item1 $variables
-            if ($key) { $entries[$key] = $pair.Item2 }
-        }
-        if (-not ($entries.ContainsKey('Old') -and $entries.ContainsKey('File'))) { continue }
-        $old = Get-ConstantText $entries['Old'] $variables
-        $file = Get-ConstantText $entries['File'] $variables
-        if ($null -eq $old -or $null -eq $file -or -not $old.Trim() -or $file -notmatch '\.[A-Za-z]+$') { continue }
-        $anchors.Add([pscustomobject]@{ File = $file; Old = $old; Line = $table.Extent.StartLineNumber })
-    }
-    return $anchors.ToArray()
-}
+# Repository-relative files a script names for itself: File, Line.
+function Get-NamedRepositoryFiles([string]$Path) { return (Get-ScriptTree $Path).NamedFiles() }
 
-# Repository-relative files a script names for itself: Join-Path $root 'tests\x.cpp', and lists of such paths (the files a
-# workspace copies). Paths of other trees (the TRG launcher's own src\) and regular expressions are not read as repository files.
-function Get-NamedRepositoryFiles([string]$Path) {
-    $ast = Get-ScriptAst $Path
-    $pattern = '^(src|launcher|gpu|tests|tools|scripts|android|docs)[\\/][A-Za-z0-9_./\\+-]+\.(c|cc|cpp|h|hpp|inc|py|ps1|sh|cmake|json|java|md|txt)$'
-    $variables = Get-ConstantVariables $ast
-    $found = New-Object System.Collections.Generic.List[object]
-    $add = {
-        param($Value, $Line)
-        if ($Value -and $Value -match $pattern -and $Value -notmatch '[*?]|\\\.|\\\\') { $found.Add([pscustomobject]@{ Path = $Value; Line = $Line }) }
-    }
-    foreach ($command in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
-        $elements = @($command.CommandElements)
-        if ($elements.Count -lt 3 -or $elements[0].Extent.Text -ne 'Join-Path') { continue }
-        $base = $elements[1]
-        if ($base -isnot [System.Management.Automation.Language.VariableExpressionAst] -or $base.VariablePath.UserPath -notmatch '(?i)^(script:)?(root|repo|reporoot|repositoryroot)$') { continue }
-        & $add (Get-ConstantText $elements[2] $variables) $command.Extent.StartLineNumber
-    }
-    foreach ($list in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ArrayLiteralAst] }, $true)) {
-        $values = @($list.Elements | ForEach-Object { Get-ConstantText $_ $variables })
-        if ($values.Count -lt 2 -or @($values | Where-Object { -not $_ -or $_ -notmatch $pattern }).Count) { continue }
-        foreach ($value in $values) { & $add $value $list.Extent.StartLineNumber }
-    }
-    return $found.ToArray()
-}
-
-# Every file of the repository (tracked and untracked, not ignored) plus the fetched dependencies under third_party, as slash
-# paths, with an index by file name for the suffix lookups.
+# Every file of the repository (tracked and untracked, not ignored) plus the fetched dependencies under third_party.
 function Get-RepositoryFileSet([string]$Root) {
-    $listing = & git -C $Root ls-files --cached --others --exclude-standard 2>$null
+    Import-ProcessTypes
+    $listing = @(& git -C $Root ls-files --cached --others --exclude-standard 2>$null)
     if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
-    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($line in $listing) { if ($line) { [void]$set.Add(($line -replace '\\', '/')) } }
-    $prefix = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
-    foreach ($relative in 'third_party', 'gpu\third_party') {
-        $third = Join-Path $Root $relative
-        if (-not (Test-Path -LiteralPath $third -PathType Container)) { continue }
-        foreach ($file in [IO.Directory]::EnumerateFiles($third, '*', [IO.SearchOption]::AllDirectories)) {
-            if ($file -match '\.(h|hpp|inc|c|cc|cpp)$') { [void]$set.Add(($file.Substring($prefix.Length) -replace '\\', '/')) }
-        }
-    }
-    $byName = @{}
-    foreach ($path in $set) {
-        $leaf = $path.Substring($path.LastIndexOf('/') + 1).ToLowerInvariant()
-        if (-not $byName.ContainsKey($leaf)) { $byName[$leaf] = New-Object System.Collections.Generic.List[string] }
-        $byName[$leaf].Add($path)
-    }
-    return [pscustomobject]@{ Root = $Root; Set = $set; ByName = $byName }
-}
-
-function Find-RepositoryFile($Files, [string]$Relative) {
-    $normal = (($Relative -replace '\\', '/') -replace '/{2,}', '/').TrimStart('/')
-    if ($Files.Set.Contains($normal)) { return @($normal) }
-    if ($Files.Root -and (Test-Path -LiteralPath (Join-Path $Files.Root $normal) -PathType Leaf)) { return @($normal) }
-    $leaf = $normal.Substring($normal.LastIndexOf('/') + 1).ToLowerInvariant()
-    if (-not $Files.ByName.ContainsKey($leaf)) { return @() }
-    $suffix = '/' + $normal
-    return @($Files.ByName[$leaf] | Where-Object { $_.EndsWith($suffix, [StringComparison]::OrdinalIgnoreCase) })
-}
-
-# a/b/../c.h -> a/c.h
-function Resolve-RelativePath([string]$Path) {
-    $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($part in ($Path -replace '\\', '/').Split('/')) {
-        if ($part -eq '..') { if ($parts.Count) { $parts.RemoveAt($parts.Count - 1) } }
-        elseif ($part -and $part -ne '.') { $parts.Add($part) }
-    }
-    return ($parts -join '/')
-}
-
-function Read-AuditText([string]$Root, [string]$Relative) {
-    return ([IO.File]::ReadAllText((Join-Path $Root $Relative))).Replace("`r`n", "`n")
+    $files = New-Object SosRepositoryFiles $Root, ([string[]]$listing)
+    foreach ($folder in 'third_party', 'gpu\third_party') { $files.AddSources($folder) }
+    return $files
 }
 
 # Headers of sources that are fetched for the build and are not in the tree: the pinned FEX.
 $script:ExternalIncludes = @{ 'src/guest_cpu_fex.cpp' = '^Common/(Config|HostFeatures)\.h$' }
 
-# Quoted includes of a C or C++ file that resolve nowhere: beside the includer, or under any folder of the tree.
-function Get-UnresolvedIncludes([string]$Root, $Files, [string]$Relative, $Seen) {
-    $problems = New-Object System.Collections.Generic.List[string]
-    $stack = New-Object System.Collections.Generic.Stack[string]
-    $stack.Push($Relative)
-    while ($stack.Count) {
-        $current = $stack.Pop()
-        if (-not $Seen.Add($current)) { continue }
-        $text = Read-AuditText $Root $current
-        foreach ($match in [regex]::Matches($text, '(?m)^\s*#\s*include\s+"([^"]+)"')) {
-            $name = $match.Groups[1].Value
-            if ($script:ExternalIncludes.ContainsKey($current) -and $name -match $script:ExternalIncludes[$current]) { continue }
-            $beside = Resolve-RelativePath (([IO.Path]::GetDirectoryName($current) -replace '\\', '/') + '/' + $name)
-            $resolved = @(if ($Files.Set.Contains($beside)) { $beside } else { Find-RepositoryFile $Files $name })
-            if ($resolved.Count -eq 0) { $problems.Add("${current}: #include `"$name`" exists nowhere in the tree"); continue }
-            $next = $resolved[0]
-            if ($next -match '\.(h|hpp|inc)$' -and $next -notmatch '(^|/)third_party/' -and -not $Seen.Contains($next)) { $stack.Push($next) }
-        }
-    }
-    return $problems.ToArray()
-}
-
-# The string values a variable can have at a use: the items of an enclosing foreach, or a constant list assigned to it.
-function Get-VariableConstants($Tree, $Use, [string]$Name, [int]$Depth = 0) {
-    $values = New-Object System.Collections.Generic.List[string]
-    if ($Depth -gt 3) { return @() }
-    $isString = { param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }
-    for ($node = $Use.Parent; $node; $node = $node.Parent) {
-        if ($node -is [System.Management.Automation.Language.ForEachStatementAst] -and $node.Variable.VariablePath.UserPath -eq $Name) {
-            foreach ($item in $node.Condition.FindAll($isString, $true)) { $values.Add($item.Value) }
-            foreach ($source in $node.Condition.FindAll({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)) {
-                foreach ($item in @(Get-VariableConstants $Tree $node $source.VariablePath.UserPath ($Depth + 1))) { $values.Add($item) }
-            }
-        }
-    }
-    foreach ($assignment in $Tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true)) {
-        if ($assignment.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and $assignment.Left.VariablePath.UserPath -eq $Name) {
-            foreach ($item in $assignment.Right.FindAll($isString, $true)) { $values.Add($item.Value) }
-        }
-    }
-    return $values.ToArray()
-}
-
-# The script files a script dot-sources, by file name: literal names, and names built from a variable that holds constants.
-function Get-DotSourcedNames($Tree) {
-    $names = New-Object System.Collections.Generic.List[string]
-    $dots = $Tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.InvocationOperator -eq [System.Management.Automation.Language.TokenKind]::Dot }, $true)
-    foreach ($dot in $dots) {
-        foreach ($text in $dot.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
-            if ($text.Value -match '\.ps1$') { $names.Add([IO.Path]::GetFileName($text.Value.Replace('\', '/'))) }
-        }
-        foreach ($text in $dot.FindAll({ param($n) $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] }, $true)) {
-            $candidates = @($text.Value)
-            foreach ($variable in @($text.NestedExpressions | Where-Object { $_ -is [System.Management.Automation.Language.VariableExpressionAst] })) {
-                $name = $variable.VariablePath.UserPath
-                $values = @(Get-VariableConstants $Tree $text $name)
-                $candidates = @(foreach ($candidate in $candidates) {
-                        if (-not $values.Count) { continue }
-                        foreach ($value in $values) { $candidate.Replace("`${$name}", $value).Replace("`$$name", $value) }
-                    })
-            }
-            foreach ($candidate in $candidates) {
-                if ($candidate -match '\.ps1$' -and $candidate -notmatch '\$') { $names.Add([IO.Path]::GetFileName($candidate.Replace('\', '/'))) }
-            }
-        }
-    }
-    return @($names | Select-Object -Unique)
-}
-
-# The helper libraries (tools\_*.ps1): the functions each defines and the files it dot-sources.
+# The helper libraries (tools\_*.ps1): the functions each defines and the files it dot-sources, and the first that defines each.
 function Get-HelperLibraries([string]$Root) {
-    $libraries = @{}
-    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $Root 'tools') -Filter '_*.ps1' -File -ErrorAction SilentlyContinue)) {
-        $tokens = $null; $errors = $null
-        $tree = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
-        $defined = @($tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
-        $libraries[$file.Name] = [pscustomobject]@{ Defined = $defined; Loads = @(Get-DotSourcedNames $tree) }
+    $libraries = @{ Loads = @{}; Defined = @{}; Owners = @{}; Closures = @{} }
+    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $Root 'tools') -Filter '_*.ps1' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        $tree = Read-ScriptTree $file.FullName
+        $libraries.Defined[$file.Name] = @(foreach ($function in $tree.Functions) { $function.Name })
+        $libraries.Loads[$file.Name] = $tree.DotSourcedNames()
+        foreach ($function in $libraries.Defined[$file.Name]) { if (-not $libraries.Owners[$function]) { $libraries.Owners[$function] = $file.Name } }
     }
     return $libraries
 }
 
-# The files a library dot-sources when it is not one of the helper libraries (build_game.ps1, updater_mutations.ps1).
-function Get-LibraryLoads([string]$Root, [string]$Name) {
-    $path = Join-Path (Join-Path $Root 'tools') $Name
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return @() }
-    $tokens = $null; $errors = $null
-    return @(Get-DotSourcedNames ([System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)))
+# The files a library dot-sources; one that is not a helper library (build_game.ps1, updater_mutations.ps1) is read when asked for.
+function Get-LibraryLoads([string]$Root, [string]$Name, $Libraries) {
+    if ($null -eq $Libraries.Loads[$Name]) {
+        $path = Join-Path (Join-Path $Root 'tools') $Name
+        $Libraries.Loads[$Name] = $(if (Test-Path -LiteralPath $path -PathType Leaf) { , (Read-ScriptTree $path).DotSourcedNames() } else { , @() })
+    }
+    return $Libraries.Loads[$Name]
+}
+
+# The functions defined by the libraries that a dot-source of $Name brings in, directly or through another one.
+function Get-LoadedFunctions([string]$Root, [string]$Name, $Libraries) {
+    if ($null -eq $Libraries.Closures[$Name]) {
+        $loaded = [ordered]@{ $Name = $true }
+        for ($index = 0; $index -lt $loaded.Count; $index++) {
+            foreach ($next in (Get-LibraryLoads $Root @($loaded.Keys)[$index] $Libraries)) { if ($null -eq $loaded[$next]) { $loaded[$next] = $true } }
+        }
+        $Libraries.Closures[$Name] = @(foreach ($library in $loaded.Keys) { if ($Libraries.Defined[$library]) { $Libraries.Defined[$library] } })
+    }
+    return $Libraries.Closures[$Name]
 }
 
 # Functions a script takes out of a helper library's syntax tree and defines itself with [scriptblock]::Create: only the functions
-# it names in a FunctionDefinitionAst search, from a library whose file name the script spells out, and only when it also creates
-# the script block. A library too heavy to dot-source is used this way.
+# it names in a FunctionDefinitionAst search, from a library whose file name the script spells out. A library too heavy to
+# dot-source is used this way.
 function Get-ExtractedHelpers($Tree, $Libraries) {
-    $creates = @($Tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Static -and $n.Member.Extent.Text -eq 'Create' -and $n.Expression.Extent.Text -match '(?i)^\[(System\.Management\.Automation\.)?scriptblock\]$' }, $true))
-    if ($creates.Count -eq 0) { return @() }
-    $strings = @($Tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true) | ForEach-Object { $_.Value })
-    $found = New-Object System.Collections.Generic.List[string]
-    $searches = $Tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Member.Extent.Text -in 'Find', 'FindAll' -and $n.Arguments.Count -ge 1 -and $n.Arguments[0] -is [System.Management.Automation.Language.ScriptBlockExpressionAst] -and $n.Arguments[0].Extent.Text -match 'FunctionDefinitionAst' }, $true)
-    foreach ($search in $searches) {
-        foreach ($match in [regex]::Matches($search.Arguments[0].Extent.Text, "\.Name\s+-eq\s+'([^']+)'")) {
-            $name = $match.Groups[1].Value
-            $owners = @($Libraries.Keys | Where-Object { $Libraries[$_].Defined -contains $name })
-            if (@($owners | Where-Object { $strings -contains $_ }).Count) { $found.Add($name) }
-        }
+    foreach ($name in $Tree.SearchedFunctions()) {
+        foreach ($library in $Libraries.Defined.Keys) { if ($Libraries.Defined[$library] -contains $name -and $Tree.Holds($library)) { $name; break } }
     }
-    return @($found | Select-Object -Unique)
 }
 
 # Helper functions a script calls without loading the library that defines them: found at once, not after its compiles.
 function Get-MissingHelpers([string]$Root, [string]$Script, $Libraries) {
     if ((Split-Path $Script -Leaf) -like '_*') { return @() }
-    $tokens = $null; $errors = $null
-    $tree = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$tokens, [ref]$errors)
-    $own = @($tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object { $_.Name })
-    $loaded = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    $pending = New-Object System.Collections.Generic.Queue[string]
-    foreach ($name in (Get-DotSourcedNames $tree)) { $pending.Enqueue($name) }
-    while ($pending.Count) {
-        $name = $pending.Dequeue()
-        if (-not $loaded.Add($name)) { continue }
-        $next = if ($Libraries.ContainsKey($name)) { $Libraries[$name].Loads } else { Get-LibraryLoads $Root $name }
-        foreach ($item in $next) { $pending.Enqueue($item) }
-    }
-    $available = @($loaded | ForEach-Object { if ($Libraries.ContainsKey($_)) { $Libraries[$_].Defined } }) + @(Get-ExtractedHelpers $tree $Libraries)
-    $missing = New-Object System.Collections.Generic.List[object]
-    foreach ($call in $tree.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
-        $name = $call.GetCommandName()
-        if (-not $name -or $own -contains $name -or $available -contains $name) { continue }
-        $owner = @($Libraries.Keys | Where-Object { $Libraries[$_].Defined -contains $name } | Sort-Object)
-        if ($owner.Count) { $missing.Add([pscustomobject]@{ Name = $name; Line = $call.Extent.StartLineNumber; Library = $owner[0] }) }
-    }
-    return $missing.ToArray()
+    $tree = Read-ScriptTree $Script
+    $own = @(foreach ($function in $tree.Functions) { $function.Name }) + @(foreach ($name in $tree.DotSourcedNames()) { Get-LoadedFunctions $Root $name $Libraries }) + @(Get-ExtractedHelpers $tree $Libraries)
+    $known = New-Object 'System.Collections.Generic.HashSet[string]' ([string[]]$own), ([StringComparer]::OrdinalIgnoreCase)
+    return @(foreach ($call in $tree.CommandsOutside($known)) {
+            $library = $Libraries.Owners[$call.Name]
+            if ($library) { [pscustomobject]@{ Name = $call.Name; Line = $call.Line; Library = $library } }
+        })
 }
 
 # A harness that includes Sirit needs the SPIR-V headers pinned with it, ahead of the toolchain's own copy: a system header
@@ -296,23 +111,38 @@ function Get-SpirvHeaderProblem([string]$Text) {
 }
 
 # The whole audit of the given scripts. Returns findings: @{ Script; Line; Kind; Text }. No script is run.
-function Invoke-HarnessAudit([string]$Root, [string[]]$Scripts, $Files = $null) {
+# $Report is called with the number of scripts done and the total.
+function Invoke-HarnessAudit([string]$Root, [string[]]$Scripts, $Files = $null, [scriptblock]$Report = $null) {
+    Import-ProcessTypes
+    $script:AuditScripts = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
+    try {
+        $read = @($Scripts) + @(Get-ChildItem -LiteralPath (Join-Path $Root 'tools') -Filter '_*.ps1' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        $paths = [string[]]@($read | ForEach-Object { [System.IO.Path]::GetFullPath($_) } | Sort-Object -Unique)
+        foreach ($tree in [SosScriptTree]::ReadMany($paths, $script:AuditWorkers)) { $script:AuditScripts[$tree.Path] = $tree }
+        return @(Find-StaleReferences $Root $Scripts $Files $Report)
+    } finally { $script:AuditScripts = $null }
+}
+
+function Find-StaleReferences([string]$Root, [string[]]$Scripts, $Files, $Report) {
     if ($null -eq $Files) { $Files = Get-RepositoryFileSet $Root }
     $findings = New-Object System.Collections.Generic.List[object]
     $seenIncludes = New-Object 'System.Collections.Generic.HashSet[string]'
     $texts = @{}
     $libraries = Get-HelperLibraries $Root
+    $done = 0
     foreach ($script in $Scripts) {
+        if ($Report) { & $Report $done $Scripts.Count }
+        $done++
         $name = Split-Path $script -Leaf
         try { $anchors = @(Get-MutationAnchors $script); $named = @(Get-NamedRepositoryFiles $script) }
         catch { $findings.Add([pscustomobject]@{ Script = $name; Line = 0; Kind = 'parse'; Text = $_.Exception.Message }); continue }
-        $spirv = Get-SpirvHeaderProblem ([IO.File]::ReadAllText($script))
+        $spirv = Get-SpirvHeaderProblem (Read-ScriptTree $script).Text
         if ($spirv) { $findings.Add([pscustomobject]@{ Script = $name; Line = 0; Kind = 'include'; Text = $spirv }) }
         foreach ($missing in @(Get-MissingHelpers $Root $script $libraries | Sort-Object Name -Unique)) {
             $findings.Add([pscustomobject]@{ Script = $name; Line = $missing.Line; Kind = 'helper'; Text = "$($missing.Name) is defined in tools\$($missing.Library), which this script does not load" })
         }
         foreach ($anchor in $anchors) {
-            $candidates = @(Find-RepositoryFile $Files $anchor.File)
+            $candidates = @($Files.Find($anchor.File))
             if ($candidates.Count -eq 0) {
                 $findings.Add([pscustomobject]@{ Script = $name; Line = $anchor.Line; Kind = 'mutation file'; Text = "the mutated file $($anchor.File) is not in the repository" })
                 continue
@@ -320,7 +150,7 @@ function Invoke-HarnessAudit([string]$Root, [string[]]$Scripts, $Files = $null) 
             $expected = $anchor.Old.Replace("`r`n", "`n")
             $present = $false
             foreach ($candidate in $candidates) {
-                if (-not $texts.ContainsKey($candidate)) { $texts[$candidate] = Read-AuditText $Root $candidate }
+                if (-not $texts.ContainsKey($candidate)) { $texts[$candidate] = $Files.Read($candidate) }
                 if ($texts[$candidate].Contains($expected)) { $present = $true; break }
             }
             if (-not $present) {
@@ -330,11 +160,11 @@ function Invoke-HarnessAudit([string]$Root, [string[]]$Scripts, $Files = $null) 
             }
         }
         foreach ($file in $named) {
-            if (@(Find-RepositoryFile $Files $file.Path).Count -eq 0) {
-                $findings.Add([pscustomobject]@{ Script = $name; Line = $file.Line; Kind = 'missing file'; Text = "$($file.Path) is not in the repository" })
-            } elseif ($file.Path -match '\.(c|cc|cpp)$') {
-                $relative = @(Find-RepositoryFile $Files $file.Path)[0]
-                foreach ($problem in (Get-UnresolvedIncludes $Root $Files $relative $seenIncludes)) {
+            $found = $Files.Find($file.File)
+            if ($found.Count -eq 0) {
+                $findings.Add([pscustomobject]@{ Script = $name; Line = $file.Line; Kind = 'missing file'; Text = "$($file.File) is not in the repository" })
+            } elseif ($file.File -match '\.(c|cc|cpp)$') {
+                foreach ($problem in $Files.UnresolvedIncludes($found[0], $seenIncludes, $script:ExternalIncludes)) {
                     $findings.Add([pscustomobject]@{ Script = $name; Line = $file.Line; Kind = 'include'; Text = $problem })
                 }
             }

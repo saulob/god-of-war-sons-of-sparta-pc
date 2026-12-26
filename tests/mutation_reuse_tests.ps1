@@ -291,14 +291,11 @@ try {
     foreach ($relative in $files.Keys) { $script:Tracked[$relative] = (Get-TextDigest $files[$relative]).Substring(0, 40) }
     $script:Modified = @()
     $script:Untracked = @()
-    $script:Deleted = @()
     $script:GitFails = $false
     function Invoke-GitText([string]$Root, [string[]]$Arguments) {
         if ($script:GitFails) { throw 'git is not available' }
         $nul = [string][char]0
         if ($Arguments -contains '-s') { return (($script:Tracked.Keys | Sort-Object | ForEach-Object { "100644 $($script:Tracked[$_]) 0`t$_" }) -join $nul) + $nul }
-        if ($Arguments -contains '-d') { return (($script:Deleted) -join $nul) + $nul }
-        if ($Arguments -contains '-m') { return (($script:Modified) -join $nul) + $nul }
         return (($script:Untracked) -join $nul) + $nul
     }
     $script:Tool = 't1'
@@ -315,6 +312,7 @@ try {
         [IO.File]::WriteAllText((Join-Path $fixture $Relative), $Text)
         if ($Untracked) { $script:Untracked = @($script:Untracked + $Relative) } elseif ($script:Modified -notcontains $Relative) { $script:Modified = @($script:Modified + $Relative) }
     }
+    function Remove-TreeFile([string]$Relative) { [IO.File]::Delete((Join-Path $fixture $Relative)) }
     function Restore-TreeFile([string]$Relative) {
         [IO.File]::WriteAllText((Join-Path $fixture $Relative), $files[$Relative])
         $script:Modified = @($script:Modified | Where-Object { $_ -ne $Relative })
@@ -333,12 +331,15 @@ try {
     Set-TreeFile 'src/new.cpp' 'int b;' -Untracked
     Check ((New-Print).Key -ne $base.Key) 'a new untracked file changes the key'
     $script:Untracked = @()
-    $script:Deleted = @('src/a.cpp')
+    Remove-TreeFile 'src/a.cpp'
     Check ((New-Print).Key -ne $base.Key) 'a deleted file changes the key'
-    $script:Deleted = @()
+    Restore-TreeFile 'src/a.cpp'
     $script:Tracked['src/a.cpp'] = 'f' * 40
-    Check ((New-Print).Key -ne $base.Key) 'a committed change changes the key'
+    Check ((New-Print).Key -eq $base.Key) 'what git last recorded about a file does not stand for its content'
     $script:Tracked['src/a.cpp'] = (Get-TextDigest $files['src/a.cpp']).Substring(0, 40)
+    [IO.File]::WriteAllText((Join-Path $fixture 'src/a.cpp'), 'int b;')
+    Check ((New-Print).Key -ne $base.Key) 'a change git does not list as one changes the key'
+    Restore-TreeFile 'src/a.cpp'
     Check ((New-Print).Key -eq $base.Key) 'the tree is back to the first key'
 
     Set-TreeFile 'tools/test_one.ps1' ($files['tools/test_one.ps1'] + "`n'changed'")
@@ -364,7 +365,6 @@ try {
     Check ((New-Print 'dyn' $dynamicBlock 'tools/test_dyn.ps1').Key -ne $dynamic.Key) 'a script that builds the name of another one depends on all of them'
     Restore-TreeFile 'tools/test_two.ps1'
     $readerBlock = "Invoke-Helper 'test_rd.ps1' 'host'"
-    $script:ToolReaders = $null
     $reader = New-Print 'rd' $readerBlock 'tools/test_rd.ps1'
     Set-TreeFile 'tools/test_two.ps1' "'two third'"
     Check ((New-Print 'rd' $readerBlock 'tools/test_rd.ps1').Key -ne $reader.Key) 'a script that runs a program reading the test scripts depends on all of them'
@@ -398,9 +398,9 @@ try {
     Set-TreeFile 'tests/added_tests.cpp' 'int n;' -Untracked
     Check ((New-Print).Key -ne $one.Key) 'a new test program changes every key'
     $script:Untracked = @()
-    $script:Deleted = @('tests/other_tests.cpp')
+    Remove-TreeFile 'tests/other_tests.cpp'
     Check ((New-Print).Key -ne $one.Key) 'a removed test program changes every key'
-    $script:Deleted = @()
+    Restore-TreeFile 'tests/other_tests.cpp'
 
     # A commit of unchanged content keeps every key.
     Set-TreeFile 'src/a.cpp' 'int a = 3;'
@@ -885,7 +885,7 @@ exit 0
     }
     $cacheSource = [IO.File]::ReadAllText((Join-Path $root 'tools\_test_cache.ps1')).Replace("`r`n", "`n")
     $unsafeAccesses = @(
-        @{ Scenario = 'scopeless-record-in-scoped-lookup'; Old = "(Get-RecordField `$_ 'scopeKey') -eq `$Scope.Key -and (Test-ScopedDepsCurrent"; New = "`$_.scopeKey -eq `$Scope.Key -and `$_.deps -and (Test-ScopedDepsCurrent" },
+        @{ Scenario = 'scopeless-record-in-scoped-lookup'; Old = "(Get-RecordField `$_ 'scopeKey') -eq `$Scope.Key -and (Test-GroupRecord `$_ `$Name) -and (Test-ScopedDepsCurrent"; New = "`$_.scopeKey -eq `$Scope.Key -and `$_.deps -and (Test-ScopedDepsCurrent" },
         @{ Scenario = 'invalid-kinds-among-valid-records'; Old = ' | Where-Object { Test-GroupRecord $_ $Name })'; New = ')' },
         @{ Scenario = 'body-without-records'; Old = "if (-not (Test-RecordList `$body 'records')) { return @() }"; New = 'return @($body.records)' },
         @{ Scenario = 'artifact-meta-and-corruption'; Old = '-not (Test-ArtifactMeta $Meta)) { return $false }'; New = '-not $Meta) { return $false }' },

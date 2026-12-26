@@ -1,6 +1,8 @@
 # Process and result helpers shared by tools\test.ps1 and the validation runs (tools\_validation.ps1): child environment,
 # owned process trees, WSL processes of this run, exit codes and result markers. Works in Windows PowerShell 5.1 and 7.
 
+if (-not (Get-Command Start-ChildProcess -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot '_process.ps1') }
+
 function Format-ExitCode([long]$Code) {
     'exit code {0}, 0x{1:X8}' -f $Code, [uint32]($Code -band 0xFFFFFFFFL)
 }
@@ -58,22 +60,24 @@ function Set-ChildEnvironment($Info, [string]$File) {
     return $owner
 }
 
-function Invoke-Wsl([string[]]$Arguments, [int]$Seconds = 20) {
+function Start-Wsl([string[]]$Arguments) {
     $info = New-Object System.Diagnostics.ProcessStartInfo('wsl.exe')
     $info.Arguments = ConvertTo-ArgumentString $Arguments
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
     $info.EnvironmentVariables['WSL_UTF8'] = '1'
-    $process = [Diagnostics.Process]::Start($info)
-    $process.StandardInput.Close()
-    $output = $process.StandardOutput.ReadToEndAsync()
-    $null = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit($Seconds * 1000)) { $process.Kill(); return @{ Code = -1; Lines = @() } }
-    return @{ Code = $process.ExitCode; Lines = @($output.Result -split '\r?\n' | Where-Object { $_.Trim() }) }
+    $child = Start-ChildProcess $info -KeepDescendants
+    $child.Process.StandardInput.Close()
+    return $child
 }
+
+function Complete-Wsl($Child, [int]$Seconds) {
+    try {
+        if (-not $Child.Wait($Seconds * 1000, $script:DrainMilliseconds)) { $null = $Child.Stop($script:DrainMilliseconds); return @{ Code = -1; Lines = @() } }
+        return @{ Code = $Child.ExitCode; Lines = @($Child.Output -split '\r?\n' | Where-Object { $_.Trim() }) }
+    } finally { $Child.Dispose() }
+}
+
+function Invoke-Wsl([string[]]$Arguments, [int]$Seconds = 20) { return (Complete-Wsl (Start-Wsl $Arguments) $Seconds) }
 
 # Ends only the Linux processes marked with $Owner, in UbuntuBuild when it is already running. Never wsl --shutdown
 # or --terminate: other agents and sessions share the distribution.
@@ -90,10 +94,11 @@ function Stop-WslOwned([string]$Owner) {
     } catch { Write-Warning "Linux processes of this run could not be stopped: $($_.Exception.Message)" }
 }
 
-# Only the tree this run started: never by image name.
+# Only what this run started: never by image name. The tree is found by parent, the group also holds what lost its parent.
 function Stop-NativeTree($Process) {
     try { if (-not $Process.HasExited) { & taskkill.exe /PID $Process.Id /T /F *> $null } } catch { $null = $_ }
     try { if (-not $Process.HasExited) { $Process.Kill() } } catch { $null = $_ }
+    if ($Process.PSObject.Properties['SosChild']) { $null = $Process.SosChild.Stop($script:DrainMilliseconds) }
     if ($Process.PSObject.Properties['SosOwner']) { Stop-WslOwned $Process.SosOwner }
 }
 
@@ -117,27 +122,16 @@ function Get-SurvivingProcesses([string[]]$Identities, [int]$Seconds = 5) {
     }
 }
 
-# Both streams are read while the program writes them; at the limit its whole tree is ended.
+# Both streams are read while the program writes them; at the limit the program and everything it started are ended.
 function Invoke-CapturedProcess($Info, [int]$Seconds) {
-    $Info.UseShellExecute = $false
-    $Info.CreateNoWindow = $true
-    $Info.RedirectStandardOutput = $true
-    $Info.RedirectStandardError = $true
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $process = [Diagnostics.Process]::Start($Info)
-    $out = $process.StandardOutput.ReadToEndAsync()
-    $err = $process.StandardError.ReadToEndAsync()
-    $timedOut = -not $process.WaitForExit($Seconds * 1000)
-    if ($timedOut) {
-        Stop-NativeTree $process
-        $null = $process.WaitForExit(10000)
-    }
-    # A descendant that outlived the program still holds the pipes.
-    $closed = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($out, $err), 10000)
-    $result = [pscustomobject]@{
-        Pid = $process.Id; Code = $(if ($timedOut) { -1 } else { $process.ExitCode }); Seconds = [Math]::Round($clock.Elapsed.TotalSeconds, 1); TimedOut = $timedOut; Closed = $closed
-        Out = $(if ($out.IsCompleted) { $out.Result } else { '' }); Err = $(if ($err.IsCompleted) { $err.Result } else { '' })
-    }
-    $process.Dispose()
+    $child = Start-ChildProcess $Info
+    try {
+        $timedOut = -not $child.Wait($Seconds * 1000, $script:DrainMilliseconds)
+        if ($timedOut) { Stop-NativeTree $child.Process }
+        $result = [pscustomobject]@{
+            Pid = $child.Process.Id; Code = $(if ($timedOut) { -1 } else { $child.ExitCode }); Seconds = [Math]::Round($child.Seconds, 1); TimedOut = $timedOut
+            Closed = ($child.OutputEnded -and -not $child.Held.Count); Out = $child.Output; Err = $child.Error
+        }
+    } finally { $null = $child.Stop($script:DrainMilliseconds); $child.Dispose() }
     return $result
 }

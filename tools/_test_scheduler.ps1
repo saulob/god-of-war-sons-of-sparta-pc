@@ -84,5 +84,5 @@ function Get-WorkerDisplayLines([string[]]$Lines) {
 function Format-PartialLine([string]$Line) { return $script:PartialLinePrefix + $Line }
 
 function Get-WorkerPartialLines([string[]]$Lines) {
-    return @($Lines | Where-Object { $_ -and $_.StartsWith($script:PartialLinePrefix) } | ForEach-Object { $_.Substring($script:PartialLinePrefix.Length) })
+    return @(@($Lines) -clike "$($script:PartialLinePrefix)*" -creplace "^$($script:PartialLinePrefix)", '')
 }

@@ -116,7 +116,7 @@ try {
         $fake = Join-Path $temp "$Name\root"
         $scratch = Join-Path $temp "$Name\temp"
         New-Item -ItemType Directory -Path (Join-Path $fake 'tools'), (Join-Path $fake 'marks'), $scratch | Out-Null
-        foreach ($helper in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1', '_wsl_deps.ps1', '_linux_toolchain.sh') {
+        foreach ($helper in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1', '_wsl_deps.ps1', '_process.ps1', 'TestProcess.cs', 'TestContent.cs', 'TestScripts.cs', '_linux_toolchain.sh') {
             Copy-Item -LiteralPath (Join-Path $root "tools\$helper") -Destination (Join-Path $fake "tools\$helper")
         }
         if ($Broken) { [IO.File]::AppendAllText((Join-Path $fake 'tools\_linux_toolchain.sh'), "sos_pick() { echo sos-absent-`$1; }`n") }

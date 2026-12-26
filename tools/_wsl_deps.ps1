@@ -13,6 +13,7 @@ $script:LinuxTestNeeds = [ordered]@{
 # The release is linked against this glibc: a newer one would raise what the AppImage needs.
 $script:ReleaseGlibc = '2.31'
 $script:LinuxToolchain = $null
+$script:LinuxToolchainCheck = $null
 
 # Whether a group compiles in UbuntuBuild, from its block and the scripts it runs.
 function Test-UsesLinuxToolchain([string]$Block, [string[]]$Scripts = @()) {
@@ -20,13 +21,22 @@ function Test-UsesLinuxToolchain([string]$Block, [string[]]$Scripts = @()) {
     return [bool](@($texts | Where-Object { $_ -match '(?m)^[^#\r\n'']*\b(Test-WslCompiler|Get-MissingLinuxNeeds)\b|\$script:WslCompilers\b|/tools/link_interface_check\.sh' }).Count)
 }
 
+function Get-LinuxToolchainCommand { return @('-d', 'UbuntuBuild', '--exec', 'sh', '-c', ($script:WslToolchainSource + 'sos_check_linux_toolchain')) }
+
+# Starts the check that Get-LinuxToolchain waits for, so that other work goes on meanwhile.
+function Start-LinuxToolchainCheck { if (-not $script:LinuxToolchain -and -not $script:LinuxToolchainCheck) { $script:LinuxToolchainCheck = Start-Wsl (Get-LinuxToolchainCommand) } }
+
 # The port's compiler as UbuntuBuild resolves it now, proven by compiling each standard. Nothing is installed or changed.
 function Get-LinuxToolchain([scriptblock]$Wsl) {
     if (-not $Wsl) {
-        if (-not $script:LinuxToolchain) { $script:LinuxToolchain = Get-LinuxToolchain { param($Arguments) Invoke-Wsl $Arguments 90 } }
+        if (-not $script:LinuxToolchain) {
+            $started = $script:LinuxToolchainCheck
+            $script:LinuxToolchainCheck = $null
+            $script:LinuxToolchain = Get-LinuxToolchain { param($Arguments) Complete-Wsl $(if ($started) { $started } else { Start-Wsl $Arguments }) 90 }
+        }
         return $script:LinuxToolchain
     }
-    try { $run = & $Wsl @('-d', 'UbuntuBuild', '--exec', 'sh', '-c', ($script:WslToolchainSource + 'sos_check_linux_toolchain')) }
+    try { $run = & $Wsl (Get-LinuxToolchainCommand) }
     catch { $run = @{ Code = -1; Lines = @() } }
     $value = @{}
     $standards = @()

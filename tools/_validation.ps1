@@ -276,54 +276,36 @@ function Start-ValidationProcess([string]$File, [string[]]$Arguments, [int]$Seco
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $File
     $info.Arguments = ConvertTo-ArgumentString $Arguments
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
     $info.RedirectStandardInput = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
     $info.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
     $info.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
     $info.EnvironmentVariables['SOS_VALIDATION_CHILD'] = '1'
     $info.EnvironmentVariables['SOS_VALIDATION_SUITES'] = Join-Path $script:Validation.Directory 'suites'
     $owner = Set-ChildEnvironment $info $File
-    $process = [Diagnostics.Process]::Start($info)
+    $child = Start-ChildProcess $info -Lines -KeepDescendants
+    $process = $child.Process
     $process | Add-Member -NotePropertyName SosOwner -NotePropertyValue $owner
     # A captured step can never be asked anything: a prompt fails at once instead of waiting unseen.
     $process.StandardInput.Close()
-    $job = @{ Process = $process; Timeout = $Seconds; TimedOut = $false; Clock = (New-ActiveClock); ExitedAt = $null
-              Readers = @($process.StandardOutput, $process.StandardError); Pending = @($null, $null) }
-    $job.Pending = @($job.Readers[0].ReadLineAsync(), $job.Readers[1].ReadLineAsync())
-    return $job
+    return @{ Child = $child; Process = $process; Timeout = $Seconds; TimedOut = $false; Clock = (New-ActiveClock) }
 }
 
 function Read-ValidationOutput($Job, $Step) {
-    foreach ($slot in 0, 1) {
-        for ($count = 0; $count -lt 500 -and $Job.Pending[$slot] -and $Job.Pending[$slot].IsCompleted; $count++) {
-            $line = $Job.Pending[$slot].Result
-            if ($null -eq $line) { $Job.Pending[$slot] = $null; break }
-            $Job.Pending[$slot] = $Job.Readers[$slot].ReadLineAsync()
-            Add-ValidationLine $Step $line
-        }
+    $count = 0
+    foreach ($line in $Job.Child.TakeLines()) {
+        Add-ValidationLine $Step $line
+        if (++$count % 500 -eq 0) { Write-ValidationProgress }
     }
 }
 
 # True while the step is still running or has output to read.
 function Read-ValidationProcess($Job, $Step) {
     Read-ValidationOutput $Job $Step
-    if ($Job.Process.HasExited) {
-        if (-not ($Job.Pending[0] -or $Job.Pending[1])) { return $false }
-        # A daemon the step left behind can hold its pipes open: the step has ended all the same.
-        if ($null -eq $Job.ExitedAt) { $Job.ExitedAt = $Job.Clock.Elapsed.TotalSeconds }
-        return $Job.Clock.Elapsed.TotalSeconds - $Job.ExitedAt -lt 10
-    }
-    if ($Job.Clock.Elapsed.TotalSeconds -ge $Job.Timeout) {
-        $Job.TimedOut = $true
-        Stop-NativeTree $Job.Process
-        $null = $Job.Process.WaitForExit(10000)
-        Read-ValidationOutput $Job $Step
-        return $false
-    }
-    return $true
+    if ($Job.Child.Finished($script:DrainMilliseconds)) { return $false }
+    if ($Job.TimedOut -or $Job.Process.HasExited -or $Job.Clock.Elapsed.TotalSeconds -lt $Job.Timeout) { return $true }
+    $Job.TimedOut = $true
+    Stop-NativeTree $Job.Process
+    return $Job.Process.HasExited
 }
 
 # $Judge receives the finished step and its status and may return @{ Status; Detail; Info }.
@@ -346,9 +328,7 @@ function Invoke-ValidationStep([string]$Name, [string]$Group, [string]$File, [st
     if ($v.Job) {
         $job = $v.Job
         while (Read-ValidationProcess $job $step) {
-            $active = @($job.Pending | Where-Object { $_ -and -not $_.IsCompleted })
-            if ($active.Count) { $null = [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$active, 200) }
-            else { Start-Sleep -Milliseconds 20 }
+            $job.Child.WaitActivity(200)
             Write-ValidationProgress
         }
         if ($job.TimedOut) {
@@ -356,13 +336,14 @@ function Invoke-ValidationStep([string]$Name, [string]$Group, [string]$File, [st
             $detail = "no result within $($job.Timeout) s; the process and what it started were stopped"
             Add-ValidationLine $step "TIMEOUT: $detail"
         } else {
-            $job.Process.WaitForExit()
-            $code = $job.Process.ExitCode
+            $held = Get-HeldPipeText $job.Child
+            if ($held) { Add-ValidationLine $step "NOTE: $held" }
+            $code = $job.Child.ExitCode
             $unsigned = [uint32]($code -band 0xFFFFFFFFL)
             $status = if ($code -eq 0) { 'passed' } elseif ($unsigned -ge [uint32]3221225472 -or $unsigned -eq [uint32]2147483651) { 'crashed' } else { 'failed' }
             $detail = Format-ExitCode $code
         }
-        $job.Process.Dispose()
+        $job.Child.Dispose()
         $v.Job = $null
     }
     if ($Judge) {

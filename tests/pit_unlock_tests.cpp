@@ -9,7 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <set>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,10 +54,18 @@ bool ReadImage(const fs::path& boot, std::vector<uint8_t>& image, uint64_t& size
     return static_cast<bool>(in.read(reinterpret_cast<char*>(image.data()), static_cast<std::streamsize>(size)));
 }
 
-std::set<uint64_t> Changed(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
-    std::set<uint64_t> changed;
-    for (size_t i = 0; i < a.size(); ++i)
-        if (a[i] != b[i]) changed.insert(i);
+using Changes = std::map<uint64_t, uint8_t>;
+
+// Where b differs from a, with the byte of b.
+Changes Changed(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    constexpr size_t kBlock = 1 << 16;
+    Changes changed;
+    for (size_t at = 0; at < a.size(); at += kBlock) {
+        const size_t end = std::min(at + kBlock, a.size());
+        if (std::memcmp(a.data() + at, b.data() + at, end - at) == 0) continue;
+        for (size_t i = at; i < end; ++i)
+            if (a[i] != b[i]) changed[i] = b[i];
+    }
     return changed;
 }
 
@@ -128,8 +136,7 @@ void TestSettings(const fs::path& folder) {
           "The Pit on leaves Hermes Mode off");
 }
 
-void TestContent(const fs::path& folder) {
-    const fs::path game = MakeGameFolder(folder / "content");
+void TestContent(const fs::path& game) {
     const std::string path = game.string();
     char missing[64] = {};
     Check(sos_pit_unlock_content(path.c_str(), missing, sizeof(missing)) == 1, "a complete set of Pit files is accepted");
@@ -145,7 +152,7 @@ void TestContent(const fs::path& folder) {
     }
 }
 
-void TestBuild(const char* key, const fs::path& boot, const fs::path& prepared, const fs::path& folder) {
+void TestBuild(const char* key, const fs::path& boot, const fs::path& prepared, const fs::path& folder, const std::string& game) {
     const std::string name = key;
     std::vector<uint8_t> pristine;
     uint64_t size = 0;
@@ -153,7 +160,6 @@ void TestBuild(const char* key, const fs::path& boot, const fs::path& prepared, 
         Check(false, name + ": the real image is readable");
         return;
     }
-    const std::string game = MakeGameFolder(folder / name).string();
     const SosPitUnlockSite* site = sos_pit_unlock_site(key);
     const char* why = "";
     char message[200] = {};
@@ -165,54 +171,55 @@ void TestBuild(const char* key, const fs::path& boot, const fs::path& prepared, 
         Check(sos_pit_unlock_content(prepared.string().c_str(), message, sizeof(message)) == 1,
               name + ": the prepared game has every Pit file");
 
+    // One working copy of the image, put back after each step: a copy for every refusal costs gigabytes.
     std::vector<uint8_t> image = pristine;
+    const auto put_back = [&](const Changes& changes) {
+        for (const auto& [at, value] : changes) image[at] = pristine[at];
+    };
     Check(sos_pit_unlock_apply(image.data(), size, key, game.c_str(), message, sizeof(message)) == 1, name + ": the patch applies");
     Check(std::strstr(message, "offered") != nullptr, name + ": the patch reports The Pit as offered");
-    const auto changed = Changed(pristine, image);
-    Check(changed == std::set<uint64_t>{site->gate, site->gate + 1}, name + ": exactly the two branch bytes change");
-    Check(image[site->gate] == 0x90 && image[site->gate + 1] == 0x90, name + ": the branch becomes NOPs");
+    const Changes changed = Changed(pristine, image);
+    Check(changed == Changes{{site->gate, 0x90}, {site->gate + 1, 0x90}}, name + ": exactly the two branch bytes change, to NOPs");
     Check(pristine[site->gate] == 0x74 && pristine[site->gate + 1] == 0x13, name + ": the original branch is je +0x13");
     Check(!sos_pit_unlock_verify(image.data(), size, site, &why), name + ": the patched image is no longer the pristine code");
-
-    std::vector<uint8_t> again = image;
-    Check(sos_pit_unlock_apply(again.data(), size, key, game.c_str(), message, sizeof(message)) == 0 && again == image,
-          name + ": a second apply writes nothing");
-
-    const auto refuses = [&](std::vector<uint8_t> copy, uint64_t copy_size, const char* build, const char* content, const std::string& what) {
-        const auto before = copy;
-        Check(sos_pit_unlock_apply(copy.data(), copy_size, build, content, message, sizeof(message)) == 0 && copy == before,
-              name + ": " + what + " is left alone");
-    };
-    refuses(pristine, size, "CUSA57767-9.99", game.c_str(), "an unknown build");
-    refuses(pristine, size - 8, key, game.c_str(), "an image of another size");
-    refuses(pristine, size, key, nullptr, "a launch without a game folder");
-    refuses(pristine, size, key, (folder / "nothing").string().c_str(), "a game without the Pit content");
-    const char* other = std::strcmp(key, "CUSA57767-1.00") ? "CUSA57767-1.00" : "CUSA57767-1.01";
-    refuses(pristine, size, other, game.c_str(), "the other build's key");
-    for (const int at : {-13, -9, -8, -4, -3, 0, 1, 4, 9, 16, 17, 21, 24, 28, 33, 40, 45, 46, 48, 49}) {
-        std::vector<uint8_t> bad = pristine;
-        bad[site->gate + at] ^= 0xff;
-        refuses(bad, size, key, game.c_str(), "a changed byte at gate" + std::to_string(at));
-    }
-
-    std::vector<uint8_t> hermes = pristine;
-    Check(sos_hermes_unlock_apply(hermes.data(), size, key, message, sizeof(message)) == 1, name + ": Hermes Mode alone applies");
-    const auto hermes_changed = Changed(pristine, hermes);
-    Check(std::none_of(hermes_changed.begin(), hermes_changed.end(), [&](uint64_t at) { return changed.count(at) != 0; }),
-          name + ": the Hermes Mode and Pit patches touch different bytes");
-    Check(sos_pit_unlock_verify(hermes.data(), size, site, &why), name + ": The Pit still verifies with Hermes Mode on");
     Check(sos_hermes_unlock_verify(image.data(), size, sos_hermes_unlock_site(key), &why), name + ": Hermes Mode still verifies with The Pit on");
-    std::vector<uint8_t> both = hermes;
-    Check(sos_pit_unlock_apply(both.data(), size, key, game.c_str(), message, sizeof(message)) == 1 &&
-              Changed(pristine, both).size() == changed.size() + hermes_changed.size(),
-          name + ": both options apply together");
-
     Check(sos_exit_game_verify(image.data(), size, key, &why), name + ": Exit Game still verifies with The Pit on");
     Check(sos_skip_intro_verify(image.data(), size, sos_skip_intro_site(key), &why), name + ": Skip Intro still verifies with The Pit on");
+    Check(sos_pit_unlock_apply(image.data(), size, key, game.c_str(), message, sizeof(message)) == 0 && Changed(pristine, image) == changed,
+          name + ": a second apply writes nothing");
+    put_back(Changed(pristine, image));
+
+    const auto refuses = [&](uint64_t image_size, const char* build, const char* content, const std::string& what, const Changes& edits = {}) {
+        for (const auto& [at, value] : edits) image[at] = value;
+        const int applied = sos_pit_unlock_apply(image.data(), image_size, build, content, message, sizeof(message));
+        const Changes after = Changed(pristine, image);
+        Check(applied == 0 && after == edits, name + ": " + what + " is left alone");
+        put_back(after);
+    };
+    refuses(size, "CUSA57767-9.99", game.c_str(), "an unknown build");
+    refuses(size - 8, key, game.c_str(), "an image of another size");
+    refuses(size, key, nullptr, "a launch without a game folder");
+    refuses(size, key, (folder / "nothing").string().c_str(), "a game without the Pit content");
+    const char* other = std::strcmp(key, "CUSA57767-1.00") ? "CUSA57767-1.00" : "CUSA57767-1.01";
+    refuses(size, other, game.c_str(), "the other build's key");
+    for (const int at : {-13, -9, -8, -4, -3, 0, 1, 4, 9, 16, 17, 21, 24, 28, 33, 40, 45, 46, 48, 49}) {
+        const uint64_t where = site->gate + at;
+        refuses(size, key, game.c_str(), "a changed byte at gate" + std::to_string(at), {{where, static_cast<uint8_t>(pristine[where] ^ 0xff)}});
+    }
+
+    Check(sos_hermes_unlock_apply(image.data(), size, key, message, sizeof(message)) == 1, name + ": Hermes Mode alone applies");
+    const Changes hermes_changed = Changed(pristine, image);
+    Check(std::none_of(hermes_changed.begin(), hermes_changed.end(), [&](const auto& change) { return changed.count(change.first) != 0; }),
+          name + ": the Hermes Mode and Pit patches touch different bytes");
+    Check(sos_pit_unlock_verify(image.data(), size, site, &why), name + ": The Pit still verifies with Hermes Mode on");
+    Changes both = hermes_changed;
+    both.insert(changed.begin(), changed.end());
+    Check(sos_pit_unlock_apply(image.data(), size, key, game.c_str(), message, sizeof(message)) == 1 && Changed(pristine, image) == both,
+          name + ": both options apply together");
 }
 
 // The contract of a build, from its site table and the verified pattern alone: no game file is read.
-void TestContract(const char* key, const fs::path& folder) {
+void TestContract(const char* key, const fs::path& folder, const std::string& game) {
     const std::string name = std::string(key) + " contract";
     const SosPitUnlockSite* site = sos_pit_unlock_site(key);
     const SosPitUnlockPattern& pattern = *sos_pit_unlock_pattern();
@@ -246,7 +253,6 @@ void TestContract(const char* key, const fs::path& folder) {
         return;
     }
     LayCheck(image, *site);
-    const std::string game = MakeGameFolder(folder / (name + " game")).string();
     const char* why = "";
     char message[200] = {};
     Check(sos_pit_unlock_verify(image.data, image.size, site, &why), name + ": the laid check verifies");
@@ -297,12 +303,13 @@ int main() {
     const fs::path folder = fs::temp_directory_path() / ("sos_pit_unlock_tests_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(folder);
     TestSettings(folder);
-    TestContent(folder);
+    const fs::path game = MakeGameFolder(folder / "game");
+    TestContent(game);
 
     for (const char* key : {"CUSA57767-1.00", "CUSA57767-1.01"}) {
-        TestContract(key, folder);
+        TestContract(key, folder, game.string());
         const sos_test::BootImage boot = sos_test::ReportImage(root, key, "the title menu check");
-        if (boot.found()) TestBuild(key, boot.path, sos_test::EvidenceRoot(root) / "game" / "prepared" / key, folder);
+        if (boot.found()) TestBuild(key, boot.path, sos_test::EvidenceRoot(root) / "game" / "prepared" / key, folder, game.string());
         sos_test::ReportContent(root, key, "the Pit scene files");
     }
     fs::remove_all(folder);
