@@ -4,16 +4,6 @@
 . (Join-Path $PSScriptRoot '_harness_audit.ps1')
 . (Join-Path $PSScriptRoot '_wsl_deps.ps1')
 
-function Get-AuditScriptPaths([string]$Root) {
-    $paths = New-Object System.Collections.Generic.List[string]
-    foreach ($pattern in 'tools\test_*.ps1', 'tools\updater_mutations.ps1', 'tests\*.ps1') {
-        $directory = Split-Path (Join-Path $Root $pattern) -Parent
-        if (-not (Test-Path -LiteralPath $directory -PathType Container)) { continue }
-        foreach ($file in Get-ChildItem -LiteralPath $directory -Filter (Split-Path $pattern -Leaf) -File) { $paths.Add($file.FullName) }
-    }
-    return $paths.ToArray()
-}
-
 # The Linux host: the FFmpeg build's own preflight, run in the distribution that will build.
 function Test-LinuxBuildHost([string]$Root, $Distro) {
     $result = Invoke-Wsl @('-d', $Distro.Name, '--exec', 'bash', '-c', 'bash "$1" --preflight 2>&1', 'sos-preflight', "$($Distro.Root)/tools/build-ffmpeg.sh")

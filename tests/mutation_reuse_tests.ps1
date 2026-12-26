@@ -271,17 +271,21 @@ try {
     Exit-CacheLock $lock
 
     # The fingerprint of a group on a synthetic working tree (the answers of git are synthetic).
-    $repo = Join-Path $cacheTemp 'repo'
+    $fixture = Join-Path $cacheTemp 'repo'
     $files = [ordered]@{
         'src/a.cpp' = 'int a;'; 'include/a.h' = '#define A 1'; 'tools/test_one.ps1' = ". (Join-Path `$PSScriptRoot '_common.ps1')`n'one'"
         'tools/test_two.ps1' = "'two'"; 'tools/_common.ps1' = '# common'; 'tools/test.ps1' = '# runner'; 'tools/_progress.ps1' = '# progress'
         'tools/test_dyn.ps1' = "& (Join-Path `$PSScriptRoot `"test_`$Part.ps1`")"; 'tools/test_rd.ps1' = 'python scripts/reader.py'; 'scripts/reader.py' = 'open("tools/test_one.ps1")'
         'tests/runner_tests.ps1' = '# tests'; 'tests/x.cpp' = 'int x;'; 'src/unrelated.cpp' = 'int u;'
+        'tools/test_unit.ps1' = "compile 'tests/used_tests.cpp'"; 'tests/used_tests.cpp' = '#include "helper_tests.cpp"'; 'tests/helper_tests.cpp' = 'int h;'
+        'tests/other_tests.cpp' = 'int o;'; 'tests/shared_tests.cpp' = 'int s;'; 'tests/shared.h' = '#include "shared_tests.cpp"'
+        'tools/test_all.ps1' = "Get-ChildItem (Join-Path `$root 'tests')"; 'tools/test_built.ps1' = "compile `"tests\`$name.cpp`""
+        'tools/test_walk.ps1' = "compile 'tests/walk_tests.cpp'"; 'tests/walk_tests.cpp' = 'for (auto& f : fs::recursive_directory_iterator(root / "tests")) {}'
         'tools/test_sc.ps1' = ". (Join-Path `$PSScriptRoot '_host_test.ps1')`n`$root = (Resolve-Path (Join-Path `$PSScriptRoot '..')).Path`nInvoke-HostMutationTest -Name sc -Root `$root -Test 'tests/x.cpp' -Copy @('src/a.cpp')"
     }
     foreach ($relative in $files.Keys) {
-        New-Item -ItemType Directory -Force -Path (Split-Path (Join-Path $repo $relative) -Parent) | Out-Null
-        [IO.File]::WriteAllText((Join-Path $repo $relative), $files[$relative])
+        New-Item -ItemType Directory -Force -Path (Split-Path (Join-Path $fixture $relative) -Parent) | Out-Null
+        [IO.File]::WriteAllText((Join-Path $fixture $relative), $files[$relative])
     }
     $script:Tracked = @{}
     foreach ($relative in $files.Keys) { $script:Tracked[$relative] = (Get-TextDigest $files[$relative]).Substring(0, 40) }
@@ -302,17 +306,17 @@ try {
     function New-Print([string]$Group = 'one', [string]$Block = "Invoke-Helper 'test_one.ps1' 'host'", [string]$Seed = 'tools/test_one.ps1', [string]$Platform = 'host', [string]$Scope = 'host', [string]$Runner = 'r1') {
         Reset-CacheMemo
         $script:EnvironmentMemo = @{ host = 'h1'; toolchain = $script:Tool; python = 'p1'; dependencies = 'd1'; evidence = $script:Evidence; wsl = 'w1'; gpu = 'g1'; cpu = 'c1' }
-        $seeds = @(if ($Seed) { Join-Path $repo $Seed })
+        $seeds = @(if ($Seed) { Join-Path $fixture $Seed })
         $texts = @($seeds | ForEach-Object { [IO.File]::ReadAllText($_) })
         $policy = Get-GroupCachePolicy $Group $Scope $none $Block $texts
-        return Get-GroupFingerprint $repo $Group $Platform $Block $seeds $policy $Runner
+        return Get-GroupFingerprint $fixture $Group $Platform $Block $seeds $policy $Runner
     }
     function Set-TreeFile([string]$Relative, [string]$Text, [switch]$Untracked) {
-        [IO.File]::WriteAllText((Join-Path $repo $Relative), $Text)
+        [IO.File]::WriteAllText((Join-Path $fixture $Relative), $Text)
         if ($Untracked) { $script:Untracked = @($script:Untracked + $Relative) } elseif ($script:Modified -notcontains $Relative) { $script:Modified = @($script:Modified + $Relative) }
     }
     function Restore-TreeFile([string]$Relative) {
-        [IO.File]::WriteAllText((Join-Path $repo $Relative), $files[$Relative])
+        [IO.File]::WriteAllText((Join-Path $fixture $Relative), $files[$Relative])
         $script:Modified = @($script:Modified | Where-Object { $_ -ne $Relative })
     }
     $base = New-Print
@@ -366,6 +370,50 @@ try {
     Check ((New-Print 'rd' $readerBlock 'tools/test_rd.ps1').Key -ne $reader.Key) 'a script that runs a program reading the test scripts depends on all of them'
     Restore-TreeFile 'tools/test_two.ps1'
 
+    # A test program reaches only the groups that can read it.
+    function New-UnitPrint([string]$Script) { return New-Print $Script "Invoke-Helper 'test_$Script.ps1' 'host'" "tools/test_$Script.ps1" }
+    $unit = New-UnitPrint 'unit'
+    $one = New-Print
+    Set-TreeFile 'tests/other_tests.cpp' 'int o = 2;'
+    $changed = New-UnitPrint 'unit'
+    Check ($changed.Key -eq $unit.Key -and (New-Print).Key -eq $one.Key) 'a change to a test program leaves the groups that do not name it alone'
+    foreach ($script in 'all', 'built', 'walk') {
+        Restore-TreeFile 'tests/other_tests.cpp'
+        $before = New-UnitPrint $script
+        Set-TreeFile 'tests/other_tests.cpp' 'int o = 2;'
+        $after = New-UnitPrint $script
+        Check ($after.Key -ne $before.Key -and (Get-FingerprintChange ([pscustomobject]@{ parts = ($before.Parts | ConvertTo-Json | ConvertFrom-Json) }) $after.Parts) -eq 'changed: test-sources') "a group that can read every test program depends on each one ($script), and the report says so"
+    }
+    Restore-TreeFile 'tests/other_tests.cpp'
+    function Test-UnitInput([string]$File) {
+        Set-TreeFile $File 'int changed;'
+        Check ((New-UnitPrint 'unit').Key -ne $unit.Key) "a test program a group names, or one that program names, changes its key ($File)"
+        Restore-TreeFile $File
+    }
+    Test-UnitInput 'tests/used_tests.cpp'
+    Test-UnitInput 'tests/helper_tests.cpp'
+    Set-TreeFile 'tests/shared_tests.cpp' 'int s = 2;'
+    Check ((New-Print).Key -ne $one.Key) 'a test program a header names stays an input of every group'
+    Restore-TreeFile 'tests/shared_tests.cpp'
+    Set-TreeFile 'tests/added_tests.cpp' 'int n;' -Untracked
+    Check ((New-Print).Key -ne $one.Key) 'a new test program changes every key'
+    $script:Untracked = @()
+    $script:Deleted = @('tests/other_tests.cpp')
+    Check ((New-Print).Key -ne $one.Key) 'a removed test program changes every key'
+    $script:Deleted = @()
+
+    # A commit of unchanged content keeps every key.
+    Set-TreeFile 'src/a.cpp' 'int a = 3;'
+    $uncommitted = New-Print
+    $script:Tracked['src/a.cpp'] = Get-GitBlobId (Join-Path $fixture 'src/a.cpp')
+    $script:Modified = @()
+    Check ((New-Print).Key -eq $uncommitted.Key) 'committing a file without changing it keeps the key'
+    $script:Tracked['src/a.cpp'] = (Get-TextDigest $files['src/a.cpp']).Substring(0, 40)
+    Restore-TreeFile 'src/a.cpp'
+    $blob = Join-Path $cacheTemp 'blob.txt'
+    [IO.File]::WriteAllText($blob, "hello`n")
+    Check ((Get-GitBlobId $blob) -eq 'ce013625030ba8dba906f756967f9e9ca394464a') 'the content identity is the blob id of git'
+
     Check ((New-Print -Block "Invoke-Helper 'test_one.ps1' 'other'").Key -ne $base.Key) 'the block of a group is part of the key'
     Check ((New-Print -Block "Invoke-Helper  'test_one.ps1'`n    'host'").Key -eq $base.Key) 'the whitespace of the block is not'
     Check ((New-Print -Platform 'android').Key -ne $base.Key) 'the platform is part of the key'
@@ -390,7 +438,7 @@ try {
     $script:GitFails = $false
     Reset-CacheMemo
     $script:EnvironmentMemo = @{ host = 'h1'; toolchain = $null }
-    $noTool = Get-GroupFingerprint $repo 'one' 'host' 'x' @() (Get-GroupCachePolicy 'one' 'host' $none 'x' @()) 'r'
+    $noTool = Get-GroupFingerprint $fixture 'one' 'host' 'x' @() (Get-GroupCachePolicy 'one' 'host' $none 'x' @()) 'r'
     Check (-not $noTool.Key -and $noTool.Why -match 'toolchain') 'an identity that cannot be told gives no key'
     Check ($noTool.PSObject.Properties.Name -contains 'ScopeKey' -and -not $noTool.ScopeKey) 'and it still has the scope key the runner reads'
 
@@ -462,10 +510,10 @@ try {
 
     $depsFile = Join-Path $cacheTemp 'deps\sc.txt'
     $env:SOS_DEPS_FILE = $depsFile
-    Add-ScopedDependencies $repo @('tests/x.cpp', 'src/a.cpp', (Join-Path $repo 'include\a.h')) @('include') $true
+    Add-ScopedDependencies $fixture @('tests/x.cpp', 'src/a.cpp', (Join-Path $fixture 'include\a.h')) @('include') $true
     Remove-Item Env:SOS_DEPS_FILE
     $scPrint = New-Print 'sc' $scBlock 'tools/test_sc.ps1'
-    $deps = Read-ScopedDependencies $depsFile $repo (Get-TreeManifest $repo)
+    $deps = Read-ScopedDependencies $depsFile $fixture (Get-TreeManifest $fixture)
     Check (@($deps.files).Count -eq 3 -and @($deps.dirs).Count -eq 1 -and $deps.files[0].p -eq 'tests/x.cpp') 'the dependency set the host runner writes is read back with the digests of the tree'
     Check ($scPrint.ScopeKey -and $scPrint.ScopeKey -ne $scPrint.Key) 'a fingerprint has a scope key beside its key'
     $scPolicy = Get-GroupCachePolicy 'sc' 'host' $none $scBlock @($hostScript)
@@ -476,7 +524,7 @@ try {
     Check (Save-GroupRecord 'sc' $stored) 'a scoped result is stored with its dependency set'
     $env:SOS_TEST_SESSION = 'sessionB'
     function Find-Scoped($Print, $Policy = $scPolicy) {
-        $scope = [pscustomobject]@{ Key = $Print.ScopeKey; Root = $repo; Manifest = (Get-TreeManifest $repo) }
+        $scope = [pscustomobject]@{ Key = $Print.ScopeKey; Root = $fixture; Manifest = (Get-TreeManifest $fixture) }
         return Find-GroupResult 'sc' $Print.Key $Policy $Print.Parts $scope
     }
     Set-TreeFile 'src/unrelated.cpp' 'int u2;'
@@ -511,10 +559,10 @@ try {
     Check (-not (Find-Scoped $moved).Kind) '-Fresh ignores the dependency set too'
     Remove-Item Env:SOS_TEST_CACHE_MODE
     $env:SOS_DEPS_FILE = Join-Path $cacheTemp 'deps\unknown.txt'
-    Add-ScopedDependencies $repo @('tests/x.cpp', 'C:\somewhere\else.h') @() $true
+    Add-ScopedDependencies $fixture @('tests/x.cpp', 'C:\somewhere\else.h') @() $true
     Remove-Item Env:SOS_DEPS_FILE
-    Check ($null -eq (Read-ScopedDependencies (Join-Path $cacheTemp 'deps\unknown.txt') $repo (Get-TreeManifest $repo))) 'a dependency set that names a file outside the repository, or says unknown, is not used'
-    Check ($null -eq (Read-ScopedDependencies (Join-Path $cacheTemp 'deps\none.txt') $repo (Get-TreeManifest $repo))) 'no dependency set, no scope'
+    Check ($null -eq (Read-ScopedDependencies (Join-Path $cacheTemp 'deps\unknown.txt') $fixture (Get-TreeManifest $fixture))) 'a dependency set that names a file outside the repository, or says unknown, is not used'
+    Check ($null -eq (Read-ScopedDependencies (Join-Path $cacheTemp 'deps\none.txt') $fixture (Get-TreeManifest $fixture))) 'no dependency set, no scope'
     $scopeText = [IO.File]::ReadAllText((Join-Path $root 'tools\_host_test.ps1'))
     Check ($scopeText -match 'Add-ScopedDependencies \$Root') 'the host runner writes the dependency set of its group'
 
@@ -583,7 +631,7 @@ try {
 
     # The host mutation runner: its dependency list and its source contract.
     $dep = Join-Path $cacheTemp 'deps.d'
-    $header = Join-Path $repo 'include\a.h'
+    $header = Join-Path $fixture 'include\a.h'
     [IO.File]::WriteAllText($dep, "deps.d: $($header.Replace('\', '/')) \`n  C:/msys64/clang64/include/stdio.h $($cacheTemp.Replace('\', '/'))/work/inner.h`n")
     $found = @(Get-HostExternals $dep @('C:\msys64\clang64\', ($cacheTemp + '\work\')))
     Check ($found.Count -eq 1 -and $found[0] -eq [IO.Path]::GetFullPath($header)) 'the repository headers a test reads are told from the workspace and the toolchain'

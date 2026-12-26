@@ -309,6 +309,35 @@ try {
     Check (Test-MutationDetected 'a name' $build $mutant -File 'src/a.c' -Expect 'the check') 'the expected failure is the detection'
 } finally { if (Test-Path -LiteralPath $mutant) { Remove-Item -LiteralPath $mutant -Force } }
 
+# Process identity and the captured run used for nested runners.
+$self = Get-ProcessIdentity $PID
+Check ($self -match "^$PID\|\d+$") 'a running program has an identity of its PID and start time'
+Check (@(Get-SurvivingProcesses @($self) 0).Count -eq 1) 'a running program is found by its identity'
+Check (@(Get-SurvivingProcesses @("$PID|1", '') 0).Count -eq 0) 'a reused PID, the same number with another start time, is not taken for the recorded program'
+
+$captureWork = Join-Path $temp ('sos-test-capture-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $captureWork | Out-Null
+try {
+    function New-CaptureInfo([string]$Name, [string]$Code) {
+        $path = Join-Path $captureWork "$Name.ps1"
+        [IO.File]::WriteAllText($path, $Code)
+        $info = New-Object System.Diagnostics.ProcessStartInfo($shell)
+        $info.Arguments = ConvertTo-ArgumentString @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $path)
+        return $info
+    }
+    $noisy = Invoke-CapturedProcess (New-CaptureInfo 'noisy' 'foreach ($i in 1..2000) { [Console]::Out.WriteLine("out $i " + "x" * 100); [Console]::Error.WriteLine("err $i " + "y" * 100) }; exit 7') 90
+    Check (-not $noisy.TimedOut -and $noisy.Code -eq 7 -and $noisy.Closed -and $noisy.Out.Contains('out 2000 ') -and $noisy.Err.Contains('err 2000 ')) 'both streams are read whole while the program writes them, with its exit code'
+    $record = Join-Path $captureWork 'descendant.txt'
+    $descendant = Join-Path $captureWork 'descendant.ps1'
+    [IO.File]::WriteAllText($descendant, "`"`$PID|`$((Get-Process -Id `$PID).StartTime.ToFileTimeUtc())`" | Set-Content -LiteralPath '$record'; Start-Sleep 60")
+    $hung = Invoke-CapturedProcess (New-CaptureInfo 'parent' "& '$shell' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$descendant'") 20
+    Check ($hung.TimedOut -and $hung.Code -eq -1 -and $hung.Closed) 'a program at its limit is ended and reported as timed out'
+    Check ((Test-Path -LiteralPath $record) -and @(Get-SurvivingProcesses @(([IO.File]::ReadAllText($record)).Trim())).Count -eq 0) 'the limit ends the descendants of the program too'
+} finally {
+    foreach ($file in Get-ChildItem -LiteralPath $captureWork -File -Force) { [IO.File]::Delete($file.FullName) }
+    [IO.Directory]::Delete($captureWork)
+}
+
 if ($failures) { Write-Output "$failures of $checks test runner checks failed"; exit 1 }
 Write-Output "test runner tests: $checks checks, 0 failed"
 exit 0

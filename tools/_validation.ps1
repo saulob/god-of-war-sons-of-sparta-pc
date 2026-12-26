@@ -626,7 +626,7 @@ function Get-ValidationReport([string]$State, [int]$Shown = 100) {
     }
     ''
     "Summary:  $(Join-Path $v.Directory 'summary.txt')"
-    "Full log: $(Join-Path $v.Directory 'validation.log')"
+    "Log: $(Join-Path $v.Directory 'validation.log')"
 }
 
 function Write-ValidationFiles([string]$State) {

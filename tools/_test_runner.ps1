@@ -96,3 +96,48 @@ function Stop-NativeTree($Process) {
     try { if (-not $Process.HasExited) { $Process.Kill() } } catch { $null = $_ }
     if ($Process.PSObject.Properties['SosOwner']) { Stop-WslOwned $Process.SosOwner }
 }
+
+# A PID names a process only while it lives: the start time tells a reused one apart.
+function Get-ProcessIdentity([int]$Id) {
+    $process = Get-Process -Id $Id -ErrorAction SilentlyContinue
+    if (-not $process) { return '' }
+    try { return "$Id|$($process.StartTime.ToFileTimeUtc())" } catch { return '' }
+}
+
+# The identities still running after at most $Seconds on each one's handle, for an end already asked for.
+function Get-SurvivingProcesses([string[]]$Identities, [int]$Seconds = 5) {
+    foreach ($identity in @($Identities | Where-Object { $_ })) {
+        $process = Get-Process -Id ([int]$identity.Split('|')[0]) -ErrorAction SilentlyContinue
+        if (-not $process) { continue }
+        try {
+            $null = $process.Handle
+            $same = "$($process.Id)|$($process.StartTime.ToFileTimeUtc())" -eq $identity
+        } catch { $same = $false }
+        if ($same -and -not $process.WaitForExit($Seconds * 1000)) { "$identity|$($process.ProcessName)" }
+    }
+}
+
+# Both streams are read while the program writes them; at the limit its whole tree is ended.
+function Invoke-CapturedProcess($Info, [int]$Seconds) {
+    $Info.UseShellExecute = $false
+    $Info.CreateNoWindow = $true
+    $Info.RedirectStandardOutput = $true
+    $Info.RedirectStandardError = $true
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $process = [Diagnostics.Process]::Start($Info)
+    $out = $process.StandardOutput.ReadToEndAsync()
+    $err = $process.StandardError.ReadToEndAsync()
+    $timedOut = -not $process.WaitForExit($Seconds * 1000)
+    if ($timedOut) {
+        Stop-NativeTree $process
+        $null = $process.WaitForExit(10000)
+    }
+    # A descendant that outlived the program still holds the pipes.
+    $closed = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($out, $err), 10000)
+    $result = [pscustomobject]@{
+        Pid = $process.Id; Code = $(if ($timedOut) { -1 } else { $process.ExitCode }); Seconds = [Math]::Round($clock.Elapsed.TotalSeconds, 1); TimedOut = $timedOut; Closed = $closed
+        Out = $(if ($out.IsCompleted) { $out.Result } else { '' }); Err = $(if ($err.IsCompleted) { $err.Result } else { '' })
+    }
+    $process.Dispose()
+    return $result
+}

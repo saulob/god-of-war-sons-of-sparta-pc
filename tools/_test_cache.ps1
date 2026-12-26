@@ -335,8 +335,85 @@ function Test-NeutralPath([string]$Relative) {
     return ($path -match '^tests/(.+/)?[^/]+\.(ps1|sh)$')
 }
 
-# The files of the working tree, tracked and not ignored, by content: the index blob of an unchanged tracked file, the SHA-256 of
-# a changed or new one. Uncommitted work is part of it; build output, game data and user data are ignored by git and never are.
+# The id git gives this content, so committing a file unchanged keeps its identity.
+function Get-GitBlobId([string]$Path) {
+    $sha = [System.Security.Cryptography.SHA1]::Create()
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $header = [System.Text.Encoding]::ASCII.GetBytes("blob $($stream.Length)`0")
+        [void]$sha.TransformBlock($header, 0, $header.Length, $null, 0)
+        $buffer = New-Object byte[] 65536
+        while (($read = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) { [void]$sha.TransformBlock($buffer, 0, $read, $null, 0) }
+        [void]$sha.TransformFinalBlock($buffer, 0, 0)
+        return ConvertTo-HexText $sha.Hash
+    } finally { $stream.Dispose(); $sha.Dispose() }
+}
+
+$script:TestSourcePattern = '^tests/[^/]+\.(c|cpp)$'
+# Text that runs over the whole tests folder or builds a program name at run time.
+$script:WholeTestsPattern = '(?im)tests[\\/][^\s''"]*\*|tests[\\/]\$[^\s''"\\/]*(\.(cpp|c)\b|[''"\s)]|$)|=\s*\(?\s*Join-Path[^\r\n]*[''"]tests[''"]\s*\)?\s*$|\bcd\b[^\r\n]*[\\/]tests[''"]?\s*($|&&|;)'
+
+function Get-TreeText([string]$Root, [string]$Relative) {
+    $file = Join-Path $Root $Relative
+    if (-not $script:TextMemo.ContainsKey($file)) {
+        $script:TextMemo[$file] = if (Test-Path -LiteralPath $file -PathType Leaf) { [System.IO.File]::ReadAllText($file) } else { '' }
+    }
+    return $script:TextMemo[$file]
+}
+
+function Find-TestSourceMentions([string]$Text, $Sources) {
+    $words = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($match in [regex]::Matches($Text, '[A-Za-z0-9_]+')) { [void]$words.Add($match.Value) }
+    return @($Sources.Keys | Where-Object { $words.Contains([System.IO.Path]::GetFileNameWithoutExtension($_)) })
+}
+
+# Test programs whose content reaches only the groups that name them. One that a header, a nested test folder or a build file
+# names stays part of every group.
+function Get-TestSources([string]$Root, $Entries) {
+    $sources = @{}
+    foreach ($path in $Entries.Keys) { if ($path -match $script:TestSourcePattern) { $sources[$path] = $Entries[$path] } }
+    if (-not $sources.Count) { return $sources }
+    foreach ($path in @($Entries.Keys | Where-Object { $_ -notmatch '(^|/)third_party/' -and $_ -match '^tests/.+\.(h|hpp|inc)$|^tests/[^/]+/.+\.(c|cpp)$|(^|/)CMakeLists\.txt$|\.(cmake|gradle|kts)$' })) {
+        foreach ($shared in @(Find-TestSourceMentions (Get-TreeText $Root $path) $sources)) { $sources.Remove($shared) }
+    }
+    return $sources
+}
+
+# The test programs a group can read: those its block and scripts name, and those these name. Every one when the group takes
+# every script, or something it runs goes over the whole tests folder.
+function Get-GroupTestSources($Manifest, [string[]]$Neutral, [string]$BlockText) {
+    $sources = $Manifest.TestSources
+    if (-not $sources.Count) { return @() }
+    $every = @($sources.Keys | Sort-Object)
+    if ($Neutral.Count -eq $Manifest.Neutral.Count) { return $every }
+    $helpers = @{}
+    foreach ($path in $Manifest.Entries.Keys) {
+        if ($path -match '\.(py|mjs|js)$|^tests/.+\.(json|txt)$') { $helpers[$path.Substring($path.LastIndexOf('/') + 1).ToLowerInvariant()] += @($path) }
+    }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+    $queue = New-Object System.Collections.Generic.Queue[object]
+    $queue.Enqueue(@($BlockText, $true))
+    foreach ($path in $Neutral) { $queue.Enqueue(@((Get-TreeText $Manifest.Root $path), ($script:UnexpandedFiles -notcontains $path))) }
+    while ($queue.Count) {
+        $text, $judged = $queue.Dequeue()
+        if ($judged) {
+            if ($text -match $script:WholeTestsPattern) { return $every }
+            if ($text -match '[''"]tests[''"]' -and $text -match 'Get-ChildItem|EnumerateFiles|directory_iterator|\bls-files\b|\brglob\b|os\.walk') { return $every }
+        }
+        foreach ($source in @(Find-TestSourceMentions $text $sources)) {
+            if ($seen.Add($source)) { $queue.Enqueue(@((Get-TreeText $Manifest.Root $source), $true)) }
+        }
+        foreach ($match in [regex]::Matches($text, '[A-Za-z0-9_.-]+\.(?:py|mjs|js|json|txt)\b')) {
+            foreach ($helper in @($helpers[$match.Value.ToLowerInvariant()])) {
+                if ($helper -and $seen.Add($helper)) { $queue.Enqueue(@((Get-TreeText $Manifest.Root $helper), $true)) }
+            }
+        }
+    }
+    return @($every | Where-Object { $seen.Contains($_) })
+}
+
+# The files of the working tree, tracked and not ignored, by the git blob id of their content, so uncommitted work is part of it;
+# build output, game data and user data are ignored by git and never are.
 function Get-TreeManifest([string]$Root, [switch]$Refresh) {
     $full = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/')
     if (-not $Refresh -and $script:TreeManifestMemo -and $script:TreeManifestMemo.Root -eq $full) { return $script:TreeManifestMemo }
@@ -356,18 +433,21 @@ function Get-TreeManifest([string]$Root, [switch]$Refresh) {
             foreach ($path in ((Invoke-GitText $full (@('ls-files') + $listing + @('-z'))).Split($separator))) {
                 if (-not $path) { continue }
                 $file = Join-Path $full $path
-                if (Test-Path -LiteralPath $file -PathType Leaf) { $entries[$path] = 's:' + (Get-FileDigest $file) } else { [void]$entries.Remove($path) }
+                if (Test-Path -LiteralPath $file -PathType Leaf) { $entries[$path] = 'g:' + (Get-GitBlobId $file) } else { [void]$entries.Remove($path) }
             }
         }
     } catch { $problem = $_.Exception.Message }
     $base = New-Object System.Collections.Generic.List[string]
     $all = New-Object System.Collections.Generic.List[string]
     $neutral = @{}
+    $testSources = Get-TestSources $full $entries
     foreach ($path in @($entries.Keys | Sort-Object)) {
         $all.Add("$path`t$($entries[$path])")
-        if (Test-NeutralPath $path) { $neutral[$path] = $entries[$path] } else { $base.Add("$path`t$($entries[$path])") }
+        if (Test-NeutralPath $path) { $neutral[$path] = $entries[$path] }
+        elseif ($testSources.ContainsKey($path)) { $base.Add("$path`ttest-source") }
+        else { $base.Add("$path`t$($entries[$path])") }
     }
-    $manifest = [pscustomobject]@{ Root = $full; Entries = $entries; Neutral = $neutral; Problem = $problem; Count = $entries.Count
+    $manifest = [pscustomobject]@{ Root = $full; Entries = $entries; Neutral = $neutral; TestSources = $testSources; Problem = $problem; Count = $entries.Count
                                    Digest = $(if ($problem) { '' } else { Get-TextDigest ($base -join "`n") }); FullDigest = $(if ($problem) { '' } else { Get-TextDigest ($all -join "`n") }); Seconds = $clock.Elapsed.TotalSeconds }
     $script:TreeManifestMemo = $manifest
     return $manifest
@@ -544,6 +624,7 @@ function Get-GroupFingerprint([string]$Root, [string]$Name, [string]$Platform, [
     $parts['tree'] = $manifest.Digest
     $neutral = @(Get-GroupNeutralFiles $manifest $Seeds ([bool]$Policy.Infra) $BlockText)
     $parts['scripts'] = Get-PartsDigest @($neutral | ForEach-Object { "$_`t$($manifest.Neutral[$_])" })
+    $parts['test-sources'] = Get-PartsDigest @(Get-GroupTestSources $manifest $neutral $BlockText | ForEach-Object { "$_`t$($manifest.TestSources[$_])" })
     $parts['settings'] = Get-SettingsDigest
     $names = @('host', 'toolchain') + @($Policy.Env | Where-Object { $_ })
     if ($Policy.Evidence) { $names += 'evidence' }

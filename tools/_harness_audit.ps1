@@ -358,3 +358,13 @@ function Get-GroupScripts([string]$Root, $Step) {
     }
     return @($found | Select-Object -Unique)
 }
+
+function Get-AuditScriptPaths([string]$Root) {
+    $paths = New-Object System.Collections.Generic.List[string]
+    foreach ($pattern in 'tools\test_*.ps1', 'tools\updater_mutations.ps1', 'tests\*.ps1') {
+        $directory = Split-Path (Join-Path $Root $pattern) -Parent
+        if (-not (Test-Path -LiteralPath $directory -PathType Container)) { continue }
+        foreach ($file in Get-ChildItem -LiteralPath $directory -Filter (Split-Path $pattern -Leaf) -File) { $paths.Add($file.FullName) }
+    }
+    return $paths.ToArray()
+}

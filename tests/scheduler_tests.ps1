@@ -58,6 +58,9 @@ Check ($back.State -eq 'FAIL' -and $back.Checks -eq 12 -and @($back.Lines).Count
 Check ($null -eq (Read-WorkerRecord @('output only'))) 'no record when the worker ended without one'
 Check ($null -eq (Read-WorkerRecord @('@@sos-worker {broken'))) 'a damaged record is no record'
 Check ((@(Get-WorkerDisplayLines @('a', $line, 'b')) -join ',') -eq 'a,b') 'the record is not displayed'
+Check ((Get-WorkerRecordProblem @('output only', $null, '')) -eq 'no record line in the output') 'a missing record is named'
+Check ((Get-WorkerRecordProblem @($line, '@@sos-worker {cut')) -eq 'the last record line is not valid JSON') 'a record cut short is named, and the earlier one does not stand in for it'
+Check ((Get-WorkerRecordProblem @('out', $line, 'a line of stderr')) -eq '') 'a whole record is found between other output'
 
 Write-Output 'build contract with groups that did not finish'
 function Outcome([string]$Name, [string]$State) { [pscustomobject]@{ Name = $Name; Scope = 'build'; Passed = ($State -eq 'PASS'); State = $State } }
@@ -87,33 +90,60 @@ try {
     function Invoke-Runner([string[]]$Arguments, [hashtable]$Environment = @{}, [string]$Exe = $shell) {
         $info = New-Object System.Diagnostics.ProcessStartInfo($Exe)
         $info.Arguments = ConvertTo-ArgumentString (@('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'tools\test.ps1')) + $Arguments)
-        $info.UseShellExecute = $false
-        $info.CreateNoWindow = $true
-        $info.RedirectStandardOutput = $true
-        $info.RedirectStandardError = $true
         $info.EnvironmentVariables['SOS_VALIDATION_CHILD'] = '1'
         $info.EnvironmentVariables['SOS_TEST_HISTORY'] = $history
         $info.EnvironmentVariables['SOS_TEST_CACHE_MODE'] = 'off'
         foreach ($key in $Environment.Keys) { $info.EnvironmentVariables[$key] = $Environment[$key] }
-        $process = [Diagnostics.Process]::Start($info)
-        $out = $process.StandardOutput.ReadToEndAsync()
-        $err = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(240000)) { $process.Kill(); return @{ Code = -1; Text = 'timed out' } }
-        return @{ Code = $process.ExitCode; Text = ($out.Result + $err.Result) }
+        $run = Invoke-CapturedProcess $info 240
+        $run | Add-Member -NotePropertyName Text -NotePropertyValue ($run.Out + $run.Err)
+        $run | Add-Member -NotePropertyName Arguments -NotePropertyValue ($Arguments -join ' ')
+        return $run
+    }
+    # Everything that tells why a nested run did not end as expected.
+    function Get-RunEvidence($Run) {
+        $lines = @($Run.Text -split "`r?`n")
+        "  run: $($Run.Arguments)"
+        "  pid $($Run.Pid), exit code $($Run.Code), $($Run.Seconds) s, timed out: $($Run.TimedOut), streams closed: $($Run.Closed)"
+        if ($Run.Arguments -like '-GroupWorker*') {
+            $record = Read-WorkerRecord $lines
+            if ($record) { "  record: state '$($record.State)', status '$($record.Status)', checks $($record.Checks), reason '$($record.Reason)', residue '$($record.Residue)'" }
+            else { "  record: none, $(Get-WorkerRecordProblem $lines)" }
+        }
+        $left = @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Force | ForEach-Object Name)
+        "  temp folder $([IO.Path]::GetTempPath()): $($left.Count) entries: $(@($left | Select-Object -First 10) -join ', ')"
+        foreach ($stream in @(@{ Name = 'stdout'; Text = $Run.Out }, @{ Name = 'stderr'; Text = $Run.Err })) {
+            $shown = @($stream.Text -split "`r?`n" | Where-Object { $_ -and -not $_.StartsWith('@@sos-worker ') } | ForEach-Object { $_ -replace '^@@sos-partial ', '' })
+            $picked = @(@($shown | Where-Object { $_ -match '\[fail\]|^\s*FAIL|Exception|error' } | Select-Object -First 20) + @($shown | Select-Object -Last 15))
+            foreach ($line in $picked) { "  $($stream.Name): $(if ($line.Length -gt 300) { $line.Substring(0, 300) } else { $line })" }
+        }
+    }
+    function Test-Run($Run, [bool]$Ok, [string]$What) {
+        Check $Ok $What
+        if (-not $Ok) { Get-RunEvidence $Run }
     }
     $list = Invoke-Runner @('-List')
-    Check ($list.Code -eq 0 -and $list.Text -match '(?m)^install\s+host\s+wsl\s' -and $list.Text -match '(?m)^stream\s+host\s+net,alone\s') '-List shows the resource and alone lanes of the schedule'
+    Test-Run $list ($list.Code -eq 0 -and $list.Text -match '(?m)^install\s+host\s+wsl\s' -and $list.Text -match '(?m)^stream\s+host\s+net,alone\s') '-List shows the resource and alone lanes of the schedule'
     $worker = Invoke-Runner @('-GroupWorker', 'temp-dirs')
     $workerRecord = Read-WorkerRecord @($worker.Text -split "`r?`n")
-    Check ($worker.Code -eq 0 -and $workerRecord -and $workerRecord.State -eq 'PASS' -and $workerRecord.Status -eq 'passed' -and $workerRecord.Checks -gt 0) 'a group worker runs one group and ends with its record'
-    Check ((Invoke-Runner @('-GroupWorker', 'no-such-group')).Code -eq 2) 'a worker for an unknown group fails'
+    $before = $failures
+    Check (-not $worker.TimedOut) "a group worker ends within its limit, ran $($worker.Seconds) s"
+    Check ($worker.Code -eq 0) "a group worker exits with 0, received $($worker.Code)"
+    Check ($null -ne $workerRecord) "a group worker ends with its record: $(Get-WorkerRecordProblem @($worker.Text -split "`r?`n"))"
+    Check ($workerRecord -and $workerRecord.State -eq 'PASS') "the record of the worker has the state PASS, received '$(if ($workerRecord) { "$($workerRecord.State): $($workerRecord.Reason)" })'"
+    Check ($workerRecord -and $workerRecord.Status -eq 'passed') "the record of the worker has the status passed, received '$(if ($workerRecord) { $workerRecord.Status })'"
+    Check ($workerRecord -and $workerRecord.Checks -gt 0) "the record of the worker counts its checks, received '$(if ($workerRecord) { $workerRecord.Checks })'"
+    if ($failures -ne $before) { Get-RunEvidence $worker }
+    $unknown = Invoke-Runner @('-GroupWorker', 'no-such-group')
+    Test-Run $unknown ($unknown.Code -eq 2) 'a worker for an unknown group fails'
+    $evidence = @(Get-RunEvidence $unknown) -join "`n"
+    Check ($evidence -match "pid $($unknown.Pid), exit code 2, " -and $evidence -match 'record: none, no record line in the output' -and $evidence -match 'No group named no-such-group') "a nested run that failed is shown with its process, exit code, record and output, received '$evidence'"
     $parallel = Invoke-Runner @('-Filter', 'temp-dirs,build-run-rebuild,git-whitespace', '-TestJobs', '3')
-    Check ($parallel.Code -eq 0 -and $parallel.Text -match 'Running up to 3 groups' -and $parallel.Text -match 'temp-dirs\s+PASS' -and $parallel.Text -match 'build-run-rebuild\s+PASS' -and $parallel.Text -match 'Failed: 0') 'three groups run beside each other and pass'
+    Test-Run $parallel ($parallel.Code -eq 0 -and $parallel.Text -match 'Running up to 3 groups' -and $parallel.Text -match 'temp-dirs\s+PASS' -and $parallel.Text -match 'build-run-rebuild\s+PASS' -and $parallel.Text -match 'Failed: 0') 'three groups run beside each other and pass'
     Check ((Test-Path -LiteralPath $history) -and (Get-Content -Raw -LiteralPath $history) -match 'windows\|groups\|temp-dirs') 'the duration of a passing group is recorded in the history'
     $sequential = Invoke-Runner @('-Filter', 'temp-dirs,git-whitespace', '-Sequential')
-    Check ($sequential.Code -eq 0 -and $sequential.Text -notmatch 'Running up to' -and $sequential.Text -match 'Failed: 0') '-Sequential runs in this process'
+    Test-Run $sequential ($sequential.Code -eq 0 -and $sequential.Text -notmatch 'Running up to' -and $sequential.Text -match 'Failed: 0') '-Sequential runs in this process'
     $single = Invoke-Runner @('-Filter', 'temp-dirs', '-TestJobs', '4')
-    Check ($single.Code -eq 0 -and $single.Text -notmatch 'Running up to') 'one selected group needs no workers'
+    Test-Run $single ($single.Code -eq 0 -and $single.Text -notmatch 'Running up to') 'one selected group needs no workers'
     Check ((Invoke-Runner @('-Sequential', '-TestJobs', '2', '-Filter', 'temp-dirs')).Code -ne 0) '-Sequential and -TestJobs do not combine'
     Check ((Invoke-Runner @('-TestJobs', '9', '-Filter', 'temp-dirs')).Code -ne 0) '-TestJobs above 4 is refused'
 
@@ -121,37 +151,37 @@ try {
     $cacheEnvironment = { param([string]$Name) @{ SOS_TEST_CACHE = (Join-Path $temp "cache-$Name"); SOS_TEST_CACHE_MODE = 'use'; SOS_TEST_SESSION = [guid]::NewGuid().ToString('N').Substring(0, 12) } }
     $env1 = & $cacheEnvironment 'main'
     $coldRun = Invoke-Runner @('-Filter', 'progress-reporter') $env1
-    Check ($coldRun.Code -eq 0 -and $coldRun.Text -match 'Result cache \(use\): 0 of 1' -and $coldRun.Text -match 'Groups: 1 run now, 0 CACHED PASS' -and $coldRun.Text -notmatch 'CACHED PASS:') 'the first run runs the group and stores its result'
+    Test-Run $coldRun ($coldRun.Code -eq 0 -and $coldRun.Text -match 'Result cache \(use\): 0 of 1' -and $coldRun.Text -match 'Groups: 1 run now, 0 CACHED PASS' -and $coldRun.Text -notmatch 'CACHED PASS:') 'the first run runs the group and stores its result'
     $env2 = & $cacheEnvironment 'main'
     $warmRun = Invoke-Runner @('-Filter', 'progress-reporter') $env2
-    Check ($warmRun.Code -eq 0 -and $warmRun.Text -match 'CACHED PASS: evidence of' -and $warmRun.Text -match 'Groups: 0 run now, 1 CACHED PASS' -and $warmRun.Text -match 'progress-reporter\s+CACHED') 'the second run shows a CACHED PASS, with its origin, and runs nothing'
+    Test-Run $warmRun ($warmRun.Code -eq 0 -and $warmRun.Text -match 'CACHED PASS: evidence of' -and $warmRun.Text -match 'Groups: 0 run now, 1 CACHED PASS' -and $warmRun.Text -match 'progress-reporter\s+CACHED') 'the second run shows a CACHED PASS, with its origin, and runs nothing'
     Check ($warmRun.Text -notmatch 'progress reporter tests passed: \d+ checks\s*\r?\n\s*PASS') 'a cached group is not reported as a PASS'
     $env3 = & $cacheEnvironment 'main'
     $freshRun = Invoke-Runner @('-Filter', 'progress-reporter', '-Fresh') $env3
-    Check ($freshRun.Code -eq 0 -and $freshRun.Text -match 'Groups: 1 run now, 0 CACHED PASS' -and $freshRun.Text -match 'runs \(-Fresh runs every selected check\)') '-Fresh runs the group again and says why'
+    Test-Run $freshRun ($freshRun.Code -eq 0 -and $freshRun.Text -match 'Groups: 1 run now, 0 CACHED PASS' -and $freshRun.Text -match 'runs \(-Fresh runs every selected check\)') '-Fresh runs the group again and says why'
     $offRun = Invoke-Runner @('-Filter', 'progress-reporter') (& { $off = & $cacheEnvironment 'main'; $off['SOS_TEST_CACHE_MODE'] = 'off'; $off })
-    Check ($offRun.Code -eq 0 -and $offRun.Text -notmatch 'CACHED PASS:' -and $offRun.Text -notmatch 'Result cache' -and $offRun.Text -match 'Groups: 1 run now') 'with the cache off every group runs'
+    Test-Run $offRun ($offRun.Code -eq 0 -and $offRun.Text -notmatch 'CACHED PASS:' -and $offRun.Text -notmatch 'Result cache' -and $offRun.Text -match 'Groups: 1 run now') 'with the cache off every group runs'
     foreach ($entry in @(Get-ChildItem -LiteralPath (Join-Path $temp 'cache-main\groups') -Recurse -File)) { [IO.File]::WriteAllText($entry.FullName, 'damaged') }
     $damagedRun = Invoke-Runner @('-Filter', 'progress-reporter') (& $cacheEnvironment 'main')
-    Check ($damagedRun.Code -eq 0 -and $damagedRun.Text -match 'Groups: 1 run now, 0 CACHED PASS') 'a damaged cache is a miss: the group runs and the run passes'
+    Test-Run $damagedRun ($damagedRun.Code -eq 0 -and $damagedRun.Text -match 'Groups: 1 run now, 0 CACHED PASS') 'a damaged cache is a miss: the group runs and the run passes'
     $repairedRun = Invoke-Runner @('-Filter', 'progress-reporter') (& $cacheEnvironment 'main')
-    Check ($repairedRun.Code -eq 0 -and $repairedRun.Text -match 'Groups: 0 run now, 1 CACHED PASS') 'the damaged entry was replaced by a good one'
+    Test-Run $repairedRun ($repairedRun.Code -eq 0 -and $repairedRun.Text -match 'Groups: 0 run now, 1 CACHED PASS') 'the damaged entry was replaced by a good one'
     $resumeEnvironment = & $cacheEnvironment 'resume'
     $null = Invoke-Runner @('-Filter', 'progress-reporter') $resumeEnvironment
     $resumed = Invoke-Runner @('-Filter', 'progress-reporter,feature-coverage', '-TestJobs', '2') (& $cacheEnvironment 'resume')
-    Check ($resumed.Code -eq 0 -and $resumed.Text -match 'Groups: 1 run now, 1 CACHED PASS' -and $resumed.Text -match 'progress-reporter\s+CACHED' -and $resumed.Text -match 'feature-coverage\s+PASS') 'a run that stopped early resumes: finished groups are reused, the rest runs (two workers)'
+    Test-Run $resumed ($resumed.Code -eq 0 -and $resumed.Text -match 'Groups: 1 run now, 1 CACHED PASS' -and $resumed.Text -match 'progress-reporter\s+CACHED' -and $resumed.Text -match 'feature-coverage\s+PASS') 'a run that stopped early resumes: finished groups are reused, the rest runs (two workers)'
     $allCached = Invoke-Runner @('-Filter', 'progress-reporter,feature-coverage', '-TestJobs', '2') (& $cacheEnvironment 'resume')
-    Check ($allCached.Code -eq 0 -and $allCached.Text -match 'Groups: 0 run now, 2 CACHED PASS' -and $allCached.Text -notmatch 'Running up to') 'with every group reused no worker starts'
+    Test-Run $allCached ($allCached.Code -eq 0 -and $allCached.Text -match 'Groups: 0 run now, 2 CACHED PASS' -and $allCached.Text -notmatch 'Running up to') 'with every group reused no worker starts'
     $sameSession = & $cacheEnvironment 'session'
     $null = Invoke-Runner @('-Filter', 'progress-reporter') $sameSession
     $again = Invoke-Runner @('-Filter', 'progress-reporter') $sameSession
-    Check ($again.Code -eq 0 -and $again.Text -match 'PASS: already run in this validation run' -and $again.Text -match '0 CACHED PASS \(earlier evidence\), 1 reused from this validation run') 'a group another step of this validation run already ran is a PASS, not a CACHED PASS'
+    Test-Run $again ($again.Code -eq 0 -and $again.Text -match 'PASS: already run in this validation run' -and $again.Text -match '0 CACHED PASS \(earlier evidence\), 1 reused from this validation run') 'a group another step of this validation run already ran is a PASS, not a CACHED PASS'
     $legacyShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if (Test-Path -LiteralPath $legacyShell) {
         $legacyEnvironment = & $cacheEnvironment 'legacy'
         $null = Invoke-Runner @('-Filter', 'progress-reporter') $legacyEnvironment $legacyShell
         $legacyWarm = Invoke-Runner @('-Filter', 'progress-reporter') (& $cacheEnvironment 'legacy') $legacyShell
-        Check ($legacyWarm.Code -eq 0 -and $legacyWarm.Text -match 'CACHED PASS: evidence of' -and $legacyWarm.Text -match 'Groups: 0 run now, 1 CACHED PASS') 'the cache works in Windows PowerShell 5.1'
+        Test-Run $legacyWarm ($legacyWarm.Code -eq 0 -and $legacyWarm.Text -match 'CACHED PASS: evidence of' -and $legacyWarm.Text -match 'Groups: 0 run now, 1 CACHED PASS') 'the cache works in Windows PowerShell 5.1'
     }
 } finally {
     Remove-SosTestDirectory $temp -AllowSubdirectories

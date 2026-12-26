@@ -143,6 +143,20 @@ $m = @{ File = $unknownPath; Old = $unknownText; New = 'x' }
     $paths = @(Get-GroupScripts $temp ([pscustomobject]@{ Name = 'g'; Block = { Invoke-Helper 'test_x.ps1' 'host' } }))
     Check ($paths.Count -eq 1 -and (Split-Path $paths[0] -Leaf) -eq 'test_x.ps1') 'the script of a group is found from its block'
     Check ((Resolve-RelativePath 'a/b/../c/./d.h') -eq 'a/c/d.h') 'relative include paths are normalised'
+
+    $synthetic = @'
+$x = Join-Path $fixture 'src/only_in_fixture.cpp'
+Set-TreeFile 'tests/only_in_fixture.cpp' 'int a;'
+'@
+    Check ((Invoke-Audit $synthetic).Count -eq 0) 'files of a tree the script builds are accepted'
+    $mixed = Invoke-Audit ($synthetic + "`n`$y = Join-Path `$repo 'tests\gone_tests.cpp'`nforeach (`$f in 'src/gone_a.c', 'src/gone_b.c') { }")
+    Check ($mixed.Count -eq 3 -and @($mixed | Where-Object { $_.Kind -eq 'missing file' -and $_.Text -match 'gone_' }).Count -eq 3) 'missing repository files beside synthetic ones are still reported, joined or listed'
+
+    [IO.File]::WriteAllText((Join-Path $temp 'tests\bad_tests.ps1'), "`$x = Join-Path `$root 'tests\gone_tests.cpp'`n")
+    $named = @(Get-GroupScripts $temp ([pscustomobject]@{ Name = 'g'; Block = { Invoke-Helper '..\tests\bad_tests.ps1' 'host' } }))
+    $byRunner = @(Invoke-HarnessAudit $temp $named $set)
+    $bySuite = @(Invoke-HarnessAudit $temp @(Get-AuditScriptPaths $temp) $set | Where-Object { $_.Script -eq 'bad_tests.ps1' })
+    Check ($byRunner.Count -eq 1 -and $bySuite.Count -eq 1 -and $byRunner[0].Text -eq $bySuite[0].Text) "a script under tests gets the same finding from the runner audit and from the suite audit ($($byRunner.Count) and $($bySuite.Count))"
 } finally {
     Remove-SosTestDirectory $temp -AllowSubdirectories
 }
@@ -543,7 +557,15 @@ foreach ($folder in 'tools', 'tests') {
     }
 }
 
-$real = @(Invoke-HarnessAudit $root @(Get-ChildItem (Join-Path $root 'tools') -Filter 'test_*.ps1' | ForEach-Object FullName))
+$runner = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'tools\test.ps1'), [ref]$null, [ref]$null)
+$blocks = @($runner.FindAll({ param($n) $n -is [System.Management.Automation.Language.HashtableAst] }, $true) | ForEach-Object {
+        if (@($_.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq 'Name' }).Count) { @($_.KeyValuePairs | Where-Object { $_.Item1.Extent.Text -eq 'Block' }) | ForEach-Object { $_.Item2.Extent.Text } }
+    })
+$groupScripts = @($blocks | ForEach-Object { Get-GroupScripts $root ([pscustomobject]@{ Block = $_ }) } | Select-Object -Unique)
+$audited = @(Get-AuditScriptPaths $root)
+$outside = @($groupScripts | Where-Object { $audited -notcontains $_ } | ForEach-Object { Split-Path $_ -Leaf })
+Check ($blocks.Count -gt 100 -and $groupScripts.Count -gt 50 -and $outside.Count -eq 0) "every script a group of the runner audits is audited here ($($outside -join ', '))"
+$real = @(Invoke-HarnessAudit $root $audited)
 Check ($real.Count -eq 0) "the test scripts of this repository have no stale anchor, missing file or unresolved include ($($real.Count) found)"
 $real | Select-Object -First 10 | ForEach-Object { Write-Output (Format-AuditFinding $_) }
 

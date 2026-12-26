@@ -68,6 +68,13 @@ function Read-WorkerRecord([string[]]$Lines) {
     return $null
 }
 
+# Why a worker's output holds no usable record; '' when it does.
+function Get-WorkerRecordProblem([string[]]$Lines) {
+    if (-not @($Lines | Where-Object { $_ -and $_.StartsWith($script:WorkerRecordPrefix) }).Count) { return 'no record line in the output' }
+    if (-not (Read-WorkerRecord $Lines)) { return 'the last record line is not valid JSON' }
+    return ''
+}
+
 # The lines of a worker's output the run shows: everything but the record and the partial lines.
 function Get-WorkerDisplayLines([string[]]$Lines) {
     return @($Lines | Where-Object { $null -ne $_ -and -not $_.StartsWith($script:WorkerRecordPrefix) -and -not $_.StartsWith($script:PartialLinePrefix) })

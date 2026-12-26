@@ -479,7 +479,9 @@ A group that passed is remembered under `build\test-cache` with a fingerprint of
 scripts, the toolchain and the machine and game data it reads. The next run reports it as `CACHED PASS` with the run it comes from, and
 runs it again as soon as anything it depends on changed; failed, interrupted, skipped or device-bound groups are never reused, so an
 interrupted run resumes where it stopped. Groups that measure real time are reused only inside the run that ran them, and a group whose
-inputs are fully known (the files its compiled test reads) stays cached when only unrelated files changed. The Linux suites run by
+inputs are fully known (the files its compiled test reads) stays cached when only unrelated files changed. A change inside a test program
+(`tests\*.c`, `tests\*.cpp`) runs again only the groups that can read it; adding or removing one still runs every group, and committing a file
+without changing it invalidates nothing. The Linux suites run by
 `-Linux` keep their own results the same way, under the same rules, and the report counts them as `CACHED`. `-Fresh` ignores earlier
 results on both platforms and runs every selected check again (compiled test programs whose inputs are unchanged are still reused),
 and `SOS_TEST_CACHE_MODE=off` turns the cache off.

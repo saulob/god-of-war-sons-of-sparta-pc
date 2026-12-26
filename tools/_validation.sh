@@ -276,7 +276,7 @@ validation_report() {
             printf '  [%s] %s: %s\n' "$status" "$name" "$detail"
         done
     fi
-    printf '\nSummary:  %s\nFull log: %s\n' "$validation_dir/summary.txt" "$validation_dir/validation.log"
+    printf '\nSummary:  %s\nLog: %s\n' "$validation_dir/summary.txt" "$validation_dir/validation.log"
 }
 
 validation_json_text() {

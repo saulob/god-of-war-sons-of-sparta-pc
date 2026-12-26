@@ -85,6 +85,7 @@ try {
     $run = $script:Validation.Directory
     $summary = Read-Text (Join-Path $logs 'latest\summary.txt')
     Check ($code -eq 0 -and $summary.StartsWith('SONS OF SPARTA PC VALIDATION PASSED')) 'success exits 0 and says PASSED'
+    Check (@($text.TrimEnd() -split "`r?`n")[-1] -ceq "Log: $(Join-Path $run 'validation.log')") 'the last line of a run is the full path of its log'
     Check ($run.StartsWith($logs) -and (Split-Path $run -Leaf) -eq 'run_001') 'the run has its own numbered folder'
     Check ((Read-Text (Join-Path $run 'validation.log')).Contains('[one] hello from one')) 'standard output is logged with its step'
     Check ((Read-Text (Join-Path $run 'suites\two.log')).Contains('only on stderr')) 'standard error is logged'
@@ -128,6 +129,7 @@ foreach ($i in 1..1500) { "making all in crypto/openssl $i"; "> Task :app:merge$
     $after = Invoke-Synthetic 'after' "'still runs'"
     $code = Complete-Validation
     $text = Stop-Capture
+    Check (@($text.TrimEnd() -split "`r?`n")[-1] -ceq "Log: $(Join-Path $script:Validation.Directory 'validation.log')") 'a failed run ends with the full path of its log too'
     $summary = Read-Text (Join-Path $logs 'latest\summary.txt')
     $everything = -join @(Get-ChildItem -LiteralPath $script:Validation.Directory -Recurse -File | ForEach-Object { Read-Text $_.FullName })
     Check ($code -eq 1 -and $summary.StartsWith('SONS OF SPARTA PC VALIDATION FAILED')) 'failures exit 1'
@@ -364,7 +366,7 @@ function Invoke-AndroidDeviceDeploy($options) {
     # tools\test.ps1 inside a validation run, on a copy whose groups are synthetic: one log and one result line per group.
     $runnerTools = Join-Path $work 'runnerroot\tools'
     New-Item -ItemType Directory -Path $runnerTools | Out-Null
-    foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1') {
+    foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1') {
         Copy-Item -LiteralPath (Join-Path $tools $name) -Destination (Join-Path $runnerTools $name)
     }
     $legacy = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -463,7 +465,7 @@ function Invoke-AndroidDeviceDeploy($options) {
         $sync = Join-Path $work "$id\sync"
         $temp = Join-Path $work "$id\temp"
         foreach ($folder in "$root\tools", $sync, $temp) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
-        foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1') {
+        foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1') {
             Copy-Item -LiteralPath (Join-Path $tools $name) -Destination (Join-Path $root "tools\$name")
         }
         $wait = "function Wait-Marker([string]`$Name) { `$clock = [Diagnostics.Stopwatch]::StartNew(); while (-not (Test-Path -LiteralPath (Join-Path '$sync' `$Name))) { if (`$clock.Elapsed.TotalSeconds -gt 60) { 'FAIL: marker ' + `$Name + ' never appeared'; exit 3 }; Start-Sleep -Milliseconds 20 } }; function Set-Marker([string]`$Name) { Set-Content -LiteralPath (Join-Path '$sync' `$Name) -Value 'x' }; "
@@ -500,7 +502,7 @@ function Invoke-AndroidDeviceDeploy($options) {
         $results = @{}
         foreach ($result in @($script:Validation.Results | Where-Object { $_.Parent -eq 'Tests' })) { $results[$result.Name] = $result }
         $pids = @{}
-        foreach ($file in Get-ChildItem -LiteralPath $sync -Filter 'pid-*' -File) { $pids[$file.Name.Substring(4)] = [int](Get-Content -LiteralPath $file.FullName -Raw).Trim() }
+        foreach ($file in Get-ChildItem -LiteralPath $sync -Filter 'pid-*' -File) { $pids[$file.Name.Substring(4)] = (Get-Content -LiteralPath $file.FullName -Raw).Trim() }
         return [pscustomobject]@{
             Results = $results; Code = $code; Temp = $temp; Sync = $sync
             Seen = (@($results.Keys | Sort-Object | ForEach-Object { "$_=$($results[$_].Status)" }) -join ', ')
@@ -517,9 +519,18 @@ function Invoke-AndroidDeviceDeploy($options) {
         $line = [regex]::Match($Run.Summary, '(?m)^Passed: .*$').Value.Trim()
         foreach ($key in $Totals.Keys) { Check ($line -match "\b${key}: $($Totals[$key])( |$)") "${Name}: expected '${key}: $($Totals[$key])' in the totals, received '$line'" }
     }
-    function Test-ProcessGone([hashtable]$Pids) { return @($Pids.Values | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -eq 0 }
+    # Each way a stopped run can leave something behind is its own check.
+    function Test-NothingLeft([string]$Name, $Run, [int]$Processes) {
+        Check ($Run.Pids.Count -eq $Processes) "${Name}: $Processes program(s) recorded their process, received [$($Run.Pids.Keys -join ', ')]"
+        $inside = @($Run.Left | ForEach-Object { Get-ChildItem -LiteralPath (Join-Path $Run.Temp $_) -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object FullName })
+        Check ($Run.Left.Count -eq 0) "${Name}: no temporary folder is left, received [$($Run.Left -join ', ')] holding [$($inside -join ', ')]"
+        $alive = @(Get-SurvivingProcesses @($Run.Pids.Values))
+        Check ($alive.Count -eq 0) "${Name}: every recorded process ended, still running [$($alive -join ', ')]"
+    }
+    # The synthetic programs record who they are: a PID alone may name another process by the time it is looked up.
+    $who = '"$PID|$((Get-Process -Id $PID).StartTime.ToFileTimeUtc())"'
 
-    $hang = "`$PID | Set-Content -LiteralPath (Join-Path '{SYNC}' 'pid-hang'); Set-Marker 'hang-started'; Start-Sleep 90"
+    $hang = "$who | Set-Content -LiteralPath (Join-Path '{SYNC}' 'pid-hang'); Set-Marker 'hang-started'; Start-Sleep 90"
     $failAfterHang = "Wait-Marker 'hang-started'; 'FAIL: real failure'; exit 1"
 
     # A started worker and queued groups: the failure is the only FAIL, the running group is INTERRUPTED through its own cleanup, the queue is BLOCKED.
@@ -532,7 +543,7 @@ function Invoke-AndroidDeviceDeploy($options) {
         Check ($two.Results['p-hang'].Seconds -ge 1) "two workers, round ${round}: the interrupted group keeps its time, received $($two.Results['p-hang'].Seconds) s"
         $hangLog = & $two.Log 'p-hang'
         Check ($hangLog.Contains('stopped through its own cleanup')) "two workers, round ${round}: the stop was cooperative, received '$hangLog'"
-        Check ($two.Left.Count -eq 0 -and $two.Pids.ContainsKey('hang') -and (Test-ProcessGone $two.Pids)) "two workers, round ${round}: no folder and no process is left after the stop ($($two.Left -join ', '))"
+        Test-NothingLeft "two workers, round ${round}" $two 1
     }
 
     # A group that finishes with its own result while the run is stopping keeps that result.
@@ -555,8 +566,8 @@ function Invoke-AndroidDeviceDeploy($options) {
     # Two workers running when the third group fails, one worker queued behind them.
     $three = Invoke-ParallelRun ([ordered]@{
             'q-fail' = @{ Kind = 'native'; Code = "Wait-Marker 'hang-a-started'; Wait-Marker 'hang-b-started'; 'FAIL: real failure'; exit 1" }
-            'q-hang-a' = @{ Kind = 'native'; Code = "`$PID | Set-Content -LiteralPath (Join-Path '{SYNC}' 'pid-a'); Set-Marker 'hang-a-started'; Start-Sleep 90" }
-            'q-hang-b' = @{ Kind = 'native'; Code = "`$PID | Set-Content -LiteralPath (Join-Path '{SYNC}' 'pid-b'); Set-Marker 'hang-b-started'; Start-Sleep 90" }
+            'q-hang-a' = @{ Kind = 'native'; Code = "$who | Set-Content -LiteralPath (Join-Path '{SYNC}' 'pid-a'); Set-Marker 'hang-a-started'; Start-Sleep 90" }
+            'q-hang-b' = @{ Kind = 'native'; Code = "$who | Set-Content -LiteralPath (Join-Path '{SYNC}' 'pid-b'); Set-Marker 'hang-b-started'; Start-Sleep 90" }
             'q-queue-1' = @{ Kind = 'native'; Code = "Set-Marker 'ran-q-queue-1'" }; 'q-queue-2' = @{ Kind = 'native'; Code = "Set-Marker 'ran-q-queue-2'" }
         }) @('-FailFast', '-TestJobs', '3')
     Test-ParallelRun 'three workers' $three 'q-fail=failed, q-hang-a=interrupted, q-hang-b=interrupted, q-queue-1=blocked, q-queue-2=blocked' @{ Passed = 0; Failed = 1; Interrupted = 2; Blocked = 2 }
@@ -566,7 +577,10 @@ function Invoke-AndroidDeviceDeploy($options) {
     $failedStages = $failedStages.Split(@('NOT EXECUTED'), [StringSplitOptions]::None)[0]
     Check ($failedStages.Contains('q-fail') -and -not $failedStages.Contains('q-hang') -and -not $failedStages.Contains('q-queue')) 'three workers: only the real failure is listed as a failed stage'
     Check ($three.Summary.Contains('[interrupted] q-hang-a') -and $three.Summary.Contains('[blocked] q-queue-1')) 'three workers: interrupted and blocked groups are listed as not executed'
-    Check ((& $three.Log 'q-hang-a').Contains('INTERRUPTED: stopped after') -and $three.Left.Count -eq 0 -and (Test-ProcessGone $three.Pids) -and $three.Pids.Count -eq 2) 'an interrupted group has its own log saying how long it ran; nothing is left behind'
+    $interruptedLog = & $three.Log 'q-hang-a'
+    Check ($interruptedLog.Contains('INTERRUPTED: stopped after')) "three workers: the interrupted group's own log says how long it ran, received '$interruptedLog'"
+    Check (-not $interruptedLog.Contains('is not recognized')) "three workers: the synthetic runner has every helper test.ps1 loads, received '$interruptedLog'"
+    Test-NothingLeft 'three workers' $three 2
 
     # The first group fails before the second is started: both need the Linux distribution, so the second never starts.
     $blocked = Invoke-ParallelRun ([ordered]@{
@@ -579,11 +593,11 @@ function Invoke-AndroidDeviceDeploy($options) {
     # A worker that does not look at the stop (an in-process block): ended by force after the grace, its folder emptied by this run.
     $forced = Invoke-ParallelRun ([ordered]@{
             'f-fail' = @{ Kind = 'native'; Code = "Wait-Marker 'hang-started'; 'FAIL: real failure'; exit 1" }
-            'f-hang' = @{ Kind = 'block'; Code = "[IO.File]::WriteAllText((Join-Path `$env:TEMP 'scratch.txt'), 'x'); [IO.File]::WriteAllText((Join-Path '{SYNC}' 'pid-hang'), `"`$PID`"); Set-Marker 'hang-started'; Start-Sleep 90; Result 'PASS'" }
+            'f-hang' = @{ Kind = 'block'; Code = "[IO.File]::WriteAllText((Join-Path `$env:TEMP 'scratch.txt'), 'x'); $who | Set-Content -LiteralPath (Join-Path '{SYNC}' 'pid-hang'); Set-Marker 'hang-started'; Start-Sleep 90; Result 'PASS'" }
         }) @('-FailFast', '-TestJobs', '2') 1
     Check ($forced.Results['f-fail'].Status -eq 'failed' -and $forced.Results['f-hang'].Status -eq 'interrupted') "a worker that ignores the stop is INTERRUPTED ($($forced.Seen))"
     Check ((& $forced.Log 'f-hang').Contains('ended by force after 1 s of grace')) 'the report says the worker was ended by force after the grace'
-    Check ($forced.Left.Count -eq 0 -and (Test-ProcessGone $forced.Pids)) "the folder of a worker ended by force is emptied and its process is gone ($($forced.Left -join ', '))"
+    Test-NothingLeft 'worker ended by force' $forced 1
 
     # A safety stop (a group left residue): the running group stops through its own cleanup, nothing is deleted by the run, the exit code is the safety code.
     $safety = Invoke-ParallelRun ([ordered]@{
@@ -594,12 +608,14 @@ function Invoke-AndroidDeviceDeploy($options) {
     $leftFolders = @($safety.Left | Where-Object { $_ -like 'sos_group_test_*' })
     Test-ParallelRun 'residue stop' $safety 's-hang=interrupted, s-leak=failed, s-next=blocked' @{ Passed = 0; Failed = 1; Interrupted = 1; Blocked = 1 }
     Check ($safety.Code -ne 0 -and $safety.Summary -match 'residue') 'the residue stop fails the run and names the residue'
-    Check ($leftFolders.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $safety.Temp "$($leftFolders[0])\leak.txt")) -and (Test-ProcessGone $safety.Pids)) "after a residue stop only the folder of the group that left residue remains, untouched ($($safety.Left -join ', '))"
+    Check ($leftFolders.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $safety.Temp "$($leftFolders[0])\leak.txt"))) "after a residue stop only the folder of the group that left residue remains, untouched ($($safety.Left -join ', '))"
+    $alive = @(Get-SurvivingProcesses @($safety.Pids.Values))
+    Check ($safety.Pids.Count -eq 1 -and $alive.Count -eq 0) "a residue stop ends the running program too, recorded $($safety.Pids.Count), still running [$($alive -join ', ')]"
 
     # A group whose checks reported no failure but whose temporary files could not be removed: FAIL with the path, never a failed check.
     $cleanTools = Join-Path $work 'cleanroot\tools'
     New-Item -ItemType Directory -Path $cleanTools | Out-Null
-    foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1') {
+    foreach ($name in '_common.ps1', '_evidence.ps1', '_progress.ps1', '_test_runner.ps1', '_validation.ps1', '_test_scheduler.ps1', '_test_history.ps1', '_test_cache.ps1', '_harness_audit.ps1', '_test_scope.ps1') {
         Copy-Item -LiteralPath (Join-Path $tools $name) -Destination (Join-Path $cleanTools $name)
     }
     $cleanCode = [ordered]@{
