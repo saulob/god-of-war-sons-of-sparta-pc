@@ -55,6 +55,9 @@ bool Watch(const LauncherSettings& settings, const std::filesystem::path& user, 
 int main(int argc, char** argv) {
     if (argc < 3) return 2;
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+#ifdef _WIN32
+    std::puts("@up");  // machines.mjs: no shell says it on Windows
+#endif
     LauncherSettings settings(std::filesystem::path(argv[1]) / "sons_of_sparta.ini");
     for (int i = 2; i < argc; ++i) {
         const std::string step = argv[i];

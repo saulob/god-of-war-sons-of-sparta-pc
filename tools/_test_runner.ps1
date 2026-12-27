@@ -72,7 +72,7 @@ function Start-Wsl([string[]]$Arguments) {
 
 function Complete-Wsl($Child, [int]$Seconds) {
     try {
-        if (-not $Child.Wait($Seconds * 1000, $script:DrainMilliseconds)) { $null = $Child.Stop($script:DrainMilliseconds); return @{ Code = -1; Lines = @() } }
+        if (-not $Child.Wait($Seconds * 1000, $SosDrainMilliseconds)) { $null = $Child.Stop($SosDrainMilliseconds); return @{ Code = -1; Lines = @() } }
         return @{ Code = $Child.ExitCode; Lines = @($Child.Output -split '\r?\n' | Where-Object { $_.Trim() }) }
     } finally { $Child.Dispose() }
 }
@@ -98,7 +98,7 @@ function Stop-WslOwned([string]$Owner) {
 function Stop-NativeTree($Process) {
     try { if (-not $Process.HasExited) { & taskkill.exe /PID $Process.Id /T /F *> $null } } catch { $null = $_ }
     try { if (-not $Process.HasExited) { $Process.Kill() } } catch { $null = $_ }
-    if ($Process.PSObject.Properties['SosChild']) { $null = $Process.SosChild.Stop($script:DrainMilliseconds) }
+    if ($Process.PSObject.Properties['SosChild']) { $null = $Process.SosChild.Stop($SosDrainMilliseconds) }
     if ($Process.PSObject.Properties['SosOwner']) { Stop-WslOwned $Process.SosOwner }
 }
 
@@ -126,12 +126,12 @@ function Get-SurvivingProcesses([string[]]$Identities, [int]$Seconds = 5) {
 function Invoke-CapturedProcess($Info, [int]$Seconds) {
     $child = Start-ChildProcess $Info
     try {
-        $timedOut = -not $child.Wait($Seconds * 1000, $script:DrainMilliseconds)
+        $timedOut = -not $child.Wait($Seconds * 1000, $SosDrainMilliseconds)
         if ($timedOut) { Stop-NativeTree $child.Process }
         $result = [pscustomobject]@{
             Pid = $child.Process.Id; Code = $(if ($timedOut) { -1 } else { $child.ExitCode }); Seconds = [Math]::Round($child.Seconds, 1); TimedOut = $timedOut
             Closed = ($child.OutputEnded -and -not $child.Held.Count); Out = $child.Output; Err = $child.Error
         }
-    } finally { $null = $child.Stop($script:DrainMilliseconds); $child.Dispose() }
+    } finally { $null = $child.Stop($SosDrainMilliseconds); $child.Dispose() }
     return $result
 }

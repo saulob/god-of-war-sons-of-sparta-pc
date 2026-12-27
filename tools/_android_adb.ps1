@@ -31,6 +31,9 @@ function Invoke-Adb([string[]]$Arguments) {
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    # A call may start the adb server, which outlives the run and keeps adb.log in its temp folder: never a test's folder.
+    $userTemp = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp'
+    if (Test-Path -LiteralPath $userTemp -PathType Container) { $info.EnvironmentVariables['TEMP'] = $userTemp; $info.EnvironmentVariables['TMP'] = $userTemp }
     $process = [System.Diagnostics.Process]::Start($info)
     $stdout = New-Object System.IO.MemoryStream
     $copy = $process.StandardOutput.BaseStream.CopyToAsync($stdout)

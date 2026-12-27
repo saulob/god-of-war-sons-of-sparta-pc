@@ -335,8 +335,12 @@ static void test_costs(void) {
     sos_cost_watch();
     sos_cost_snapshot(&before);
     const int64_t start = sos_cost_begin();
+    /* CPU time advances in clock ticks, which a loaded PC may not charge to a loop of fixed length. */
     volatile unsigned spin = 0;
-    for (unsigned i = 0; i < 60000000u; ++i) spin += i;
+    do {
+        for (unsigned i = 0; i < 60000000u; ++i) spin += i;
+        sos_cost_snapshot(&after);
+    } while (after.main_cpu_ns <= before.main_cpu_ns && after.wall_ns - before.wall_ns < 10000000000);
     sos_cost_end(SOS_COST_FILE_READ, start, 24);
     pthread_t thread;
     const int started = !pthread_create(&thread, NULL, read_on_other_thread, NULL);

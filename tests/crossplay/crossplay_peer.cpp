@@ -285,7 +285,11 @@ int main(int argc, char** argv) {
         std::printf("usage: crossplay_peer FOLDER BUILD SECONDS\n");
         return 2;
     }
-    std::setvbuf(stdout, nullptr, _IOLBF, 1 << 16);
+    // _IOLBF is full buffering on Windows: a program that hangs would show none of its lines.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+#ifdef _WIN32
+    std::puts("@up");  // machines.mjs: no shell says it on Windows
+#endif
     const std::string folder = argv[1], build = argv[2];
     const double deadline = Now() + std::atof(argv[3]);
     const std::string settings = folder + "/sons_of_sparta.ini";

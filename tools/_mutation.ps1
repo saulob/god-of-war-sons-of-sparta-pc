@@ -71,10 +71,10 @@ function Invoke-CompilerJobs($Commands, [int]$Workers = 4, [int]$Timeout = 180, 
                 $running.Add(@{ Child = $child; Command = $command; Slot = $held })
                 $idle.Restart()
             }
-            $done = @($running | Where-Object { $_.Child.Wait(50, $script:DrainMilliseconds) -or $_.Child.Seconds -gt $Timeout })
+            $done = @($running | Where-Object { $_.Child.Wait(50, $SosDrainMilliseconds) -or $_.Child.Seconds -gt $Timeout })
             foreach ($job in $done) {
                 $late = -not $job.Child.HasExited
-                if ($late) { $null = $job.Child.Stop($script:DrainMilliseconds) }
+                if ($late) { $null = $job.Child.Stop($SosDrainMilliseconds) }
                 $text = $job.Child.Error.Trim()
                 $code = if ($late) { 124 } else { $job.Child.ExitCode }
                 if ($code -ne 0 -or ($text -and -not $ExitCodeOnly)) { $failed += "$($job.Command.What): $(if ($late) { "timed out after $Timeout s " })$(if ($text) { $text } elseif (-not $late) { "exit $code" })" }
@@ -87,7 +87,7 @@ function Invoke-CompilerJobs($Commands, [int]$Workers = 4, [int]$Timeout = 180, 
             if (-not $done.Count -and -not $running.Count) { Start-Sleep -Milliseconds 100 }
         }
     } finally {
-        foreach ($job in $running) { $null = $job.Child.Stop($script:DrainMilliseconds); $job.Child.Dispose(); if ($job.Slot) { [void]$slots.Release() } }
+        foreach ($job in $running) { $null = $job.Child.Stop($SosDrainMilliseconds); $job.Child.Dispose(); if ($job.Slot) { [void]$slots.Release() } }
         if ($slots) { $slots.Dispose() }
     }
     return $failed
@@ -102,15 +102,15 @@ function Invoke-TimedProgram([string]$File, [int]$Seconds = 60, [string]$Argumen
     $child = $null
     try {
         $child = Start-ChildProcess $info
-        $ended = $child.Wait($Seconds * 1000, $script:DrainMilliseconds)
-        if (-not $ended) { $null = $child.Stop($script:DrainMilliseconds) }
+        $ended = $child.Wait($Seconds * 1000, $SosDrainMilliseconds)
+        if (-not $ended) { $null = $child.Stop($SosDrainMilliseconds) }
         $held = Get-HeldPipeText $child
         if ($held) { Write-Host "  [note] $(Split-Path $File -Leaf): $held; they were ended" }
         $result = if ($ended) { [pscustomobject]@{ Code = $child.ExitCode; Text = ($child.Output + $child.Error); TimedOut = $false } }
         else { [pscustomobject]@{ Code = 124; Text = 'timed out'; TimedOut = $true; Partial = ($child.Output + $child.Error) } }
         $abandoned = -not $ended -or (Test-CrashExitCode $result.Code)
     } finally {
-        if ($child) { $null = $child.Stop($script:DrainMilliseconds); $child.Dispose() }
+        if ($child) { $null = $child.Stop($SosDrainMilliseconds); $child.Dispose() }
         Close-ProgramTemp $folder $abandoned
     }
     if ($result.TimedOut -and -not $ReturnTimeout) { Stop-TimedOut $File $Seconds }
@@ -137,9 +137,9 @@ function Invoke-TimedPrograms([string[]]$Files, [int]$Seconds = 60, [int]$AtOnce
                 $running[$running.Count - 1].Child = Start-ChildProcess $info
                 $next++
             }
-            foreach ($job in @($running | Where-Object { $_.Child.Wait(50, $script:DrainMilliseconds) -or $_.Child.Seconds -gt $Seconds })) {
+            foreach ($job in @($running | Where-Object { $_.Child.Wait(50, $SosDrainMilliseconds) -or $_.Child.Seconds -gt $Seconds })) {
                 $late = -not $job.Child.HasExited
-                $null = $job.Child.Stop($script:DrainMilliseconds)
+                $null = $job.Child.Stop($SosDrainMilliseconds)
                 $results[$job.Index] = [pscustomobject]@{ Code = $(if ($late) { 124 } else { $job.Child.ExitCode }); Text = $(if ($late) { 'timed out' } else { $job.Child.Output + $job.Child.Error }) }
                 $job.Child.Dispose()
                 [void]$running.Remove($job)
@@ -147,7 +147,7 @@ function Invoke-TimedPrograms([string[]]$Files, [int]$Seconds = 60, [int]$AtOnce
             }
         }
     } finally {
-        foreach ($job in $running) { if ($job.Child) { $null = $job.Child.Stop($script:DrainMilliseconds); $job.Child.Dispose() }; Close-ProgramTemp $job.Folder $true }
+        foreach ($job in $running) { if ($job.Child) { $null = $job.Child.Stop($SosDrainMilliseconds); $job.Child.Dispose() }; Close-ProgramTemp $job.Folder $true }
     }
     for ($i = 0; $i -lt $Files.Count; $i++) { if ($results[$i].Code -eq 124 -and $results[$i].Text -eq 'timed out') { Stop-TimedOut $Files[$i] $Seconds } }
     return $results

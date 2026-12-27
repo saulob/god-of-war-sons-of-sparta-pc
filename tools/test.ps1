@@ -295,7 +295,7 @@ function Invoke-Native([string]$File, [string[]]$Arguments = @(), [string]$Worki
     $timedOut = $false
     $cancelled = $false
     try {
-        while (-not $child.Finished($script:DrainMilliseconds)) {
+        while (-not $child.Finished($SosDrainMilliseconds)) {
             if ($child.LinesWaiting) { Add-NativeLines $child.TakeLines() $kept } else { $child.WaitActivity(200) }
             $null = Update-Progress $script:Progress $script:Clock.Elapsed.TotalSeconds
             if ($timedOut -or $cancelled) { continue }
@@ -1122,12 +1122,12 @@ function Read-GroupWorker($Worker) {
         if ($own.Count) { $Worker.Lines.AddRange($own) }
         if ($printed.Count) { $Worker.Printed.AddRange($printed); Write-SuiteLog $Worker.Step.Name $printed }
     }
-    return $Worker.Child.Finished($script:DrainMilliseconds)
+    return $Worker.Child.Finished($SosDrainMilliseconds)
 }
 
 # Reads a worker that was ended until its output is complete, for a bounded time.
 function Read-EndedWorker($Worker) {
-    $limit = $script:Clock.Elapsed.TotalSeconds + 2 * $script:DrainMilliseconds / 1000
+    $limit = $script:Clock.Elapsed.TotalSeconds + 2 * $SosDrainMilliseconds / 1000
     while (-not (Read-GroupWorker $Worker) -and $script:Clock.Elapsed.TotalSeconds -lt $limit) { $Worker.Child.WaitActivity(20) }
 }
 

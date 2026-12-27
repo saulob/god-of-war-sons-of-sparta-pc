@@ -301,7 +301,7 @@ function Read-ValidationOutput($Job, $Step) {
 # True while the step is still running or has output to read.
 function Read-ValidationProcess($Job, $Step) {
     Read-ValidationOutput $Job $Step
-    if ($Job.Child.Finished($script:DrainMilliseconds)) { return $false }
+    if ($Job.Child.Finished($SosDrainMilliseconds)) { return $false }
     if ($Job.TimedOut -or $Job.Process.HasExited -or $Job.Clock.Elapsed.TotalSeconds -lt $Job.Timeout) { return $true }
     $Job.TimedOut = $true
     Stop-NativeTree $Job.Process

@@ -48,7 +48,7 @@ prefix=$deps/linux
 pinned=$project/tools/build-ffmpeg.sh
 build_dir=$project/build/cmake/linux-release
 mkdir -p "$project/tools" "$project/gpu/cmake" "$deps/work"
-cp "$root/tools/build.sh" "$root/tools/build-ffmpeg.sh" "$project/tools/"
+cp "$root/tools/build.sh" "$root/tools/_linux_toolchain.sh" "$root/tools/build-ffmpeg.sh" "$project/tools/"
 cp "$root/gpu/cmake/PinnedFFmpeg.cmake" "$project/gpu/cmake/"
 make_tarball "$deps/work/ffmpeg-9.9.9.tar.xz"
 write_pin() { # configure options

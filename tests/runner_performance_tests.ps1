@@ -23,12 +23,12 @@ function Test-Alive([int]$Id) { return [bool](Get-Process -Id $Id -ErrorAction S
 function Read-AllLines($Child, [int]$Seconds = 60) {
     $lines = New-Object System.Collections.Generic.List[string]
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    while (-not $Child.Finished($script:DrainMilliseconds) -and $clock.Elapsed.TotalSeconds -lt $Seconds) { $Child.WaitActivity(50); $lines.AddRange([string[]]$Child.TakeLines()) }
+    while (-not $Child.Finished($SosDrainMilliseconds) -and $clock.Elapsed.TotalSeconds -lt $Seconds) { $Child.WaitActivity(50); $lines.AddRange([string[]]$Child.TakeLines()) }
     return , $lines.ToArray()
 }
 
 $work = New-SosTestDirectory 'runner_performance'
-$savedDrain = $script:DrainMilliseconds
+$savedDrain = $SosDrainMilliseconds
 $strangers = New-Object System.Collections.Generic.List[object]
 try {
     $program = Join-Path $work 'child.exe'
@@ -65,10 +65,10 @@ try {
     Check ($kept.Count -eq 5000 -and $short.Count -lt 110 -and $short[0] -eq 'line 1' -and $short[-1] -eq 'line 5000' -and $short -contains 'FAIL in the middle' -and @($short -match 'lines left out').Count -eq 2) 'a bounded list keeps the first, the last and the deciding lines'
 
     Write-Output 'processes'
-    $script:DrainMilliseconds = 700
+    $SosDrainMilliseconds = 700
     $child = Start-ChildProcess (New-Object Diagnostics.ProcessStartInfo $program, 'hold 60')
     try {
-        Check ($child.Wait(20000, $script:DrainMilliseconds) -and $child.Seconds -lt 20) 'a program is over when it ends, although a process it started keeps the pipes open'
+        Check ($child.Wait(20000, $SosDrainMilliseconds) -and $child.Seconds -lt 20) 'a program is over when it ends, although a process it started keeps the pipes open'
         $holder = [int]([regex]::Match($child.Output, 'PID (\d+)').Groups[1].Value)
         Check ($child.Held -contains $holder -and (Get-HeldPipeText $child) -match "PID $holder" -and $child.ExitCode -eq 0) 'the process that kept them is named'
     } finally { $child.Dispose() }
@@ -76,13 +76,13 @@ try {
     Check (-not (Test-Alive $holder)) 'and it is ended with the group of its program'
     $child = Start-ChildProcess (New-Object Diagnostics.ProcessStartInfo $program, 'hold 60') -KeepDescendants
     try {
-        $null = $child.Wait(20000, $script:DrainMilliseconds)
+        $null = $child.Wait(20000, $SosDrainMilliseconds)
         $holder = [int]([regex]::Match($child.Output, 'PID (\d+)').Groups[1].Value)
         $stopped = @(Stop-LeftProcesses $child)
         Check ($stopped.Count -eq 1 -and $stopped[0] -match "PID $holder" -and -not (Test-Alive $holder)) 'what a group left running is ended and named'
     } finally { $child.Dispose() }
 
-    $script:DrainMilliseconds = $savedDrain
+    $SosDrainMilliseconds = $savedDrain
     $stranger = [Diagnostics.Process]::Start((New-Object Diagnostics.ProcessStartInfo $program, 'sleep 120' -Property @{ UseShellExecute = $false; CreateNoWindow = $true }))
     $strangers.Add($stranger)
     $own = Join-Path $work 'own'
@@ -159,6 +159,37 @@ try {
     $repaired = Invoke-TimedProgram $shell 60 $importArguments
     Check ($repaired.Text.Trim() -eq $expected -and [BitConverter]::ToString([IO.File]::ReadAllBytes($assembly[0].FullName)) -ne [BitConverter]::ToString($bytes)) 'a damaged copy is not loaded: it is compiled again and replaced'
     Remove-Item Env:SOS_TEST_CACHE
+
+    Write-Output 'scripts and leftovers'
+    $inner = Join-Path $work 'inner.ps1'
+    $outer = Join-Path $work 'outer.ps1'
+    # As the nested test scripts do: they load the helpers again, and those skip _process.ps1, whose functions are already there.
+    $loads = "Set-StrictMode -Version Latest`n. '$tools\_common.ps1'`n. '$tools\_mutation.ps1'"
+    [IO.File]::WriteAllText($inner, "$loads`n(Invoke-TimedProgram '$program' 30 'out 1').Code")
+    [IO.File]::WriteAllText($outer, "`$ErrorActionPreference = 'Stop'`n$loads`n& '$inner'")
+    $nested = Invoke-TimedProgram $shell 60 @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $outer)
+    Check ($nested.Code -eq 0 -and $nested.Text.Trim() -eq '0') "a test script started by another one runs programs, received $($nested.Code): $($nested.Text)"
+
+    $parent = Join-Path $work 'leftovers'
+    foreach ($round in 'first', 'second') {
+        $folder = Join-Path $parent 'run'
+        $null = [IO.Directory]::CreateDirectory((Join-Path $folder 'same'))
+        [IO.File]::WriteAllText((Join-Path $folder 'same\both.txt'), $round)
+        [IO.File]::WriteAllText((Join-Path $folder "same\$round.txt"), $round)
+        [IO.File]::WriteAllText((Join-Path $folder 'same.log'), $round)
+        $failed = ''
+        try { foreach ($entry in [IO.Directory]::GetFileSystemEntries($folder)) { Move-LeftEntry $entry (Join-Path $parent (Split-Path $entry -Leaf)) }; [IO.Directory]::Delete($folder) } catch { $failed = $_.Exception.Message }
+        Check (-not $failed) "what the $round program left is moved up: $failed"
+    }
+    $kept = @([IO.Directory]::GetFiles($parent, '*', 'AllDirectories') | ForEach-Object { $_.Substring($parent.Length + 1) } | Sort-Object) -join ','
+    Check ($kept -eq 'same.log,same\both.txt,same\first.txt,same\second.txt' -and [IO.File]::ReadAllText((Join-Path $parent 'same\both.txt')) -eq 'second') "two programs that leave the same names are both seen, received $kept"
+
+    . (Join-Path $tools '_android_adb.ps1')
+    $script:Adb = $env:ComSpec
+    $script:DeviceSerial = ''
+    $AdbTimeoutSeconds = 30
+    $seen = [Text.Encoding]::UTF8.GetString((Invoke-Adb @('/d', '/c', 'echo', '%TEMP%')).Bytes).Trim()
+    Check ($seen -eq (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Temp')) "adb, and the server it may start, never get the test's temp folder, received $seen"
 
     if ($ProcessesOnly) { return }
     if (Test-Path -LiteralPath $legacyShell) {
@@ -355,7 +386,7 @@ try {
     }
     Write-Output ("preparation of three groups: {0:0.0} s; audit of {1} scripts: {2:0.0} s" -f $facts['seconds'], $scripts.Count, $auditSeconds)
 } finally {
-    $script:DrainMilliseconds = $savedDrain
+    $SosDrainMilliseconds = $savedDrain
     Remove-Item Env:SOS_RUNNER_PERFORMANCE -ErrorAction SilentlyContinue
     foreach ($stranger in $strangers) { if (-not $stranger.HasExited) { $stranger.Kill() }; $stranger.WaitForExit(); $stranger.Dispose() }
     Remove-SosTestDirectory $work -AllowSubdirectories -ClearReadOnly

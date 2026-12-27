@@ -60,17 +60,15 @@ Both `CUSA57767` USA **1.00** and **1.01** are supported. Windows and Linux need
 
 ## Validation
 
-Validation: PENDING
+Validation: PARTIAL
 
-Do not publish these notes while this line says PENDING
-
-- Test groups: PENDING
-- **Windows x64** package: PENDING
-- **Linux x86_64** AppImage: PENDING
-- **Android ARM64** release APK: PENDING
-- Online service update: PENDING
-
-Automated checks do not replace playing: gameplay, controller, audio and interface behaviour are tested by hand
+- Windows: targeted automated tests passed; the full Windows test gate was skipped during final packaging
+- Windows x64 ZIP: generated and verified
+- Linux x86_64: 58 tests passed, 0 failed, 7 skipped
+- Linux AppImage: generated and verified
+- Android ARM64: signed APK generated; automated FEX interrupt tests passed on Android hardware
+- Online service update: deployed
+- Player confirmation of the reported gameplay fixes is still pending
 
 ## Installation and downloads
 

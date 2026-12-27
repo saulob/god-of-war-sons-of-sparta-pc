@@ -52,7 +52,8 @@ export function watchStalls(over = 1000) {
   return stalls;
 }
 
-// Written by the shell that is about to become the program: from here on the time is the program's, not wsl.exe's or adb's.
+// Written when the program is about to run, by the shell that becomes it or, on Windows, by its own main: from here on the time
+// is the program's, not the loader's, wsl.exe's or adb's.
 const up = '@up';
 
 // This PC's address on the way to another one; nothing is sent.
@@ -201,7 +202,6 @@ export class Peer {
       this.lines.push(`${(performance.now() / 1000).toFixed(2)} started after ${((performance.now() - asked) / 1000).toFixed(2)} s`);
     };
     this.child = machine.program(machine.name === 'windows' ? `${exe}.exe` : exe, [`@${folder}`, build, `${seconds}`], { SOS_STREAM_KBPS: '6000', ...env });
-    if (machine.name === 'windows') this.child.once('spawn', begun);
     let rest = '';
     const take = (chunk) => {
       const lines = (rest + chunk).split('\n');

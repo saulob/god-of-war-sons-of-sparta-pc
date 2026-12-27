@@ -292,7 +292,10 @@ public final class AndroidDiagnosticsTests {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ZipOutputStream out = new ZipOutputStream(bytes)) {
             for (int i = 0; i < nameAndBytes.length; i += 2) {
-                out.putNextEntry(new ZipEntry((String) nameAndBytes[i]));
+                ZipEntry entry = new ZipEntry((String) nameAndBytes[i]);
+                // Without it the entry carries the current time, and the same contents give another package hash.
+                entry.setTime(1_700_000_000_000L);
+                out.putNextEntry(entry);
                 Object data = nameAndBytes[i + 1];
                 out.write(data instanceof String ? ((String) data).getBytes(StandardCharsets.UTF_8) : (byte[]) data);
                 out.closeEntry();

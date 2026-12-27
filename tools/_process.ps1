@@ -3,8 +3,9 @@
 
 if (-not (Get-Command New-SosTestDirectory -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot '_common.ps1') }
 
-$script:DrainMilliseconds = 10000
-$script:ChildTextLimit = 32MB
+# Read without $script: a test script that another one starts sees these functions, but has a script scope of its own.
+$SosDrainMilliseconds = 10000
+$SosChildTextLimit = 32MB
 
 # The types of TestProcess.cs, TestContent.cs and TestScripts.cs. Every worker and harness needs them, so the compiled assembly is kept with the
 # result cache under the content it was built from; a copy that is not whole is built again.
@@ -40,7 +41,7 @@ function Import-ProcessTypes {
 # -KeepDescendants is for programs that may start a server others use (adb): only a stop ends what they started.
 function Start-ChildProcess([Diagnostics.ProcessStartInfo]$Info, [switch]$Lines, [switch]$KeepDescendants) {
     Import-ProcessTypes
-    $child = New-Object SosChildProcess -ArgumentList $Info, ([bool]$Lines), (-not $KeepDescendants), $script:ChildTextLimit
+    $child = New-Object SosChildProcess -ArgumentList $Info, ([bool]$Lines), (-not $KeepDescendants), $SosChildTextLimit
     $child.Process | Add-Member -NotePropertyName SosChild -NotePropertyValue $child
     return $child
 }
@@ -53,14 +54,14 @@ function Get-HeldPipeText($Child) {
 }
 
 # Servers that a program may start for the whole session: another one may already be using them.
-$script:SharedServers = 'adb', 'java', 'wsl', 'wslhost', 'wslrelay', 'conhost'
+$SosSharedServers = 'adb', 'java', 'wsl', 'wslhost', 'wslrelay', 'conhost'
 
 # Ends what a program that ended left running, except the shared servers, and returns their names. They are members of its own
 # group, so nothing another program started is among them.
 function Stop-LeftProcesses($Child) {
     foreach ($id in $Child.Members) {
         $left = Get-Process -Id $id -ErrorAction SilentlyContinue
-        if (-not $left -or $script:SharedServers -contains $left.ProcessName) { continue }
+        if (-not $left -or $SosSharedServers -contains $left.ProcessName) { continue }
         try { $left.Kill(); $null = $left.WaitForExit(5000); "$($left.ProcessName) (PID $id)" } catch { $null = $_ }
     }
 }
@@ -75,6 +76,19 @@ function New-ProgramStart([string]$File, [string]$Arguments = '') {
     return $info
 }
 
+# As if the program had written there itself: a name an earlier one left is merged (folder) or replaced (file). A link is never followed.
+function Move-LeftEntry([string]$Source, [string]$Target) {
+    $folder = [IO.Directory]::Exists($Source)
+    if ($folder -and [IO.Directory]::Exists($Target)) {
+        foreach ($path in $Source, $Target) { if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw "a link is left in the temp folder: $path" } }
+        foreach ($entry in [IO.Directory]::GetFileSystemEntries($Source)) { Move-LeftEntry $entry (Join-Path $Target (Split-Path $entry -Leaf)) }
+        [IO.Directory]::Delete($Source)
+        return
+    }
+    if (-not $folder -and [IO.File]::Exists($Target)) { [IO.File]::Delete($Target) }
+    if ($folder) { [IO.Directory]::Move($Source, $Target) } else { [IO.File]::Move($Source, $Target) }
+}
+
 # A program that was ended or crashed never cleaned up, so its folder is emptied; what one that ended by itself left goes to the
 # temp folder it would have used, where the check of the group finds it.
 function Close-ProgramTemp([string]$Folder, [bool]$Abandoned) {
@@ -85,8 +99,7 @@ function Close-ProgramTemp([string]$Folder, [bool]$Abandoned) {
     }
     $parent = Split-Path $Folder -Parent
     foreach ($entry in [IO.Directory]::GetFileSystemEntries($Folder)) {
-        $target = Join-Path $parent (Split-Path $entry -Leaf)
-        if ([IO.Directory]::Exists($entry)) { [IO.Directory]::Move($entry, $target) } else { [IO.File]::Move($entry, $target) }
+        Move-LeftEntry $entry (Join-Path $parent (Split-Path $entry -Leaf))
     }
     Remove-SosTestDirectory $Folder
 }
