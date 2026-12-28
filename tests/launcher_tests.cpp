@@ -87,15 +87,16 @@ std::string Relative(const fs::path& path) { return path.lexically_relative(kRoo
 
 void TestPages() {
     const std::vector<std::string> expected = {"Play",     "Display",  "Graphics", "Gameplay",   "Online", "Leaderboards",
-                                               "Cheats",   "Controls", "Trophies", "Bug Report", "About"};
+                                               "Cheats",   "Mods",     "Controls", "Trophies",   "Bug Report", "About"};
     std::vector<std::string> actual;
     for (const PageId page : kPageOrder) {
         actual.emplace_back(PageName(page));
     }
     Check(actual == expected,
-          "page order is Play, Display, Graphics, Gameplay, Online, Leaderboards, Cheats, Controls, Trophies, Bug Report, About");
+          "page order is Play, Display, Graphics, Gameplay, Online, Leaderboards, Cheats, Mods, Controls, Trophies, Bug Report, About");
     Check(std::count(actual.begin(), actual.end(), "Online") == 1, "Online page present");
     Check(std::count(actual.begin(), actual.end(), "Cheats") == 1, "Cheats page present");
+    Check(std::count(actual.begin(), actual.end(), "Mods") == 1, "Mods page present");
     Check(std::count(actual.begin(), actual.end(), "Bug Report") == 1, "Bug Report page present");
     Check(std::count(actual.begin(), actual.end(), "Trophies") == 1, "Trophies page present");
 }

@@ -20,7 +20,7 @@ inline trg::MobileLayout MobileNavigation() {
         {"Play", {at(PageId::kPlay)}},
         {"Settings", {at(PageId::kDisplay), at(PageId::kGraphics), at(PageId::kGameplay), at(PageId::kControls)}},
         {"Online", {at(PageId::kOnline), at(PageId::kLeaderboards)}},
-        {"More", {at(PageId::kCheats), at(PageId::kTrophies), at(PageId::kBugReport), at(PageId::kAbout)}, true}};
+        {"More", {at(PageId::kCheats), at(PageId::kMods), at(PageId::kTrophies), at(PageId::kBugReport), at(PageId::kAbout)}, true}};
     return layout;
 }
 

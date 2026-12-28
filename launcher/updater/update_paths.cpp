@@ -253,7 +253,7 @@ bool IsSafeRelativePath(std::string_view path, std::string* reason) {
 bool IsProtectedRelativePath(std::string_view normalized_path) {
   if (normalized_path == kReleaseManifest) return false;
   static constexpr const char* kProtectedNames[] = {
-      "game", "user", "user_data", "user_data.migrating", "logs", "cache", "content", "save", "saves", "savedata", "recompdata",
+      "game", "user", "mods", "user_data", "user_data.migrating", "logs", "cache", "content", "save", "saves", "savedata", "recompdata",
       "settings", "profiles", "achievements", "trophy", "trophies", "screenshot", "screenshots",
       "sce_sys", "sce_module", "prepared", "extracted", "image", "dlc", "cusa57767"};
   static constexpr const char* kProtectedFiles[] = {

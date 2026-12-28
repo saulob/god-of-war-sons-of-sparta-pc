@@ -27,6 +27,7 @@
 #include "sos_hermes_unlock.h"
 #include "sos_pit_unlock.h"
 #include "sos_pit_stats.h"
+#include "runtime_mods.h"
 #include "pit_telemetry.h"
 #include "runtime_integrity.h"
 #include "sos_reveal_full_map.h"
@@ -1029,15 +1030,26 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* Where the saves, the trophies and their records are: mods can have their own. */
+    static char save_dir[4200];
+    snprintf(save_dir, sizeof(save_dir), "%s", user_dir);
+    size_t mods_stub_bytes = 0;
+    if (!check_imports && !cpu_only) {
+        SosGameBuild mods_build;
+        char mods_key[64] = "";
+        if (sos_game_build(paths.image_dir, &mods_build))
+            snprintf(mods_key, sizeof(mods_key), "%s-%s", mods_build.title_id, mods_build.version);
+        mods_stub_bytes = runtime_mods_select(user_dir, mods_key, save_dir, sizeof(save_dir));
+    }
     {
-        if (app0) runtime_file_configure(app0, user_dir);
+        if (app0) runtime_file_configure(app0, save_dir);
         if (controller_icons.assets[0] && controller_icons.streamed[0] && controller_icons.bundle[0] &&
             runtime_file_alias("/app0/Media/resources.assets", controller_icons.assets) == 0 &&
             runtime_file_alias("/app0/Media/resources.assets.resS", controller_icons.streamed) == 0 &&
             runtime_file_alias("/app0/Media/StreamingAssets/aa/PS4/0342107720d621839faadc2c6c3deb69.bundle", controller_icons.bundle) == 0)
             puts("Controller icons: prepared copies in use");
         runtime_savedata_configure("CUSA57767");
-        trophy_runtime_configure(app0, user_dir);
+        trophy_runtime_configure(app0, save_dir);
         trophy_runtime_set_unlock_gate(runtime_online_viewing);
         runtime_savedata_set_write_gate(runtime_online_saves_held);
         runtime_pad_set_settings(settings_file);
@@ -1145,7 +1157,8 @@ int main(int argc, char **argv) {
         SOS_CHEAT_STUB_BYTES + point_stub_bytes + SOS_PIT_ONLINE_STUB_BYTES;
     const size_t dialogue_stub_bytes = skip_dialogue_wanted ? SOS_SKIP_DIALOGUE_STUB_BYTES : 0;
     const size_t stats_stub_offset = dialogue_stub_offset + dialogue_stub_bytes;
-    const size_t stub_area = round_page(stats_stub_offset + SOS_PIT_STATS_STUB_BYTES);
+    const size_t mods_stub_offset = stats_stub_offset + SOS_PIT_STATS_STUB_BYTES;
+    const size_t stub_area = round_page(mods_stub_offset + mods_stub_bytes);
     char compat_key[64] = "";
     {
         SosGameBuild compat_build;
@@ -1523,6 +1536,11 @@ int main(int argc, char **argv) {
         if (stats_hooks < 0) fail(stats_message);
         printf("Pit Statistics: %s (%d hooks)\n", stats_message, stats_hooks);
     }
+    {
+        char mods_message[600] = "";
+        if (runtime_mods_start(image, size, compat_key, image + round_page(size) + mods_stub_offset, mods_stub_bytes,
+                               mods_message, sizeof(mods_message)) < 0) fail(mods_message);
+    }
     const char *map_status = sos_reveal_full_map_apply(image, size, prompt_key, reveal_full_map_wanted);
     printf("Reveal Full Map: %s\n", map_status);
     if (reveal_full_map_wanted && strcmp(map_status, "enabled") == 0) {
@@ -1596,8 +1614,8 @@ int main(int argc, char **argv) {
         sos_startup_milestone("linked modules initialized");
     }
     runtime_cheats_start(settings_file);
-    runtime_integrity_start(user_dir, sos_pit_stats_in_pit);
-    pit_telemetry_service_start(settings_file, user_dir, compat_key[0] ? compat_key : prompt_key);
+    runtime_integrity_start(save_dir, sos_pit_stats_in_pit);
+    pit_telemetry_service_start(settings_file, save_dir, compat_key[0] ? compat_key : prompt_key);
     sos_startup_phase("guest entry");
     start_stall_watchdog();
     runtime_stall_watch_start();

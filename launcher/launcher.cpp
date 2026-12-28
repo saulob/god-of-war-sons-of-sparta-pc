@@ -46,6 +46,7 @@
 #include "localization/ui_text.h"
 #include "integrity_badge.h"
 #include "leaderboard_page.h"
+#include "mods_page.h"
 #include "online_page.h"
 #include "online_settings.h"
 #include "options.h"
@@ -522,6 +523,7 @@ public:
         if (!InstallDir().empty()) install_folders.push_back(InstallDir());
         if (!paths_.app0.empty()) install_folders.push_back(paths_.app0);
         online_page_ = std::make_unique<OnlinePage>(UserDir());
+        mods_page_ = std::make_unique<ModsPage>(UserDir());
         timed("online_page");
         leaderboard_page_ = std::make_unique<LeaderboardPage>(UserDir(), LeaderboardHooks{
             [this]() -> OnlineClient* { return online_page_ ? online_page_->client() : nullptr; },
@@ -1047,6 +1049,10 @@ private:
                     [this](trg::Ui& ui) { if (leaderboard_page_) leaderboard_page_->Draw(ui); }, nullptr, nullptr};
         case PageId::kCheats:
             return {name, "Optional gameplay modifiers, all Off by default.", [this](trg::Ui& ui) { PageCheats(ui); },
+                    nullptr, nullptr};
+        case PageId::kMods:
+            return {name, "Mods made by other people, all Off by default.",
+                    [this](trg::Ui& ui) { if (mods_page_) mods_page_->Draw(ui, build_ ? BuildKey(*build_) : std::string()); },
                     nullptr, nullptr};
         case PageId::kControls:
             return {name, "Controller and keyboard.", [this](trg::Ui& ui) { PageControls(ui); }, nullptr, nullptr};
@@ -2386,6 +2392,7 @@ private:
     OnScreenControllerSetting on_screen_controller_;
 #endif
     std::unique_ptr<OnlinePage> online_page_;
+    std::unique_ptr<ModsPage> mods_page_;
     std::unique_ptr<LeaderboardPage> leaderboard_page_;
     std::unique_ptr<BugReportPage> bug_report_page_;
     std::string os_text_;

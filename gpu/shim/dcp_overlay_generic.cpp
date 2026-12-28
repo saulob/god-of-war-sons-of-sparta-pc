@@ -31,6 +31,7 @@
 #include "runtime_cheats.h"
 extern "C" void runtime_pad_suppress(uint32_t buttons, unsigned milliseconds);
 #include "runtime_online.h"
+#include "runtime_mods.h"
 #include "online/online_service.h"
 #include "sos_pad_kind.h"
 #include "sos_pit_online.h"
@@ -1394,6 +1395,10 @@ void LogPresent() {
     if (runtime_online_take_notice(online_notice, sizeof(online_notice))) {
         std::scoped_lock lock{imgui_mutex};
         SetNotice(sos::TrValue(online_notice), std::chrono::seconds(3));
+    }
+    if (runtime_mods_take_notice(online_notice, sizeof(online_notice))) {
+        std::scoped_lock lock{imgui_mutex};
+        SetNotice(online_notice, std::chrono::seconds(8));
     }
     char guest_name[96];
     if (runtime_online_take_guest_ready(guest_name, sizeof(guest_name))) {

@@ -50,7 +50,7 @@ constexpr std::string_view kDesktopFactPrefixes[] = {
     "GPU: Vulkan device ", "GPU: driver ", "GPU: Vulkan compatibility: ", "GPU: compatibility vendor=", "GPU: vertex input ",
     "GPU compatibility: ", "GPU: rendering=", "GPU: buffer arenas of ", "GPU: buffer cache: ", "GPU: packed vertex input ",
     "GPU: formats without full support: ", "Skip Dialogue: off", "Skip Dialogue: enabled", "Skip Dialogue: unavailable",
-    "Cutscene Fast Forward: enabled", "Cutscene Fast Forward: unavailable",
+    "Cutscene Fast Forward: enabled", "Cutscene Fast Forward: unavailable", "Mods: ",
     "Issue84 diag: active ", "Issue84 summary f=300 ", "Pipeline creation: failure ", "Swapchain: images requested ",
     "Swapchain: surface present modes ", "Window: display ", "VideoOut: vblank ",
 };

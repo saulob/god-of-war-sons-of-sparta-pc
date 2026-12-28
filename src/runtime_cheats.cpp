@@ -97,6 +97,7 @@ std::atomic<bool> used{false};
 std::atomic<void (*)(int)> activity_sink{nullptr};
 std::atomic<bool> any_available{false};
 std::atomic<bool> online_locked{false};
+std::atomic<bool> gameplay_mod{false};
 std::atomic<bool> settings_configured{false};  // the settings file asked for cheats, also while Online Play clears them
 
 constexpr UnitId UnitOf(Toggle toggle) {
@@ -1291,6 +1292,16 @@ void RedirectBindings(SosCheatBindings& b) {
 
 extern "C" {
 
+void runtime_cheats_note_item(void) {
+    MarkUsed();
+    NoteActivity(SOS_CHEAT_ACTIVITY_ITEM);
+}
+
+void runtime_cheats_note_gameplay_mod(void) {
+    gameplay_mod.store(true);
+    MarkUsed();
+}
+
 void runtime_cheats_set_online(int online) {
     const std::lock_guard guard(lock);
     online_locked.store(online != 0, std::memory_order_relaxed);
@@ -1532,6 +1543,7 @@ int runtime_cheats_used(void) { return used.load() ? 1 : 0; }
 void runtime_cheats_set_activity_sink(void (*sink)(int kind)) { activity_sink.store(sink, std::memory_order_release); }
 
 int runtime_cheats_gameplay_active(void) {
+    if (gameplay_mod.load(std::memory_order_relaxed)) return 1;
     for (int id = 0; id < kUnitCount; ++id) {
         if (id != kWallet && units[id].active.load(std::memory_order_relaxed)) return 1;
     }

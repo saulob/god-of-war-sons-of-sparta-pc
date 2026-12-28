@@ -26,6 +26,7 @@ namespace {
 SosPitOnlineState pit_state = SOS_PIT_INACTIVE;
 sos::online::Snapshot service_snapshot;
 std::string pending_notice;
+std::string pending_mod_notice;
 std::string invited_friend, accepted_invitation;
 std::vector<std::string> declined_invitations, accepted_invitations;
 int pad_kind = SOS_PAD_XBOX;
@@ -180,6 +181,12 @@ int runtime_online_take_notice(char* out, unsigned size) {
     if (pending_notice.empty()) return 0;
     std::snprintf(out, size, "%s", pending_notice.c_str());
     pending_notice.clear();
+    return 1;
+}
+int runtime_mods_take_notice(char* out, std::size_t size) {
+    if (pending_mod_notice.empty()) return 0;
+    std::snprintf(out, size, "%s", pending_mod_notice.c_str());
+    pending_mod_notice.clear();
     return 1;
 }
 }
@@ -1054,6 +1061,14 @@ int RunOnlineOverlayTests() {
     LogPresent();
     Check(Visible() && notice_text == "Invitation expired" && frame() > 0,
           "a temporary invitation notice draws from an otherwise hidden overlay");
+    notice_until = 0;
+
+    pending_mod_notice = "Found: 50 Blood Orbs";
+    LogPresent();
+    Check(Visible() && notice_text == "Found: 50 Blood Orbs" && frame() > 0 && pending_mod_notice.empty(),
+          "a mod's message draws from an otherwise hidden overlay");
+    Check(notice_until > (std::chrono::steady_clock::now() + std::chrono::seconds(6)).time_since_epoch().count(),
+          "a mod's message stays long enough to read");
     notice_until = 0;
 
     sos_startup_overlay_begin(1);

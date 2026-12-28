@@ -76,6 +76,7 @@ const char* PageName(PageId page) {
     case PageId::kGameplay: return "Gameplay";
     case PageId::kOnline: return "Online";
     case PageId::kCheats: return "Cheats";
+    case PageId::kMods: return "Mods";
     case PageId::kControls: return "Controls";
     case PageId::kTrophies: return "Trophies";
     case PageId::kLeaderboards: return "Leaderboards";

@@ -64,6 +64,8 @@ CC0 asks for no attribution; the sources are kept for provenance.
 `online.svg` is the Globe icon from Dragon's Crown Pro (SVG Repo 522410, CC0). It lost its white
 background rectangle and the drop-shadow filter on its lower line, because neither can be tinted; no path was changed.
 
+`mods.svg` was drawn for this launcher (CC0).
+
 ## Changes from the downloaded files
 
 All files have LF line endings and their canonical names. No path was changed, and each file keeps the colours it was

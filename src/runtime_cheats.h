@@ -105,8 +105,12 @@ int runtime_cheats_available(void);
 /* Every gameplay cheat turned On and every item action that added something, from any thread; the sink must not block. */
 enum { SOS_CHEAT_ACTIVITY_ENABLED, SOS_CHEAT_ACTIVITY_ITEM };
 void runtime_cheats_set_activity_sink(void (*sink)(int kind));
+/* Something else than a cheat, a mod, changed the save in play: recorded exactly like a cheat item. From any thread. */
+void runtime_cheats_note_item(void);
 /* 1 while any gameplay cheat or multiplier takes effect now. */
 int runtime_cheats_gameplay_active(void);
+/* A mod that changes how the game plays is on until the process ends: it counts as a gameplay cheat in effect. */
+void runtime_cheats_note_gameplay_mod(void);
 /* 1 when the settings file this session started from turns any gameplay cheat On. */
 int runtime_cheats_configured(void);
 

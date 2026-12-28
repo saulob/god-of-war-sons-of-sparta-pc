@@ -908,6 +908,7 @@ void TestPaths() {
   CHECK(IsProtectedRelativePath("user/cache/CUSA57767/pipeline.bin"));
   CHECK(IsProtectedRelativePath("content/foo"));
   CHECK(IsProtectedRelativePath("screenshots/a.png"));
+  CHECK(IsProtectedRelativePath("mods/example/mod.json"));
   CHECK(IsProtectedRelativePath("sons_of_sparta.ini"));
   CHECK(IsProtectedRelativePath("keys.json"));
   CHECK(IsProtectedRelativePath("CUSA57767/eboot.bin"));

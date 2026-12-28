@@ -130,6 +130,7 @@ set(SOS_RUNTIME_SOURCES
     src/peer_channel.cpp
     src/sos_pit_online.cpp
     src/sos_pit_stats.cpp
+    src/runtime_mods.cpp
     src/pit_telemetry.c
     src/pit_telemetry_sender.cpp
     src/pit_telemetry_service.cpp
