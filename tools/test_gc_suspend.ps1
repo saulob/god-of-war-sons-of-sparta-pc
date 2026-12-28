@@ -49,6 +49,7 @@ __attribute__((section(".gtext$c"), used)) static void guest_code_end(void) {}
 int runtime_is_guest_code(uintptr_t address) {
     return address >= (uintptr_t)guest_code_begin && address < (uintptr_t)guest_code_end;
 }
+int runtime_redzone_in_use(uintptr_t rip) { (void)rip; return 0; }
 
 typedef void *(ABI *Entry)(void *);
 typedef void *(ABI *SelfFn)(void);

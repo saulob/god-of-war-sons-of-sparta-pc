@@ -179,6 +179,8 @@ void runtime_redzone_after_fault(void *context);
 int runtime_redzone_site(uintptr_t rip, uint64_t *site);
 /* The start of the guest function holding image offset `offset`, from the red-zone analysis. */
 int runtime_redzone_function(uint64_t offset, uint64_t *begin);
+/* 1 when `rip` is in a guest function that keeps data below rsp, or in a stub: writing below rsp there loses it. */
+int runtime_redzone_in_use(uintptr_t rip);
 uintptr_t runtime_sema_resolve(const char *name);
 uintptr_t runtime_fiber_resolve(const char *name);
 void runtime_fiber_report(void);

@@ -277,11 +277,38 @@ static void NTAPI apc_entry(PVOID a, PVOID b, PVOID c, PCONTEXT context) {
     __atomic_add_fetch(&apcs_entered, 1, __ATOMIC_RELAXED);
     dispatch_pending(context, 1);
 }
+/* Windows writes the APC's frame directly below rsp, where a guest leaf function may keep data (the red zone). So the
+ * thread is held while its place is checked, and left alone inside such a function: the pump tries again. A thread that
+ * stays there for a second is interrupted anyway. The lock keeps two threads from suspending each other. */
+#define RED_ZONE_PATIENCE_MS 1000
+static SRWLOCK hold_lock = SRWLOCK_INIT;
+static uint64_t deferred_since;
+static unsigned apcs_deferred, apcs_forced;
+static int may_interrupt(HANDLE thread) {
+    CONTEXT context;
+    context.ContextFlags = CONTEXT_CONTROL;
+    if (!GetThreadContext(thread, &context) || !runtime_redzone_in_use((uintptr_t)context.Rip)) return 1;
+    const uint64_t now = GetTickCount64(), since = __atomic_load_n(&deferred_since, __ATOMIC_RELAXED);
+    if (since && now - since > RED_ZONE_PATIENCE_MS) {
+        __atomic_add_fetch(&apcs_forced, 1, __ATOMIC_RELAXED);
+        return 1;
+    }
+    if (!since) __atomic_store_n(&deferred_since, now, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&apcs_deferred, 1, __ATOMIC_RELAXED);
+    return 0;
+}
 static LONG queue_apc(void *native) {
     static QueueApcEx queue;
     if (!queue) queue = (QueueApcEx)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtQueueApcThreadEx");
-    const LONG status = queue ? queue(native, (HANDLE)(uintptr_t)1 /* special user APC */, (PVOID)apc_entry, NULL, NULL, NULL)
+    AcquireSRWLockExclusive(&hold_lock);
+    const int held = SuspendThread(native) != (DWORD)-1;
+    const int now = !held || may_interrupt(native);
+    const LONG status = !now ? 0
+                      : queue ? queue(native, (HANDLE)(uintptr_t)1 /* special user APC */, (PVOID)apc_entry, NULL, NULL, NULL)
                               : (LONG)0xC0000002;
+    if (held) ResumeThread(native);
+    ReleaseSRWLockExclusive(&hold_lock);
+    if (!now) return 0;
     __atomic_add_fetch(status ? &apc_failures : &apcs_queued, 1, __ATOMIC_RELAXED);
     return status;
 }
@@ -344,13 +371,26 @@ static int pump_visit(RuntimeThreadSignals *t, void *native) {
 /* Interrupts threads with undelivered signals until each reaches a delivery point. */
 static void *pump_main(void *unused) {
     (void)unused;
+#ifdef _WIN32
+    unsigned next_report = 1;
+#endif
     for (;;) {
         pthread_mutex_lock(&pump_lock);
         while (!__atomic_load_n(&undelivered, __ATOMIC_RELAXED)) pthread_cond_wait(&pump_wake, &pump_lock);
         pthread_mutex_unlock(&pump_lock);
         const struct timespec period = {0, 1000000};
         nanosleep(&period, NULL);
+#ifdef _WIN32
+        const unsigned deferred = __atomic_load_n(&apcs_deferred, __ATOMIC_RELAXED);
         runtime_thread_signal_scan(pump_visit);
+        if (deferred == __atomic_load_n(&apcs_deferred, __ATOMIC_RELAXED)) __atomic_store_n(&deferred_since, 0, __ATOMIC_RELAXED);
+        if (deferred >= next_report) {
+            printf("Signals: %u interruptions waited for a function that keeps data below rsp\n", deferred);
+            next_report = deferred * 10;
+        }
+#else
+        runtime_thread_signal_scan(pump_visit);
+#endif
     }
     return NULL;
 }
@@ -569,5 +609,9 @@ void runtime_signal_diag_dump(void) {
            __atomic_load_n(&apc_failures, __ATOMIC_RELAXED), __atomic_load_n(&apcs_entered, __ATOMIC_RELAXED),
            __atomic_load_n(&apcs_in_host, __ATOMIC_RELAXED), __atomic_load_n(&dispatched, __ATOMIC_RELAXED),
            __atomic_load_n(&returned, __ATOMIC_RELAXED));
+#ifdef _WIN32
+    printf("BootDiag: signals: interruptions put off for data below rsp %u, forced %u\n",
+           __atomic_load_n(&apcs_deferred, __ATOMIC_RELAXED), __atomic_load_n(&apcs_forced, __ATOMIC_RELAXED));
+#endif
 }
 uintptr_t runtime_signal_resolve(const char *name) { return RUNTIME_LOOKUP(exports, name); }

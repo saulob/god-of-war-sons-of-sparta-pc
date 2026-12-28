@@ -681,22 +681,39 @@ static double elapsed_ms(LARGE_INTEGER from) {
 }
 
 static uint32_t *rz_starts;
+static unsigned char *rz_start_red;
 static size_t rz_start_count;
 static void keep_function_starts(const RzaImage *analysis) {
     free(rz_starts);
+    free(rz_start_red);
     rz_start_count = 0;
     rz_starts = malloc((analysis->count ? analysis->count : 1) * sizeof(*rz_starts));
-    for (size_t i = 0; rz_starts && i < analysis->count; ++i) rz_starts[rz_start_count++] = analysis->functions[i].begin;
+    rz_start_red = malloc(analysis->count ? analysis->count : 1);
+    for (size_t i = 0; rz_starts && rz_start_red && i < analysis->count; ++i) {
+        rz_start_red[rz_start_count] = (analysis->functions[i].flags & RZA_RED) != 0;
+        rz_starts[rz_start_count++] = analysis->functions[i].begin;
+    }
 }
-int runtime_redzone_function(uint64_t offset, uint64_t *begin) {
+static size_t functions_up_to(uint64_t offset) {
     size_t lo = 0, hi = rz_start_count;
     while (lo < hi) {
         const size_t mid = lo + (hi - lo) / 2;
         if (rz_starts[mid] <= offset) lo = mid + 1; else hi = mid;
     }
-    if (!lo) return 0;
-    *begin = rz_starts[lo - 1];
+    return lo;
+}
+int runtime_redzone_function(uint64_t offset, uint64_t *begin) {
+    const size_t n = functions_up_to(offset);
+    if (!n) return 0;
+    *begin = rz_starts[n - 1];
     return 1;
+}
+/* Windows writes the frame of an interruption (a user APC) directly below rsp too, at any instruction. */
+int runtime_redzone_in_use(uintptr_t rip) {
+    if (in_stubs(rip)) return 1;
+    if (!rz_image || rip - (uintptr_t)rz_image >= rz_size) return 0;
+    const size_t n = functions_up_to(rip - (uintptr_t)rz_image);
+    return n && rz_start_red[n - 1];
 }
 
 uint64_t runtime_redzone_install(unsigned char *image, uint64_t size, const uint64_t *segs, uint64_t nseg) {
